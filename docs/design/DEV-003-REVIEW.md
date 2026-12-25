@@ -3,6 +3,7 @@
 > **状态：DRAFT / NOT APPROVED** — 供 Copilot 评审与 Owner（Miro Yang）批准。
 > **本卡未实现任何业务代码、未加依赖、未建/改真实数据库、未访问真实曲库、未推送远程、未分派 DEV-004。**
 > 配套：`DEV-003-DOMAIN.md`、`DEV-003-SQLITE.md`、`DEV-003-API.md`。
+> **DEV-003R 修订**：已按 Copilot 评审修订 R1–R5（审计不可删/幂等简化/多态触发器/Work-Recording N:M/API 消歧），详见 `DEV-003R-CHANGELOG.md`；仍 PROPOSED，未经 Owner 批准。
 
 ## 1. 基线核实记录（只读，实际执行）
 
@@ -26,9 +27,9 @@
 | I1 | 实体与抓轨不重复计数（§3.1/3.2） | CollectionItem 仅"独立取得"建行的；抓轨文件 `role='rip'` 挂原实体 Item，不新建 digital 行；服务层无"抓轨生成收藏"入口 | DOMAIN §3.1；SQLITE §3.2/3.3；API §3.1 |
 | I2 | 外部 ID 不是主键（§1.1/§6） | 所有 PK=内部 UUID；外部 ID 仅 `external_identities` 映射 | DOMAIN ADR-001/§5.2；SQLITE §3 |
 | I3 | 原件只读（§1.1/§7） | P0 无文件写 API；File 仅定位/哈希/校验；未来写入走 Plan→Approve→Stage→Verify→Commit→Audit | DOMAIN §1/§3.2；API §3 预留 |
-| I4 | 用户偏好与来源事实分离（§1.1/§6.1） | `display_preferences`(+history) 与 `source_metadata`(追加式) 分表；`credited_name`/`source_credit` 别名永不被偏好覆盖 | DOMAIN §5.1；SQLITE §3/§4.10 |
+| I4 | 用户偏好与来源事实分离（§1.1/§6.1） | `display_preferences`(+history) 与 `source_metadata`(追加式) 分表；`credited_name`/`source_credit` 别名永不被偏好覆盖；偏好/历史/证据不可物理删（R1） | DOMAIN §5.1；SQLITE §3/§4.8/§4.10 |
 | I5 | 未知是合法匹配结果（§1.1/§6） | 匹配等级含 `unknown`；`FindCandidateReleases`/`ResolveExternalIdentity` 证据不足返回 unknown+needs_human，`ok:true` 非错误；`releases.status='pending_confirmation'`、`release_tracks.recording_id` 可空 | DOMAIN §5.3；API §2.4/§4.5 |
-| I6 | 所有生产性变更须审批（§1.1/§7） | P0 仅收藏账本 CRUD（用户主动操作）；文件/归档变更属 Slice 4 Proposal/OperationLog 状态机，P0 不实现 | DOMAIN §3.2；API §3 预留 |
+| I6 | 所有生产性变更须审批（§1.1/§7） | P0 仅收藏账本 CRUD（用户主动操作）；身份关联裁决落追加式 identity_decisions（R5）；文件/归档变更属 Slice 4 Proposal/OperationLog 状态机，P0 不实现 | DOMAIN §3.2/§5.3；API §3 预留 |
 | I7 | Work≠Recording≠Release≠实例≠File（§3.1） | 五类实体分离；Release 1:N Item 1:N File；Track 属 Release；无强制链式一对一 | DOMAIN §3/§3.4 |
 | I8 | 不静默合并候选（§1.1/§6） | 无 UNIQUE(title,artist)；置信度仅证据提示；merge/split 只改映射+审计，不删证据 | DOMAIN §5.3/§5.4；SQLITE §3 |
 | I9 | 平台中立 / CGO_ENABLED=0（§1.1/§4） | File 用 storage_root+relative_path；驱动评估优先纯 Go；DB 落 NAS 本地盘 | DOMAIN §1；SQLITE §1/§5 |
@@ -55,8 +56,16 @@
 | S12 [P0] | 迁移失败回滚 | 001 迁移中注入失败 SQL | 整事务 ROLLBACK，DB 保持迁移前；schema_migrations 无残留 | — | 不变 | 否 |
 | S13 [P0] | 跨重启持久化 | 写入后关闭进程重开 | 数据/统计/幂等缓存一致可读 | — | 不变 | 否 |
 | S14 [P0] | 乐观锁并发冲突 | 两请求同 ExpectedVersion 更新同一 Artist | 第二个 UPDATE 影响 0 行 → CONFLICT | — | 不变 | 否 |
-| S15 [P0] | 追加式证据防篡改 | UPDATE/DELETE source_metadata 或 preference_history | 触发器 RAISE(ABORT) 拒绝 | — | 不变 | 否 |
+| S15 [P0] | 追加式证据/审计防篡改 | UPDATE/DELETE source_metadata / preference_history / identity_decisions | 触发器 RAISE(ABORT) 拒绝 | — | 不变 | 否 |
 | S16 [P0] | cursor 分页稳定性 | 同排序键多行翻页 | (sort_key,id) 决胜，不重不漏 | — | 不变 | 否 |
+| S17 [P0] | 删除偏好/历史被拒（R1） | DELETE display_preferences 或 history | 触发器/RESTRICT 拒绝（CONFLICT）；历史独立保留 | — | 不变 | 否 |
+| S18 [P0] | 删除证据/映射被拒（R1） | DELETE source_metadata / external_identities | 触发器拒绝；映射仅软删（status），来源链不断 | — | 不变 | 否 |
+| S19 [P0] | 多态孤儿写入被拒（R3） | INSERT 证据/映射/偏好指向不存在 entity_id；或 entity_type=recording(P0) | 触发器 RAISE(ABORT)；审计查询 0 行 | — | 不变 | 否 |
+| S20 [P0] | schema_version 与 contract_version 独立（R5） | info / 任意响应 meta | 同时含 schema_version(int) 与 contract_version(semver)；DB 迁移不自动改合同 | — | 不变 | 否 |
+| S21 [P0] | 分页并发边界（R5） | 翻页期间插入/删除行 | keyset 不重；membership 可变（非快照隔离）；统计用单只读事务一致 | — | 不变 | 否 |
+| S22 [P0] | 偏好递增 Artist.version（R5） | SetArtistDisplayPreference | 同事务 Artist.version+1；ExpectedVersion 不匹配→CONFLICT | — | 不变 | 否 |
+| S23 [P0] | 身份链接落审计（R5） | LinkExternalIdentity(reason,decided_by) | 映射+identity_decisions 同事务；审计追加式禁改删 | — | 不变 | 是 |
+| S24 [预留] | 一录音多作品/乐章（R4） | recording_works 多 work_id（medley/组曲） | N:M 关联，work_id 可空=unknown；不冻结 1:N | 否 | 不影响收藏计数 | 是 |
 
 **统计口径可区分性验证**（SQLITE §3.3 fixture）：S1+S3 后 `physical=2, distinct_releases=2, digital=1`；S2 后 `audio_files=12` 而前三者不变 → 四个口径互不混淆，满足验收"能算出不同结果"。
 
@@ -65,7 +74,7 @@
 1. **迁移/Repository**：`001_initial.sql`（SQLITE §3）+ schema_migrations + 连接 PRAGMA + 迁移事务/回滚测试。
 2. **最小应用服务**：ArtistService / ReleaseService / CollectionService / IdentityService（API §3 P0 方法）+ 幂等 + 乐观锁。
 3. **CLI**：`info / artist create|get|display-name / release create|get|search|find-candidates / collection acquire|get|list|stats / identity resolve|link`，`--json` stdout-only、稳定退出码。
-4. **测试**：S1/S3/S6/S7/S8/S9/S11/S12/S13/S14/S15/S16 用合成 fixture；S2/S4/S5/S10 验证"不破坏边界"（P0 无对应表/服务时确认计数与映射不受影响）。
+4. **测试**：S1/S3/S6/S7/S8/S9/S11/S12/S13/S14/S15/S16/S17/S18/S19/S20/S21/S22/S23 用合成 fixture（含 R1–R5 反例与幂等故障注入 T1–T5）；S2/S4/S5/S10/S24 验证"不破坏边界"（P0 无对应表/服务时确认计数与映射不受影响）。
 5. **不做**：PWA、文件扫描、播放器、AI、归档状态机、外部 Adapter 联网（FindCandidates P0 仅本地证据）。
 
 ## 5. 主要备选与取舍汇总
@@ -73,15 +82,15 @@
 | 主题 | 推荐 | 备选 | 取舍理由 |
 | --- | --- | --- | --- |
 | 内部 ID | UUID v4 TEXT（crypto/rand） | ULID（时间有序）/ INTEGER 自增 | 零依赖、合并安全；个人规模 TEXT 开销可忽略（Q2） |
-| P0 表集 | 10 表（含证据/幂等支撑） | 极简 5 表（推迟证据表） | 推迟证据表会破坏 I4/I8（Q1） |
-| 证据/偏好/映射引用 | 多态 (entity_type,entity_id)+应用层强制+审计查询 | 每实体专表（强 FK） | 多态避免表数×3；代价是无 DB 级 FK，用审计查询补偿（Q6） |
+| P0 表集 | 11 表（含证据/幂等/身份裁决支撑，R5） | 极简 5 表（推迟证据/裁决表） | 推迟会破坏 I4/I6/I8（Q1） |
+| 证据/偏好/映射引用 | 多态 + **SQLite 触发器写入时校验**（R3 方案 B）+ 审计兜底 | A 每实体专表（强 FK）；C 仅应用层+事后审计 | B 在写入时阻止孤儿且不表数×3；C 无法阻止孤儿（Q6） |
 | 条码 | 证据（releases.barcode 非唯一） | 当唯一外部身份 | 条码可跨压制复用，当身份会错误合并（ADR-004） |
 | File 归属 | N:1 单一归属 | M:N file_item_links | 当前场景单归属足够且计数最简；跨实例共享留待扩展（Q4） |
-| Work/Recording/Track | P0 不建表，先冻结关系设计 | P0 就建 | 超出 Slice 1 且诱使抢跑（Q3） |
+| Work/Recording/Track | P0 不建表；Recording↔Work 预留 N:M recording_works（R4） | P0 就建 / 冻结 1:N | 超出 Slice 1 且诱使抢跑；冻结 1:N 阻碍组曲/medley（Q3） |
 | 外部映射唯一性 | 仅 active 部分唯一，历史保留 | 全量唯一 | 全量唯一无法留外部修订轨迹（ADR-007） |
-| 证据可变性 | 追加式 + DB 触发器禁改删 | 仅应用约定 | 触发器防未来代码破坏（ADR-008） |
+| 证据/审计可变性 | 追加式 + 触发器禁改删；偏好/映射禁物理删、历史 RESTRICT（R1） | 仅应用约定 / CASCADE 删偏好 | 触发器防未来代码破坏；CASCADE 会连带丢历史（ADR-008/011） |
 | 并发 | 聚合根乐观锁 version | 悲观锁/串行化 | 单用户场景悲观锁过度（ADR-009） |
-| 幂等 | 与业务同事务 | 先幂等后业务两事务 | 两事务留悬挂 in_progress（ADR-010） |
+| 幂等 | 与业务同事务，仅持久化 completed（R2） | 两事务 / 持久 in_progress+failed | 原子提交后崩溃即两者皆无，消除不可达恢复分支（ADR-010） |
 | SQLite 驱动 | modernc.org/sqlite（测试后 pin） | zombiezen/go-sqlite；排除 CGo 驱动 | CGO_ENABLED=0 红线（Q5） |
 | 日志模式 | WAL（本地盘） | rollback journal | 读不阻塞写；NAS 共享上 WAL 不可靠故 DB 落本地盘 |
 
@@ -90,10 +99,10 @@
 > 以下均为**未决**，需 Owner 明确批准后才可冻结为 Architecture Decision / frozen contract。
 
 **Q1 — P0 表集范围**
-- 推荐：建 10 表（artists, artist_aliases, releases, release_artists, collection_items, display_preferences+history, external_identities, source_metadata, idempotency_keys, schema_migrations）。
-- 备选：极简 5 表，证据/幂等推迟。
-- 影响：推荐方案 P0 即满足"来源事实分离/不静默合并/幂等"。
-- 风险：备选会破坏 I4/I8/I9，后续需补迁移。
+- 推荐：建 11 表（artists, artist_aliases, releases, release_artists, collection_items, display_preferences+history, external_identities, source_metadata, identity_decisions[R5], idempotency_keys, schema_migrations）。
+- 备选：极简 5 表，证据/幂等/裁决推迟。
+- 影响：推荐方案 P0 即满足"来源事实分离/不静默合并/幂等/身份裁决可审计"。
+- 风险：备选会破坏 I4/I6/I8/I9，后续需补迁移。
 
 **Q2 — 内部主键方案**
 - 推荐：UUID v4 TEXT，Go crypto/rand。
@@ -102,10 +111,10 @@
 - 风险：ULID 引依赖或自实现成本；INTEGER 跨库合并冲突。
 
 **Q3 — Work/Recording/Track 与作品层级**
-- 推荐：P0 不建表，关系/可空性先冻结；`parent_work_id` 层级预留，待古典/组曲需求再启用。
-- 备选：P0 即建全套音乐身份表。
-- 影响：P0 聚焦收藏账本；Slice 3 再建音乐身份。
-- 风险：备选超出产品 Slice 1、诱使抢跑；推荐方案 Slice 3 需加迁移（可控）。
+- 推荐：P0 不建表；Recording↔Work 用 **N:M recording_works**（R4，work_id 可空=unknown，支持一录音多作品/乐章），不冻结 1:N；`parent_work_id` 层级预留，待古典/组曲需求再启用。
+- 备选：P0 即建全套音乐身份表 / 冻结 Work 1:N Recording。
+- 影响：P0 聚焦收藏账本；Slice 3 再建音乐身份，基数已留扩展。
+- 风险：备选超出产品 Slice 1、诱使抢跑；冻结 1:N 会阻碍 medley/组曲；推荐方案 Slice 3 需加迁移（可控）。
 
 **Q4 — File 归属基数**
 - 推荐：N:1 单一归属（抓轨归原实体、数字归数字实例）。
@@ -120,10 +129,10 @@
 - 风险：纯 Go 驱动传递依赖较多、性能需实测；未测试前不得标记已批准。
 
 **Q6 — 证据/偏好/映射的引用方式**
-- 推荐：多态 (entity_type,entity_id) + 应用层强制 + 定期完整性审计查询。
-- 备选：每实体专表（DB 级 FK 更强）。
-- 影响：表数量与迁移频率 vs FK 强度。
-- 风险：多态无 DB 级 FK，孤儿需靠审计查询发现（已给出查询）。
+- 推荐（R3 方案 B）：多态 (entity_type,entity_id) + **SQLite 触发器写入时校验**（插入/更新校验 entity 存在、父实体删除校验无引用）+ 审计查询兜底。
+- 备选：A 每实体专表（DB 级 FK 最强，表数×3、迁移频繁）；C 仅应用层+事后审计（无法在写入时阻止孤儿）。
+- 影响：B 在写入时即阻止孤儿，单表集合不爆炸；代价是触发器维护与少量写开销。
+- 风险：触发器需反例测试覆盖（S19）；新增 entity_type 需同步扩展触发器分支。
 
 **Q7 — 误合并身份的处理时机**
 - 推荐：P0 不实现 merge/split 工具；发生误合并走人工流程（Owner 批准→后续卡实现工具），原始证据永不删、映射可逆、收藏引用逐条复核。
@@ -142,10 +151,10 @@
 | 匹配 6 等级 + unknown + 不误合并 | ✓ | DOMAIN §5.3；API §2.4/§4.5 |
 | 个人权威分离 + 历史 | ✓ | DOMAIN §5.1；SQLITE §3（触发器） |
 | SQLite DDL/迁移/恢复/并发/幂等 | ✓ | SQLITE §2/§3/§4 |
-| API Contract + DTO + 错误码 + 分页 + JSON | ✓ | API §2/§3/§4（3 成功 + 2 错误示例，字段一致） |
+| API Contract + DTO + 错误码 + 分页 + JSON | ✓ | API §2/§3/§4（3 成功 + 2 错误示例，字段一致；含 contract_version/分页边界，R5） |
 | 安全：原件零改动 + 审批边界 | ✓ | DOMAIN §1/§3.2；API §3 预留；本稿门禁 |
 | 平台：CGO_ENABLED=0 驱动评估 + NAS 风险 | ✓ | SQLITE §1/§5 |
-| ≥10 场景含反例/边界 | ✓ | 本稿 §3（S1–S16） |
+| ≥10 场景含反例/边界 | ✓ | 本稿 §3（S1–S24，含 R1–R5 反例） |
 | 交付：4 稿 + 决策点 + 风险 + 命令 + commit | ✓ | 本稿 + §8/§9；commit 见报告 |
 | 门禁：无代码/依赖/真实音乐/DB/push/DEV-004 | ✓ | §9 门禁声明 |
 
@@ -179,7 +188,9 @@ $ go test ./...
 ok  	example.com/musiclib/cmd/musiclib	(cached)
 ```
 
-实际结果：设计前 `git status --porcelain` 为空（clean）；本卡仅新增 `docs/design/` 下 4 份 Markdown（`git status` 显示 `?? docs/design/`）；`gofmt -l .` 无输出、`go vet ./...` 通过、`go test ./...` 通过（cached）；`git status --porcelain | grep -E '\.go$|go\.(mod|sum)$'` 无匹配 → **无 Go/go.mod/go.sum 改动**。四稿行数：DOMAIN 240 / SQLITE 398 / API 416 / REVIEW 197（合计 1251）。
+实际结果：设计前 `git status --porcelain` 为空（clean）；本卡仅新增 `docs/design/` 下 4 份 Markdown（`git status` 显示 `?? docs/design/`）；`gofmt -l .` 无输出、`go vet ./...` 通过、`go test ./...` 通过（cached）；`git status --porcelain | grep -E '\.go$|go\.(mod|sum)$'` 无匹配 → **无 Go/go.mod/go.sum 改动**。
+
+**DEV-003R 修订后复核（真实输出）**：修订前 HEAD `16d9ce9e4357f904205d4965050c3b4921726196`、working tree clean；修订后 `git status --porcelain` = 4 份设计稿 `M` + `?? docs/design/DEV-003R-CHANGELOG.md`；`gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` `ok example.com/musiclib/cmd/musiclib (cached)`；`grep -E '\.go$|go\.(mod|sum)$'` 无匹配 → **仍无 Go 改动**；`cmp docs/PRODUCT.md <随附基线>` 无输出（逐字节一致）。修订后行数：DOMAIN 246 / SQLITE 615 / API 423 / REVIEW 208 / DEV-003R-CHANGELOG 118（合计 1610），全部为设计 Markdown。
 
 ## 9. 门禁声明
 

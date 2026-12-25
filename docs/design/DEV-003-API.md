@@ -3,6 +3,7 @@
 > **状态：DRAFT / NOT APPROVED** — 全部为签名草案 / 伪代码 / 示例，**无任何生产实现**。
 > 本卡未修改 `cmd/`、`internal/` 任何 Go 文件。
 > 配套：`DEV-003-DOMAIN.md`、`DEV-003-SQLITE.md`、`DEV-003-REVIEW.md`。
+> **DEV-003R 修订**：R2 幂等简化、R5 版本字段/分页边界/偏好版本/身份裁决审计；详见 `DEV-003R-CHANGELOG.md`；仍 PROPOSED。
 
 ## 1. 分层与共享原则
 
@@ -25,21 +26,22 @@ CLI (--json)  /  未来本地 HTTP API  /  未来 Agent 接口
 ### 2.1 响应包络（CLI `--json` 与未来 HTTP 一致）
 
 ```json
-{ "ok": true,  "data": { }, "meta": { "schema_version": 1, "request_id": "…" } }
+{ "ok": true,  "data": { }, "meta": { "schema_version": 1, "contract_version": "1.0.0", "request_id": "…" } }
 { "ok": false, "error": { "code": "STABLE_CODE", "message": "人类可读", "hint": "下一步建议" } }
 ```
 
 - CLI `--json`：**stdout 只输出 JSON**；诊断日志一律 stderr。
 - 退出码（稳定、经测试）：`0` 成功；`2` 用法/参数错误（INVALID_ARGUMENT）；`3` NOT_FOUND；`4` 冲突类（CONFLICT / IDEMPOTENCY_* / CONSTRAINT_VIOLATION）；`5` INTERNAL。
-- `meta.schema_version` = 当前 DB schema 版本；服务信息接口另给 `capabilities`。
+- `meta.schema_version`（int）= 当前 DB 迁移版本；`meta.contract_version`（semver string，如 "1.0.0"）= API 合同版本。**两者独立演进**（R5）：DB 迁移不一定改合同；合同破坏性变更（DTO/字段/语义）才升 contract_version 主版本。服务信息接口另给 `capabilities`。
 
 ### 2.2 服务信息
 
 ```go
 type ServiceInfo struct {
-    AppVersion    string   // 如 "dev"
-    SchemaVersion int      // 如 1
-    Capabilities  []string // 见下
+    AppVersion      string   // 如 "dev"
+    SchemaVersion   int      // DB 迁移版本，如 1
+    ContractVersion string   // API 合同 semver，如 "1.0.0"（R5）
+    Capabilities    []string // 见下
     IdempotencyScopes []string
 }
 // P0 capabilities:
@@ -55,6 +57,7 @@ type ServiceInfo struct {
 - 列表：cursor 分页。`cursor` = base64(JSON{排序键值, last_id})，不透明；`limit` 1..200，默认 50。
 - 稳定排序：collection_items 默认 `(created_at, id)`；releases 搜索默认 `(title, id)`；同值用 id 决胜 → 翻页不重不漏。
 - 响应：`{ items: [...], next_cursor: string|null, total_estimate?: int }`（total 可选，避免大表 COUNT 负担；P0 规模小可给精确 total）。
+- **并发插入/删除下的边界（R5）**：keyset cursor 保证稳定排序 + 同一行 id 在一次遍历中至多出现一次（不重），但**不提供跨页快照隔离**——翻页期间新插入且排序键落在 cursor 之前的行可能被漏掉，已删除行使后续页变短，新插入且键在 cursor 之后的行会出现在后续页（membership 可变）。需要完全一致快照时只在单个只读事务内读取（如 GetCollectionStats）；跨请求分页不承诺冻结快照。未来如需严格快照可引入 snapshot token / 持有读事务（非 P0）。
 
 ### 2.4 错误码表
 
@@ -65,7 +68,6 @@ type ServiceInfo struct {
 | CONFLICT | 乐观锁 version 不匹配 / RESTRICT 删除被拒 | 4 | 409 |
 | CONSTRAINT_VIOLATION | UNIQUE/CHECK/FK 违反（message 指明约束） | 4 | 409 |
 | IDEMPOTENCY_CONFLICT | 同键不同请求摘要 | 4 | 409 |
-| IDEMPOTENCY_IN_PROGRESS | 同键同摘要但上次未完成 | 4 | 409（Retry-After 提示） |
 | INTERNAL | 未分类内部错误（不泄露路径/密钥） | 5 | 500 |
 
 **匹配证据不足不是错误**：`FindCandidateReleases` / `ResolveExternalIdentity` 返回 `relation:"unknown"` + `needs_human:true`，`ok:true`，HTTP 200。禁止伪造成功。
@@ -73,9 +75,9 @@ type ServiceInfo struct {
 ### 2.5 幂等语义（ADR-010）
 
 - 创建类请求可带 `idempotency_key`（string，1..128 字符）；作用域 = 操作名。
-- 同键同摘要 completed → 重放缓存响应（`meta.replayed=true`）；同键不同摘要 → IDEMPOTENCY_CONFLICT；in_progress → IDEMPOTENCY_IN_PROGRESS；failed 同摘要可重试。
+- **只持久化 completed 结果（R2）**：同键同摘要 → 重放缓存响应（`meta.replayed=true`）；同键不同摘要 → IDEMPOTENCY_CONFLICT。并发同键由 `BEGIN IMMEDIATE` 串行化 + 锁内复查处理（重放或 CONFLICT），**不再返回 IDEMPOTENCY_IN_PROGRESS**（该错误码已移除：原子提交下不存在持久 in_progress）。
 - 摘要 = 规范化请求 JSON（键排序、不含 idempotency_key）SHA-256。
-- 幂等行与业务行同事务（SQLITE §4.7）。
+- 幂等行与业务行同事务（SQLITE §4.7 伪代码 + 故障注入测试 T1–T5）。
 
 ### 2.6 事务范围
 
@@ -156,6 +158,8 @@ type SetDisplayPreferenceRequest struct {
     ExpectedVersion *int // 可选乐观锁（对 artist 聚合）
 }
 // 规则：写 display_preferences + 追加 history；绝不改 credited_name / source_credit 别名 / source_metadata。
+// R5：同一事务内同步递增所属 Artist.version（使缓存 ArtistDTO 失效）。ExpectedVersion 若提供，
+//     必须等于当前 Artist.version，否则 CONFLICT；偏好+history+artist version 三者一个事务。
 
 type CreateReleaseRequest struct {
     Title          string  // 必填
@@ -215,10 +219,13 @@ type ResolveResultDTO struct {
 type LinkExternalRequest struct {
     Provider, EntityType, ExternalID, InternalID string
     Reason string // 必填：人工裁决理由
+    DecidedBy string // 必填：裁决者标识（如 "owner"/"cli"），落 identity_decisions（R5）
     EvidenceSourceMetadataID *string
 }
 // 规则：active 部分唯一冲突 → 不静默覆盖，返回 CONFLICT 或置 conflict 待人工；
 //  superseded 旧映射保留并指向新映射（DOMAIN §5.2）。
+// R5：同事务追加 identity_decisions（action=link/supersede/conflict_resolve、provider、entity_type、
+//     external_id、internal_id、reason、decided_by、decided_at、证据引用），追加式禁改删。
 ```
 
 ### 3.2 每方法要点（验证 / 幂等 / 错误 / 事务）
@@ -227,7 +234,7 @@ type LinkExternalRequest struct {
 | --- | --- | --- | --- | --- |
 | CreateArtist | name 非空；alias kind 枚举 | 可选 key | INVALID_ARGUMENT / IDEMPOTENCY_* | 单写事务（artist+aliases+幂等行） |
 | GetArtist | id 格式 | — | NOT_FOUND | 只读 |
-| SetArtistDisplayPreference | artist 存在；field=display_name；value 非空 | 否（偏好可重复设置，history 留痕） | NOT_FOUND / CONFLICT(version) | 单写事务（preference+history） |
+| SetArtistDisplayPreference | artist 存在；field=display_name；value 非空；ExpectedVersion 匹配 | 否（偏好可重复设置，history 留痕） | NOT_FOUND / CONFLICT(version) | 单写事务（preference+history+Artist.version 递增，R5） |
 | CreateRelease | credits≥1 且 artist 存在；year 范围；status 枚举 | 可选 key | INVALID_ARGUMENT / NOT_FOUND(artist) / CONSTRAINT_VIOLATION | 单写事务（release+credits+幂等行） |
 | GetRelease / SearchReleases | 分页参数范围 | — | INVALID_ARGUMENT | 只读 |
 | FindCandidateReleases | 至少一个线索字段 | — | INVALID_ARGUMENT；证据不足→unknown（非错误） | 只读 |
@@ -235,7 +242,7 @@ type LinkExternalRequest struct {
 | GetCollectionItem / ListCollectionItems | cursor/limit | — | INVALID_ARGUMENT / NOT_FOUND | 只读 |
 | GetCollectionStats | — | — | INTERNAL | 只读事务（一致快照） |
 | ResolveExternalIdentity | provider/entity_type 枚举 | — | unknown/conflict 为正常结果 | 只读 |
-| LinkExternalIdentity | reason 必填；internal 存在；active 唯一性 | 否（人工操作，审计留痕） | CONFLICT / NOT_FOUND / INVALID_ARGUMENT | 单写事务（映射+审计） |
+| LinkExternalIdentity | reason/decided_by 必填；internal 存在；active 唯一性 | 否（人工操作，审计留痕） | CONFLICT / NOT_FOUND / INVALID_ARGUMENT | 单写事务（映射+identity_decisions，R5） |
 
 ## 4. JSON 示例（完整、合法）
 
@@ -285,7 +292,7 @@ type LinkExternalRequest struct {
     "created_at": "2026-12-26T02:40:00Z",
     "updated_at": "2026-12-26T02:40:00Z"
   },
-  "meta": { "schema_version": 1, "request_id": "req-0001", "replayed": false }
+  "meta": { "schema_version": 1, "contract_version": "1.0.0", "request_id": "req-0001", "replayed": false }
 }
 ```
 
@@ -327,7 +334,7 @@ type LinkExternalRequest struct {
     "created_at": "2026-12-26T02:41:00Z",
     "updated_at": "2026-12-26T02:41:00Z"
   },
-  "meta": { "schema_version": 1, "request_id": "req-0002", "replayed": false }
+  "meta": { "schema_version": 1, "contract_version": "1.0.0", "request_id": "req-0002", "replayed": false }
 }
 ```
 
@@ -348,7 +355,7 @@ type LinkExternalRequest struct {
     "pending_archive": 0,
     "schema_version": 1
   },
-  "meta": { "schema_version": 1, "request_id": "req-0003" }
+  "meta": { "schema_version": 1, "contract_version": "1.0.0", "request_id": "req-0003" }
 }
 ```
 
@@ -386,7 +393,7 @@ CLI 退出码 4；未来 HTTP 409。
     "evidence": [ { "source_metadata_id": "abcdabcd-1234-4234-8234-abcdefabcdef", "provider": "local_catalog", "fields": ["barcode"] } ],
     "confidence": null
   },
-  "meta": { "schema_version": 1, "request_id": "req-0004" }
+  "meta": { "schema_version": 1, "contract_version": "1.0.0", "request_id": "req-0004" }
 }
 ```
 

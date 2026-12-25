@@ -15,8 +15,8 @@
 - 金额：`price_cents INTEGER`（最小货币单位）+ `currency TEXT`（ISO 4217），避免浮点。
 - 布尔：`INTEGER CHECK (x IN (0,1))`。
 - 所有可变聚合根带 `version INTEGER NOT NULL DEFAULT 1`（乐观锁，ADR-009）。
-- 追加式证据表用触发器禁止 UPDATE/DELETE（ADR-008）。
-- 多态引用（`entity_type` + `entity_id`）无法建单一 FK：应用层强制 + §6 完整性审计查询（ADR-003）。
+- 追加式证据/审计表用触发器禁止 UPDATE/DELETE（ADR-008）；偏好与证据引用一律 `ON DELETE RESTRICT`，审计历史独立保留、不可随父记录删除而丢失（DEV-003R R1）。
+- 多态引用（`entity_type` + `entity_id`）用 **SQLite 触发器在写入时校验**（插入/更新校验 entity 存在；父实体删除时校验无证据/映射/偏好引用），从源头阻止孤儿记录；§4.9 审计查询作为兜底自检（ADR-003，DEV-003R R3 推荐方案 B）。
 - 连接要求：`PRAGMA foreign_keys = ON`（**每个连接**，database/sql 连接池需在新连接上执行）；`journal_mode=WAL`；`synchronous=NORMAL`；`busy_timeout=5000`；`temp_store=MEMORY`。
 - 数据库文件放 NAS **本地文件系统**；WAL 在未经实测的 SMB/NFS 共享上锁语义不可靠，禁止把 DB 放共享目录（音乐文件可以在共享上，DB 不行）。不将任何 NAS 文件系统行为写成"已验证"。
 
@@ -82,7 +82,7 @@ CREATE TABLE artist_aliases (
     kind               TEXT NOT NULL DEFAULT 'alternate'
                        CHECK (kind IN ('alternate','transliteration','source_credit','personal','misspelling')),
     locale             TEXT,
-    source_metadata_id TEXT REFERENCES source_metadata(id) ON DELETE SET NULL,
+    source_metadata_id TEXT REFERENCES source_metadata(id) ON DELETE RESTRICT,
     created_at         TEXT NOT NULL,
     UNIQUE (artist_id, alias, kind)
 );
@@ -152,10 +152,10 @@ CREATE TABLE external_identities (
     external_id        TEXT NOT NULL,
     status             TEXT NOT NULL DEFAULT 'active'
                        CHECK (status IN ('active','superseded','conflict')),
-    source_metadata_id TEXT REFERENCES source_metadata(id) ON DELETE SET NULL,
+    source_metadata_id TEXT REFERENCES source_metadata(id) ON DELETE RESTRICT,
     first_seen_at      TEXT NOT NULL,
     last_verified_at   TEXT,
-    superseded_by      TEXT REFERENCES external_identities(id) ON DELETE SET NULL,
+    superseded_by      TEXT REFERENCES external_identities(id) ON DELETE RESTRICT,
     note               TEXT,
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL
@@ -184,12 +184,14 @@ CREATE TABLE display_preferences (
 
 CREATE TABLE display_preference_history (
     id            TEXT PRIMARY KEY,
-    preference_id TEXT NOT NULL REFERENCES display_preferences(id) ON DELETE CASCADE,
+    preference_id TEXT NOT NULL REFERENCES display_preferences(id) ON DELETE RESTRICT,
     old_value     TEXT,
     new_value     TEXT NOT NULL,
     reason        TEXT,
     decided_at    TEXT NOT NULL
 );
+-- RESTRICT（而非 CASCADE）：删除偏好不得连带删除审计历史。每条偏好至少 1 条 history，
+-- 故偏好事实上不可物理删除；未来"停用"用软标记，历史独立保留（DEV-003R R1）。
 CREATE TRIGGER trg_pref_history_no_update
 BEFORE UPDATE ON display_preference_history
 BEGIN SELECT RAISE(ABORT, 'display_preference_history is append-only'); END;
@@ -201,15 +203,162 @@ CREATE TABLE idempotency_keys (
     scope         TEXT NOT NULL,
     key           TEXT NOT NULL,
     request_hash  TEXT NOT NULL,
-    status        TEXT NOT NULL DEFAULT 'in_progress'
-                  CHECK (status IN ('in_progress','completed','failed')),
-    response_json TEXT,
+    response_json TEXT NOT NULL,
     entity_id     TEXT,
     created_at    TEXT NOT NULL,
-    completed_at  TEXT,
     PRIMARY KEY (scope, key)
 );
--- 与业务写入同事务提交（ADR-010）。保留策略见 §4.11。
+-- 只持久化 completed 结果（DEV-003R R2）：幂等行与业务行同事务原子提交，
+-- 崩溃/回滚后两者皆不存在，故无需 in_progress/failed 持久状态。保留策略见 §4.11。
+
+-- ===== DEV-003R R5：人工身份裁决审计（P0 建表，追加式）=====
+CREATE TABLE identity_decisions (
+    id                          TEXT PRIMARY KEY,
+    external_identity_id        TEXT NOT NULL REFERENCES external_identities(id) ON DELETE RESTRICT,
+    action                      TEXT NOT NULL CHECK (action IN ('link','supersede','conflict_resolve')),
+    provider                    TEXT NOT NULL,
+    entity_type                 TEXT NOT NULL,
+    external_id                 TEXT NOT NULL,
+    internal_id                 TEXT NOT NULL,
+    reason                      TEXT NOT NULL,
+    decided_by                  TEXT NOT NULL,
+    decided_at                  TEXT NOT NULL,
+    evidence_source_metadata_id TEXT REFERENCES source_metadata(id) ON DELETE RESTRICT,
+    created_at                  TEXT NOT NULL
+);
+CREATE INDEX ix_identity_decisions_extid ON identity_decisions(external_identity_id);
+CREATE TRIGGER trg_identity_decisions_no_update
+BEFORE UPDATE ON identity_decisions
+BEGIN SELECT RAISE(ABORT, 'identity_decisions is append-only'); END;
+CREATE TRIGGER trg_identity_decisions_no_delete
+BEFORE DELETE ON identity_decisions
+BEGIN SELECT RAISE(ABORT, 'identity_decisions is append-only'); END;
+
+-- ===== DEV-003R R3：多态引用写入时校验（方案 B，阻止孤儿）=====
+-- source_metadata 追加式（UPDATE 已被禁），仅需 INSERT 校验。
+CREATE TRIGGER trg_source_metadata_ref_ins
+BEFORE INSERT ON source_metadata
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN NEW.entity_type='artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'source_metadata: artist entity_id not found')
+    WHEN NEW.entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'source_metadata: release entity_id not found')
+    WHEN NEW.entity_type='collection_item' AND NOT EXISTS (SELECT 1 FROM collection_items WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'source_metadata: collection_item entity_id not found')
+    WHEN NEW.entity_type IN ('recording','work')
+      THEN RAISE(ABORT, 'source_metadata: recording/work tables not built in P0')
+  END;
+END;
+
+-- external_identities 允许 UPDATE（status/重关联），需 INSERT + UPDATE 校验。
+CREATE TRIGGER trg_extid_ref_ins
+BEFORE INSERT ON external_identities
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN NEW.entity_type='artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: artist entity_id not found')
+    WHEN NEW.entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: release entity_id not found')
+    WHEN NEW.entity_type='collection_item' AND NOT EXISTS (SELECT 1 FROM collection_items WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: collection_item entity_id not found')
+    WHEN NEW.entity_type IN ('recording','work')
+      THEN RAISE(ABORT, 'external_identities: recording/work tables not built in P0')
+  END;
+END;
+CREATE TRIGGER trg_extid_ref_upd
+BEFORE UPDATE OF entity_type, entity_id ON external_identities
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN NEW.entity_type='artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: artist entity_id not found')
+    WHEN NEW.entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: release entity_id not found')
+    WHEN NEW.entity_type='collection_item' AND NOT EXISTS (SELECT 1 FROM collection_items WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'external_identities: collection_item entity_id not found')
+    WHEN NEW.entity_type IN ('recording','work')
+      THEN RAISE(ABORT, 'external_identities: recording/work tables not built in P0')
+  END;
+END;
+-- 映射只软删除（status=superseded/conflict），禁止物理删除以保留来源链（R1）。
+CREATE TRIGGER trg_extid_no_delete
+BEFORE DELETE ON external_identities
+BEGIN SELECT RAISE(ABORT, 'external_identities: soft-delete only (status), no physical delete'); END;
+
+-- display_preferences 允许 UPDATE（value），需 INSERT + UPDATE 校验；禁止物理删除（审计承载）。
+CREATE TRIGGER trg_pref_ref_ins
+BEFORE INSERT ON display_preferences
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN NEW.entity_type='artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: artist entity_id not found')
+    WHEN NEW.entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: release entity_id not found')
+    WHEN NEW.entity_type='collection_item' AND NOT EXISTS (SELECT 1 FROM collection_items WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: collection_item entity_id not found')
+  END;
+END;
+CREATE TRIGGER trg_pref_ref_upd
+BEFORE UPDATE OF entity_type, entity_id ON display_preferences
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN NEW.entity_type='artist' AND NOT EXISTS (SELECT 1 FROM artists WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: artist entity_id not found')
+    WHEN NEW.entity_type='release' AND NOT EXISTS (SELECT 1 FROM releases WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: release entity_id not found')
+    WHEN NEW.entity_type='collection_item' AND NOT EXISTS (SELECT 1 FROM collection_items WHERE id=NEW.entity_id)
+      THEN RAISE(ABORT, 'display_preferences: collection_item entity_id not found')
+  END;
+END;
+CREATE TRIGGER trg_pref_no_delete
+BEFORE DELETE ON display_preferences
+BEGIN SELECT RAISE(ABORT, 'display_preferences: no physical delete; retire via soft flag, history retained'); END;
+
+-- ===== DEV-003R R3：父实体删除保护（防止删除产生孤儿证据/映射/偏好）=====
+CREATE TRIGGER trg_artists_del_protect
+BEFORE DELETE ON artists
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM source_metadata WHERE entity_type='artist' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'artist referenced by source_metadata')
+    WHEN EXISTS (SELECT 1 FROM external_identities WHERE entity_type='artist' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'artist referenced by external_identities')
+    WHEN EXISTS (SELECT 1 FROM display_preferences WHERE entity_type='artist' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'artist referenced by display_preferences')
+  END;
+END;
+CREATE TRIGGER trg_releases_del_protect
+BEFORE DELETE ON releases
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM source_metadata WHERE entity_type='release' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'release referenced by source_metadata')
+    WHEN EXISTS (SELECT 1 FROM external_identities WHERE entity_type='release' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'release referenced by external_identities')
+    WHEN EXISTS (SELECT 1 FROM display_preferences WHERE entity_type='release' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'release referenced by display_preferences')
+  END;
+END;
+CREATE TRIGGER trg_items_del_protect
+BEFORE DELETE ON collection_items
+FOR EACH ROW
+BEGIN
+  SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM source_metadata WHERE entity_type='collection_item' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'collection_item referenced by source_metadata')
+    WHEN EXISTS (SELECT 1 FROM external_identities WHERE entity_type='collection_item' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'collection_item referenced by external_identities')
+    WHEN EXISTS (SELECT 1 FROM display_preferences WHERE entity_type='collection_item' AND entity_id=OLD.id)
+      THEN RAISE(ABORT, 'collection_item referenced by display_preferences')
+  END;
+END;
 ```
 
 ### 3.1 逐表说明（审查要点）
@@ -217,16 +366,17 @@ CREATE TABLE idempotency_keys (
 | 表 | PK | 关键约束 | 删除策略 | 索引理由 |
 | --- | --- | --- | --- | --- |
 | schema_migrations | version INTEGER | checksum 防篡改 | 不删 | 启动按序校验 |
-| artists | id TEXT | 无名字唯一约束（同名合法） | 被署名引用时 RESTRICT | PK 即索引 |
-| artist_aliases | id TEXT | UNIQUE(artist_id, alias, kind) | artist CASCADE | alias 检索（搜索/匹配） |
-| releases | id TEXT | year CHECK、status CHECK、无内容唯一约束 | 有收藏实例 RESTRICT | title/barcode/catalog 候选查找 |
+| artists | id TEXT | 无名字唯一约束（同名合法） | 被署名引用 RESTRICT + 触发器保护证据/映射/偏好引用 | PK 即索引 |
+| artist_aliases | id TEXT | UNIQUE(artist_id, alias, kind) | artist CASCADE；source_metadata_id RESTRICT | alias 检索（搜索/匹配） |
+| releases | id TEXT | year CHECK、status CHECK、无内容唯一约束 | 有收藏实例 RESTRICT + 触发器保护证据引用 | title/barcode/catalog 候选查找 |
 | release_artists | (release_id, artist_id, position) | role CHECK、credited_name NOT NULL | release CASCADE / artist RESTRICT | artist 反查 |
-| collection_items | id TEXT | kind CHECK、price>=0、release NOT NULL | release RESTRICT | release 聚合统计、kind 分口径计数 |
-| source_metadata | id TEXT | UNIQUE(entity, provider, content_hash) 去重相同快照 | **禁止删改**（触发器） | (entity_type, entity_id) 取证据 |
-| external_identities | id TEXT | active 部分唯一；provider<>'barcode' | superseded_by SET NULL；映射不物理删 | entity 反查 + provider 查找 |
-| display_preferences | id TEXT | UNIQUE(entity_type, entity_id, field) | 应用层级联 + history 留痕 | 唯一索引即查找路径 |
-| display_preference_history | id TEXT | preference FK | CASCADE（随偏好）；自身禁改删 | preference_id |
-| idempotency_keys | (scope, key) | status CHECK、request_hash NOT NULL | 保留（§4.11） | PK 即查找 |
+| collection_items | id TEXT | kind CHECK、price>=0、release NOT NULL | release RESTRICT + 触发器保护证据引用 | release 聚合统计、kind 分口径计数 |
+| source_metadata | id TEXT | UNIQUE(entity, provider, content_hash)；INSERT 触发器校验 entity | **禁止删改**（触发器） | (entity_type, entity_id) 取证据 |
+| external_identities | id TEXT | active 部分唯一；provider<>'barcode'；INSERT/UPDATE 触发器校验 entity | 禁止物理删（触发器）；superseded_by RESTRICT | entity 反查 + provider 查找 |
+| display_preferences | id TEXT | UNIQUE(entity_type, entity_id, field)；INSERT/UPDATE 触发器校验 entity | 禁止物理删（触发器）；history RESTRICT | 唯一索引即查找路径 |
+| display_preference_history | id TEXT | preference FK RESTRICT | 自身禁改删；**不随偏好删除** | preference_id |
+| identity_decisions | id TEXT | action CHECK、reason NOT NULL、external_identity FK RESTRICT | **禁止删改**（触发器） | external_identity_id 反查 |
+| idempotency_keys | (scope, key) | request_hash/response_json NOT NULL；仅 completed 结果 | 保留（§4.11） | PK 即查找 |
 
 ### 3.2 统计口径 SQL（与产品 §3.2 一一对应）
 
@@ -305,36 +455,89 @@ database/sql 池化连接：通过自定义 connector 或 `Conn` 钩子在**每�
 ### 4.6 并发与乐观锁
 单写者 + WAL；聚合根 `version` 乐观锁；`UPDATE … WHERE version=?` 影响 0 行 → CONFLICT。busy_timeout 处理瞬时锁竞争。
 
-### 4.7 幂等记录（ADR-010）
+### 4.7 幂等记录（ADR-010，DEV-003R R2 简化）
+
+**核心前提**：幂等行与业务行在**同一 SQLite 事务**原子提交。因此持久层只可能出现两种状态——「键不存在」或「键存在且 completed」；`in_progress`/`failed` **不是持久状态**（崩溃/回滚后两者皆不存在），故删除原设计中不可达的"接管 in_progress"恢复分支。
+
 - 作用域 = 操作名（`CreateArtist` / `CreateRelease` / `AcquireCollectionItem`）。
 - `request_hash` = 规范化 JSON（键排序、去空白、不含 idempotency_key 字段）SHA-256。
-- 流程：BEGIN → 查 (scope,key)：
-  - 不存在 → INSERT in_progress + 业务写入 + UPDATE completed(response_json, entity_id) → COMMIT；
-  - completed 且 hash 相同 → 直接返回缓存响应（不开写事务）；
-  - completed/in_progress 且 hash 不同 → IDEMPOTENCY_CONFLICT；
-  - in_progress 且 hash 相同 → IDEMPOTENCY_IN_PROGRESS（提示稍后重试）；
-  - failed 且 hash 相同 → 允许重试（重置 in_progress，同事务）。
-- 崩溃残留 in_progress：启动时不自动清理；重试同键同摘要时若发现 in_progress 且无对应业务行，可在同事务内接管完成（实现卡需给出判定查询与测试）。
+- 表只存 completed 结果：`(scope, key, request_hash, response_json, entity_id, created_at)`。
 
-### 4.8 删除策略总原则
-账本实体（artists/releases/collection_items）被引用时 RESTRICT；证据/审计表禁止物理删除；映射用 superseded 软删除。P0 不提供任何"级联清库"API。
+**行为定义**：
 
-### 4.9 多态引用完整性审计（ADR-003 配套，只读查询）
+| 情形 | 行为 |
+| --- | --- |
+| 键不存在 | 写事务内 INSERT 业务行 + INSERT 幂等行（含响应）→ COMMIT |
+| 键存在 + 同摘要 | 直接重放 `response_json`（`meta.replayed=true`），不开写事务 |
+| 键存在 + 不同摘要 | `IDEMPOTENCY_CONFLICT`，不新建 |
+| 并发同键同摘要 | `BEGIN IMMEDIATE` 串行化写者；后到者事务内复查见已提交行 → 重放 |
+| 并发同键不同摘要 | 后到者复查见已提交行、摘要不同 → `IDEMPOTENCY_CONFLICT` |
+| 业务校验失败 / 事务回滚 | 整事务 ROLLBACK，幂等行亦不存在 → 修正后重试可成功 |
+| 进程崩溃（提交前） | WAL 回滚，业务行与幂等行皆无 → 重试恰好创建一次，不重复 |
+
+**事务伪代码**（以 AcquireCollectionItem 为例）：
+
+```text
+hash = canonical_sha256(req 去掉 idempotency_key)
+if key 存在:
+    row = SELECT … WHERE scope='AcquireCollectionItem' AND key=?
+    if row:
+        if row.request_hash == hash: return replay(row.response_json)
+        else: return IDEMPOTENCY_CONFLICT
+BEGIN IMMEDIATE            -- 取得写锁，串行化并发同键写者
+try:
+    if key 存在:           -- 锁内复查，处理"初查与 BEGIN 之间他人已提交"的竞态
+        row = SELECT …
+        if row:
+            if row.request_hash == hash: COMMIT; return replay(row.response_json)
+            else: ROLLBACK; return IDEMPOTENCY_CONFLICT
+    校验 req；INSERT 业务行 → entity；构造 resp
+    if key 存在: INSERT idempotency_keys(scope,key,hash,resp,entity_id,now)
+    COMMIT
+    return resp
+except:
+    ROLLBACK; raise
+```
+
+**故障注入测试方案**（未来 Worker 卡执行，合成 fixture）：
+- T1 提交前崩溃：在业务 INSERT 后、COMMIT 前注入进程退出/ROLLBACK → 重开库无 item 无幂等行 → 重试恰好 1 件。
+- T2 业务约束失败：注入 FK/CHECK 失败 → ROLLBACK → 无幂等行 → 修正请求后重试成功。
+- T3 并发同键同摘要：两 goroutine 同键同摘要 → 恰好 1 件，两者响应一致（其一 replayed）。
+- T4 同键不同摘要（顺序）：第二次 → IDEMPOTENCY_CONFLICT，不新建。
+- T5 跨重启重放：写入后重开进程，同键同摘要 → 缓存响应，不新建。
+
+### 4.8 删除策略总原则（DEV-003R R1/R3）
+- 账本实体（artists/releases/collection_items）被署名/收藏引用时 `ON DELETE RESTRICT`；被证据/映射/偏好引用时由**删除保护触发器**拒绝（即使无署名/收藏引用）。
+- 证据/审计表（source_metadata、display_preference_history、identity_decisions）禁止物理删改（触发器）。
+- 映射（external_identities）与偏好（display_preferences）禁止物理删除：映射用 status 软删除（superseded/conflict），偏好未来用软标记停用；审计历史独立保留。
+- 偏好历史 FK 为 RESTRICT（非 CASCADE），删除偏好不得连带丢失历史。
+- P0 不提供任何"级联清库"API。
+
+### 4.9 多态引用完整性（ADR-003，DEV-003R R3 方案 B）
+
+**主防线 = 写入时触发器**（§3 DDL）：插入/更新证据/映射/偏好时校验 entity 存在（不存在即 RAISE ABORT）；删除父实体时校验无引用（有引用即 RAISE ABORT）。这在写入时即阻止孤儿，而非事后发现。P0 中 entity_type='recording'/'work' 的证据/映射插入被触发器拒绝（对应表未建）。
+
+**兜底自检 = 只读审计查询**（应恒为 0 行；纳入定期自检与测试，验证触发器未遗漏）：
 
 ```sql
--- 孤儿证据/映射/偏好（应恒为 0 行；纳入定期自检与测试）
+-- 孤儿证据/映射/偏好（应恒为 0 行）
 SELECT 'external_identities' AS tbl, e.id FROM external_identities e
 LEFT JOIN artists a ON e.entity_type='artist' AND a.id=e.entity_id
 LEFT JOIN releases r ON e.entity_type='release' AND r.id=e.entity_id
-WHERE (e.entity_type='artist' AND a.id IS NULL) OR (e.entity_type='release' AND r.id IS NULL);
+LEFT JOIN collection_items c ON e.entity_type='collection_item' AND c.id=e.entity_id
+WHERE (e.entity_type='artist' AND a.id IS NULL)
+   OR (e.entity_type='release' AND r.id IS NULL)
+   OR (e.entity_type='collection_item' AND c.id IS NULL);
 -- source_metadata / display_preferences 同理（按 entity_type 展开）。
 ```
+
+**反例测试**：INSERT 证据指向不存在 entity_id → ABORT；INSERT entity_type='recording' 证据（P0）→ ABORT；UPDATE external_identities.entity_id 指向不存在 → ABORT；DELETE 带偏好的 artist → ABORT；合法操作后审计查询 0 行。
 
 ### 4.10 时间语义
 见 §1。特别地：`release_year` 只有年份证据时不得补月日；`release_date_text` 保留印刷原文；`acquired_on` 不知道就 NULL。
 
 ### 4.11 幂等键保留策略
-个人规模下 completed 键**长期保留**（重放语义稳定）；failed 键保留供审计；未来如需清理，仅允许清理超过保留期且对应业务行已不存在的键（需另卡批准）。
+个人规模下 completed 键**长期保留**（重放语义稳定）；表中不存在 failed/in_progress 行（R2）。未来如需清理，仅允许清理超过保留期且对应业务行已不存在的键（需另卡批准）。
 
 ## 5. SQLite 驱动选型评估（仅建议，本卡不 go get）
 
@@ -358,11 +561,25 @@ CREATE TABLE works (
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE recordings (
-    id TEXT PRIMARY KEY, work_id TEXT REFERENCES works(id) ON DELETE RESTRICT,
+    id TEXT PRIMARY KEY,
     title TEXT NOT NULL, duration_ms INTEGER, isrc TEXT,
     recording_year INTEGER, year_precision TEXT NOT NULL DEFAULT 'unknown',
     version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+-- DEV-003R R4：不冻结 Work 1:N Recording。录音↔作品用 N:M 关联表，支持一条录音
+-- 涉及多个作品/乐章（组曲、medley）、同作品多次录音；work_id 可空 = 归属待确认(unknown)。
+CREATE TABLE recording_works (
+    id TEXT PRIMARY KEY,
+    recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+    work_id TEXT REFERENCES works(id) ON DELETE RESTRICT,   -- 可空 = unknown
+    position INTEGER NOT NULL DEFAULT 1 CHECK (position >= 1),
+    role TEXT NOT NULL DEFAULT 'primary'
+        CHECK (role IN ('primary','movement_of','medley_part','arrangement_of','other')),
+    UNIQUE (recording_id, position)
+);
+CREATE UNIQUE INDEX ux_recording_works_active
+    ON recording_works(recording_id, work_id) WHERE work_id IS NOT NULL;
+CREATE INDEX ix_recording_works_work ON recording_works(work_id);
 CREATE TABLE release_tracks (
     id TEXT PRIMARY KEY,
     release_id TEXT NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
