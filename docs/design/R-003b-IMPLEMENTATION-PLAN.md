@@ -1,6 +1,12 @@
-# R-003b 详细实施方案（草案 v0.1，仅方案·未授权实现）
+# R-003b 详细实施方案（草案 v0.2，仅方案·未授权实现）
 
-- **状态**：**方案草案 v0.1（未批准、未编码、未创建迁移、未合并）**；仅按 Miro 19:39 要求提交详细方案供复核；R-003b/R-004/R-005/DEV-006 仍未授权
+> **v0.2 修订（按 Miro 19:54 Approved with Changes；最终以 `docs/tasks/R-003b-ADD-TO-COLLECTION.md` 与 `docs/design/proposed-sql/002_collection_claim_decisions.sql` 为准）**
+> 1. **取消 `--copy-index N`**：用户不再手工计算序号；改为显式“再加入一份收藏”意图 `--another-copy`，系统内部生成独立 `claim_id`/幂等标识（每份新意图新 `claim_id`/新 `request_hash`）；同一批准请求重放返回原 CollectionItem ID 不新增；有意第二份须重新 plan（`--another-copy`）+ 展示已有数量与本次新增含义 + 再次人工批准；事务内仍复核当前计数==`existing_count_at_plan`（并发/过期冲突退出 4 零写入）。下文涉及 `--copy-index`/`copy_index` 的旧描述作废，统一按任务卡 §2–§4 的 `claim_id`/`claim_intent`/`existing_count_at_plan`/`claim_ordinal` 实现。
+> 2. 年份不一致必须额外显式 `--confirm-year-mismatch` 且提供 `--mismatch-reason`（记录理由）；`acquisition_channel`/`acquired_on`/`notes` 首版可选参数；发行版本数可含已关联 pending Release 但必须单列“待确认版次”。
+> 3. TD-2 取消 2,000 行强制阈值（行数仅提醒；Slice 3 前评估，有实际问题再小范围重构）；TD-1/TD-3 为 R-003b 编码前置（PR #16 开放待独立复审）。
+> 4. 无文件纯元数据认领暂缓（模型不阻断未来）；允许 `--collect` 显式关联既有 pending_confirmation Release（不升级 confirmed）；允许 `--new-release` 并展示与已有候选的区别和风险。
+
+- **状态**：**方案草案 v0.2（未授权实现）**；详细实施任务卡、CLI 示例、测试矩阵与待审 SQL 见 `docs/tasks/R-003b-ADD-TO-COLLECTION.md`、`docs/design/proposed-sql/002_collection_claim_decisions.sql`；R-003b/R-004/R-005/DEV-006 仍未授权
 - **范围**：按 v0.3 选项 2——复用现有 `collection_items`，实现“目录实体 + 用户显式‘加入收藏’最小闭环”；**不建** DigitalCopy/FileSet/StorageLocation/File 表；不做文件复制/标签修改/架构重构
 - **依据**：`docs/design/R-01-R-02-DESIGN-PROPOSAL.md` v0.3 §5；`docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md`；`001_initial.sql`；`internal/storage/migrate.go`（forward-only 迁移）；DEV-005 `RunIdempotent`；Miro 19:39 邮件
 

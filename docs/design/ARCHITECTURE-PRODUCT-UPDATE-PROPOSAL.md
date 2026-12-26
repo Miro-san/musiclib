@@ -1,9 +1,8 @@
 # PRODUCT.md / ARCHITECTURE.md 拟更新内容（含架构技术债偿还计划）
 
-- **状态**：**拟更新讨论稿 v0.1（未应用）**——以下为建议新增/修改的条款文本，供 Owner / Copilot 复核；**未修改** `docs/PRODUCT.md`、`docs/ARCHITECTURE.md` 原文件（原文件保持 v0.5 基线）
-- **日期**：2026-12-26
-- **依据**：Miro 19:25 / 19:30 / 19:39 邮件；`docs/design/R-01-R-02-DESIGN-PROPOSAL.md` v0.3；`docs/design/R-003b-IMPLEMENTATION-PLAN.md`；当前 `main`（`41efa1f`）代码事实
-- **批准方式**：需 Owner 明确批准后，才把对应段落写回 `PRODUCT.md` / `ARCHITECTURE.md` 并提交基线更新 PR
+- **状态**：**已按 Miro 19:54 意见修订并落入基线**（`docs/PRODUCT.md`、`docs/ARCHITECTURE.md` 已更新）；本文件保留作变更说明与历史草案，**不再作为待批准提案**。修订要点：TD-2 取消“Core 超过 2,000 行强制拆包”阈值（行数仅提醒；Slice 3 前评估，有职责混杂/重复规则/不合理依赖/测试维护成本等实际问题再提小范围重构）；TD-1/TD-3 由 PR #16 交付（保持 OPEN 待独立复审）；其余产品条款见已更新的 `PRODUCT.md`。
+- **日期**：2026-12-26（初稿）；2026-12-26 修订
+- **批准依据**：Miro 19:30 / 19:39 / 19:54（Approved with Changes）；Owner 同意推进并强调技术债偿还时点
 
 ---
 
@@ -83,7 +82,7 @@
 | 编号 | 技术债（事实） | 为什么要还 / 不还的后果 | **何时还（触发/时间点）** | 偿还内容与完成标准 |
 | --- | --- | --- | --- | --- |
 | **TD-1** | `internal/core/summary.go` 含展示/CLI 文本与 Shell 引用（`RenderPlanSummary`、`RenderPlanSummaryFor`、`CleanText`、`ShellQuote` 等，332 行），与"展示归 App"规则冲突 | R-003b 将新增“加入收藏”摘要/审批提示/命令；若继续写在 Core，展示与业务规则继续纠缠，Core 更大更难测 | **R-003b 任何业务实现代码开始之前**（R-003b 方案获批后、编码前）先做一笔独立小重构 PR；不要求现在立刻大规模重构 | 将展示/Shell 引用函数迁到 `internal/app`（或 `internal/app/presentation`）并迁移对应测试；输出字节不变、CLI 行为不变、全量门禁 236+ 测试通过；Core 不再含 CLI/展示文案（仅保留业务规则与纯数据） |
-| **TD-2** | `internal/core/proposal.go` 1,045 行；Core 非测试代码 1,641 行，单包继续增长会成"工具箱" | 超过阈值后单包难以审查/并行修改；R-01/R-02/R-003b 新规则若都堆进同一包，职责混乱 | **触发条件任一满足即还**：①非测试 Core > 2,000 行；②开始 Slice 3（DigitalCopy/FileSet/StorageLocation）实现之前；TD-1 迁出后 Core 约 1,300 行，R-003b 新增纯规则预计仍在阈值内 → 预计在 Slice 3 前偿还（若 Core 提前超 2,000 行则提前） | 在同一 Go 模块与同一 SQLite 账本内，按子域拆子包（建议 `core/catalog` 身份/Release、`core/collection` 收藏/计数/claim、`core/archive` 扫描/模板/提案规则）；不拆微服务；拆包 PR 行为不变、测试全绿、import 方向检查通过 |
+| **TD-2** | `internal/core/proposal.go` 1,045 行；Core 非测试代码 1,641 行，单包继续增长；行数仅作提醒 | 职责混杂/重复规则/不合理依赖/测试维护成本才会降低可维护性；不为达到行数指标拆包 | **Slice 3（DigitalCopy/FileSet/StorageLocation）实现前做一次评估**；只有出现职责混杂、重复规则、不合理依赖或测试维护成本等实际问题时再提出小范围重构并单独立项；**不把 Core >2,000 行设为强制拆包条件** | 若评估需要：同一 Go 模块/同一 SQLite 账本内按子域小范围拆分（不微服务），行为不变、全门禁与 import 检查通过；若无需拆分则记录评估结论 |
 | **TD-3** | 无自动化架构依赖门禁，仅靠评审约定；core 目前碰巧没 import storage/adapters | 未来有人为了让规则调用方便直接 import storage/adapters 或 `os/exec`，边界会静默破坏 | **与 TD-1 同一批小重构或最迟 R-003b 编码前**（成本很低，不应拖） | 新增架构依赖测试（用 `go list`/import 解析）：禁止 `internal/core` import `internal/storage`、`internal/adapters`、`database/sql`、`net/http`、`os/exec`；纳入 `go test ./...` 门禁 |
 | **TD-4** | `docs/ARCHITECTURE.md` 与 `PRODUCT.md` 仍是早期骨架/DEV-003 待定描述，落后于当前实现 | 审阅者/其他 AI 会被过期文档误导；边界无书面基线 | **本次拟更新获 Owner 批准后立即**写回 `ARCHITECTURE.md`/`PRODUCT.md`；之后任何边界/目录/迁移变更，任务卡 Definition of Done 必须要求同步更新 | 基线文档反映实际分层、边界、技术债表；后续 PR 检查是否更新文档 |
 
