@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-004
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：In Progress（2026-12-26 派发 Worker；前置 DEV-003R2 已 Done，commit 33b57d0）
+- **状态**：Review（2026-12-26 Worker 完成实现、测试与报告，待 Leader 评审；实现 commit 7a4744a）
 - **依据**：Miro Yang 邮件 2026-12-26 03:12 §六；Owner 2026-12-26 Telegram 批准驱动选型 modernc.org/sqlite。
 - **设计基线**：`docs/design/DEV-003-SQLITE.md`（Q1/Q3/Q6 已批准）；冲突时停止并报告，不得自行改设计。
 
@@ -78,8 +78,14 @@
 
 ## 执行记录（Worker 填写）
 
-- commit hash：
-- 驱动版本：
+- commit hash：`7a4744a8487735867380d3110fe9667fe97f833e`（实现、测试、go.mod/go.sum；报告与任务卡另附 docs commit）
+- 驱动版本：`modernc.org/sqlite v1.64.0`（纯 Go，无 CGo；直接依赖已 pin；全部传递依赖见 `docs/reports/DEV-004.md` §2）
 - 测试命令与结果：
-- 设计偏差：
-- 风险与待决事项：
+  - `gofmt -l .` → 无输出
+  - `go vet ./...` → 通过
+  - `go test ./... -count=1` → 全部通过（cmd/musiclib、internal/storage；必测清单 1–10 全部 PASS，详见报告 §4）
+  - `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/musiclib-build-amd64/ ./...` → 成功
+  - `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/musiclib-build-arm64/ ./...` → 成功
+  - 仓库 `.db`/`.wal`/`.shm` 检查 → 无
+- 设计偏差：无。`001_initial.sql` 为设计 §3 逐字落地（diff 无差异）；实现细节说明见报告 §6。
+- 风险与待决事项：待 Leader 评审；迁移文件名解析/`name` 取值与 `synchronous`/`temp_store` 通过 DSN 每连接设置请评审确认；真实 NAS 文件系统 WAL 行为未实测；§4.5 迁移前自动快照、T1–T5 故障注入属后续卡。
