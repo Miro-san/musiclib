@@ -38,5 +38,10 @@ MusicLib 的持久化层：SQLite 作为未来唯一收藏账本。
     创建**（缺失/非目录 fail-closed 报错），部署前需预先创建。同秒文件名
     冲突等待下一秒重试（最多 3 次、尊重 ctx 取消），已有备份永不覆盖。
   - 保留 `Open` 原有语义不变；不新增 CLI 恢复命令（恢复验证见 `Restore` 测试）。
+- R-002 新增只读目录查询：`NewCatalog(db)`（`internal/storage/catalog_read.go`）只发 SELECT，
+  供提案阶段只读查找已有 artists（canonical_name / 别名 + display_preferences.display_name）
+  与 releases（标题 + release_artists.artist_id）；不写任何表。`identity_decisions`
+  故意不查询：P0 中它只记录 external_identities（provider+external_id）的
+  link/supersede/conflict_resolve 审计；第一阶段不联网、无外部身份，因此无内容可读。
 - 未实现（待 Owner 批准）：备份保留/清理/自动删除、原地覆盖恢复、
   SHA-256 sidecar 落盘。业务服务、CLI、adapters 不在本层当前实现范围内。
