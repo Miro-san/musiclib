@@ -1,6 +1,6 @@
 # R-001 任务卡（草案）：扫描只读夹具与本地标签探测
 
-- **状态**：草案·未启动（待 Owner/Copilot 确认；写入型后续卡 R-004/R-005 另行批准）
+- **状态**：PR #5 复审 Changes Requested（Miro 14:11）→ P1/P2 已修，待针对性复核（PR #5 保持 OPEN 不合并；报告见 `docs/reports/R-001.md`）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环最小纵向切片（S1 扫描 + 只读探测）
 - **前置**：Miro 13:30 批准的 Q-A–Q-G 第一版；R-001 为只读阶段，不写库/不复制/不改文件
@@ -46,3 +46,19 @@
 
 - 当 `ffprobe` 缺失时，错误提示能告诉用户缺什么、如何装/如何配置；
 - 扫描输出简短摘要（候选数、无法解析文件列表与原因）可由 `plan` 展示。
+
+## 实施记录（Worker + Leader，2026-12-26）
+
+- **实现 commit**：`759ff2a803ca002f18491ff08699883e675c0530`（`feat(scan): R-001 read-only local album scan with ffprobe tag probe`）
+- **新增**：`internal/core/scan.go` + `scan_test.go`；`internal/adapters/ffprobe/probe.go` + `probe_test.go`；`internal/adapters/localfs/scan.go` + `scan_test.go` + `scan_integration_test.go`；README 更新；报告 `docs/reports/R-001.md`
+- **行为**：单目录只读扫描（非递归、不跟随符号链接、根目录为符号链接明确拒绝）；`ffprobe` 只读探测（`$MUSICLIB_FFPROBE` 或 PATH，缺依赖错误含安装/配置提示）；标签归一化（排序键 + 固定别名优先级，确定性）；缺失字段与 `ProbeError` 记录；歌词 zip 与 .lrc 进 `Skipped`（暂不处理，待 Copilot D10-lyrics 决策）
+- **独立审查**（无 Blocker，2 Major + 若干 Minor 已修）：归一化确定性；集成测试改仅用 `MUSICLIB_TEST_ALBUM`（未设 skip、已设缺失 fail），覆盖全部 fixture 文件 SHA-256 + mtime；stderr 4KiB 限长 + rune 截断 UTF-8；ctx 取消错误与 `WaitDelay=500ms`；探测前 `Lstat` 复检防换链；`-` 开头路径加 `./`；去除 `--`、`day` 别名与 NaN/Inf duration；根目录 Lstat 拒符号链接
+- **门禁**：`gofmt` 空；`go vet` 过；`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **179 PASS / 0 FAIL / 0 SKIP**（main 161 → +18）；`-race` 通过；`ffprobe` 包 `-count=5 -race` 通过；amd64/arm64 build 成功；未改 `001_initial.sql`/`go.mod`/`go.sum`/`cmd/`/`internal/storage/`
+- **状态**：PR #5 OPEN（不合并）；R-001 复审修复完成待复核；R-002 在独立分支 `feat/R-002-proposal`（PR #6，base `feat/R-001-scan-adapter`）；写入型 R-003–R-005 与 DEV-006 仍未启动
+
+## PR #5 复审修复记录（Miro 14:11 Changes Requested；Leader 复核）
+
+- **P1 标签别名兼容**：`NormalizeTags` 补 `track/tracknumber/track_number/tracknum` 与 `disc/disk/discnumber/disc_number`（规范键优先）；新增跨容器回归测试（M4A/MP3/FLAC 原始标签 vs 规范化，raw 不被改写）
+- **P2 扫描中途取消**：`ScanAlbum` 在 `Probe` 返回后检查 `ctx.Err()`，非空返回 `%w` 取消错误（不再进入 `ProbeError` 正常返回）；新增中途取消测试（含 prober 返回 nil 错误仍按取消处理、停止后续探测）
+- **文档更正**：ffprobe 命令去掉 `--` 匹配真实调用；D10 歌词明示为待决策默认非永久规则；补充安全前提（受信任目录、上级路径 symlink 不保证、TOCTOU 残余、并发修改、stdout 上限列为后续）；报告/卡片状态同步
+- **门禁**：`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **181 PASS / 0 FAIL / 0 SKIP**（179+2）；`-race` 通过；amd64/arm64 build 成功；修复 commit `0717895d5e7ec9471768f27f74e985a4fb8a2df9`
