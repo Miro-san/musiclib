@@ -46,10 +46,10 @@
 
 ## 实施记录（Worker + Leader，2026-12-26）
 
-- **实现 commit**：`7996a55c301492af7cf8244168af5a61818bf2b9`（分支 `feat/R-002-proposal`，基于 `1a3b1b0`；PR #6 base `feat/R-001-scan-adapter`）
+- **实现 commit**：`7996a55c301492af7cf8244168af5a61818bf2b9`（分支 `feat/R-002-proposal`；PR #6 base 已调整为 `main`，R-001 合并后合入 main `f112023`，最终 Diff 仅含 R-002 变更）
 - **新增**：`internal/core/proposal.go` + `proposal_test.go`；`internal/storage/catalog_read.go` + `catalog_read_test.go`；`internal/adapters/localfs/hash.go` + `hash_test.go`；`scan_integration_test.go` 新增真实专辑端到端提案验收；`internal/core/scan.go` SkippedFile 加 JSON 标签 + `CoverSizes`；`internal/adapters/localfs/scan.go` 记录封面尺寸；报告 `docs/reports/R-002.md`
 - **行为**：只读身份识别与提案（不写库/不复制/不改标签/不联网）；`CatalogReader` 仅 SELECT（artists canonical/alias + display_preferences display_name；releases + release_artists）；本地标签众数得专辑身份；0 命中 `new_candidate`、唯一命中 `confirmed`（显示名用于目标路径、标签写入保留原值）、≥2 命中 `needs_review`；缺字段/探测失败/冲突均 `needs_review` + 可读待确认问题；Q-B 默认模板渲染 + 非法字符净化 + 缺失占位（`Unknown`/`00`）+ 路径穿越防护；提案内/已有目标冲突不覆盖；`request_hash` 确定性绑定全部审阅输入，`proposal_id = prp_<hash16>`；歌词文件仍 skipped 不处理（D10-lyrics 待 Copilot 决定）
 - **审查与修正（独立子代理，无 Blocker；3 Major + 若干 Minor 已修）**：缺 Artist 标签回填改用本地标签值而非显示名（显示偏好只用于目标路径）；分曲标签与专辑众数不一致时该曲标 `needs_review`；`identity_decisions` 未查询原因写入 `catalog_read.go` 注释与 storage README（P0 仅 external_identities 审计，第一阶段离线无外部身份）；封面 `size_bytes`、空切片 `[]`、重名冲突曲目级问题/依据、模板字面量禁止 `\`/控制字符、目标冲突比对 canonicalTarget、只读断言扩展到 12 表 + 全部 fixture 文件
-- **门禁**：`gofmt` 空；`go vet` 过；`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **198 PASS / 0 FAIL / 0 SKIP**（+19）；`-race` 通过；amd64/arm64 build 成功；未改 DDL/go.mod/go.sum/cmd/
+- **门禁**：`gofmt` 空；`go vet` 过；`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **200 PASS / 0 FAIL / 0 SKIP**（R-001 合并后 181 +19）；`-race` 通过；amd64/arm64 build 成功；未改 DDL/go.mod/go.sum/cmd/
 - **真实专辑验收**：11 首提案全部 `new_candidate`、`ready_for_approval`、无冲突/问题；目标 `宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a` 等；空目录库 row count 保持 0；两次运行 JSON/hash 一致；fixture 哈希不变
 - **状态**：开 PR 待 Miro 复审（保持 OPEN 不合并）；R-003–R-005 写入型与 DEV-006 未启动
