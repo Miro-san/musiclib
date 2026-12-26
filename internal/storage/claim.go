@@ -645,6 +645,38 @@ type claimOutcomeCheck struct {
 	expectedEvidence string
 }
 
+// ErrEngineOpen reports that the ledger engine failed to open the writable
+// catalog (missing file, pending migration, checksum/validation failure, ...).
+// App maps it to the environment-error path (exit 5) without ever seeing a
+// *sql.DB. The wrapped cause stays reachable through errors.Is/errors.As.
+var ErrEngineOpen = errors.New("storage: ledger engine open failed")
+
+// engineOpenError wraps a writable-open failure without changing its message;
+// Unwrap exposes both ErrEngineOpen (for App's error classification) and the
+// original cause (e.g. ErrMigrationRequired).
+type engineOpenError struct{ err error }
+
+func (e *engineOpenError) Error() string { return e.err.Error() }
+func (e *engineOpenError) Unwrap() []error {
+	return []error{ErrEngineOpen, e.err}
+}
+
+// ApplyCollectionClaim is the ledger engine's single-writer task command for
+// R-003b claim writes. App passes the already-validated task command and the
+// database location; storage opens the existing catalog itself (verified
+// current schema, no implicit migration), runs WriteCollectionClaim in one
+// transaction, and closes the writable handle before returning. The writable
+// *sql.DB never leaves package storage (see internal/architecture
+// TestNoWritableHandleOutsideStorage).
+func ApplyCollectionClaim(ctx context.Context, dbPath string, req ClaimWriteRequest) (ClaimWriteResult, error) {
+	db, err := OpenVerifiedCurrent(ctx, dbPath)
+	if err != nil {
+		return ClaimWriteResult{}, &engineOpenError{err: err}
+	}
+	defer db.Close()
+	return WriteCollectionClaim(ctx, db, req)
+}
+
 // WriteCollectionClaim performs the R-003b idempotent claim write transaction
 // (scope "r003b.claim", key claim_id, request_hash proposal hash).
 func WriteCollectionClaim(ctx context.Context, db *sql.DB, req ClaimWriteRequest) (ClaimWriteResult, error) {

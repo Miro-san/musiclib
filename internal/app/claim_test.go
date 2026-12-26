@@ -1497,12 +1497,12 @@ func TestClaimOutcomeUnknownExit5NoAutoRetryRetrySafe(t *testing.T) {
 	dbPath := seedClaimCatalog(t, "a1", "歌手甲", claimReleaseSpec{ID: "r1", Title: "测试专辑", Year: 2026})
 	_, _, errOut, p, planPath := claimPlan(t, "--dir", dir, "--db", dbPath, "--collect", "physical", "--choose-release", "r1")
 	calls := 0
-	old := writeCollectionClaim
-	writeCollectionClaim = func(ctx context.Context, db *sql.DB, req storage.ClaimWriteRequest) (storage.ClaimWriteResult, error) {
+	old := applyCollectionClaim
+	applyCollectionClaim = func(ctx context.Context, dbPath string, req storage.ClaimWriteRequest) (storage.ClaimWriteResult, error) {
 		calls++
 		return storage.ClaimWriteResult{}, fmt.Errorf("%w: injected commit ambiguity", storage.ErrIdempotencyOutcomeUnknown)
 	}
-	t.Cleanup(func() { writeCollectionClaim = old })
+	t.Cleanup(func() { applyCollectionClaim = old })
 	before := readDBBytes(t, dbPath)
 	code, _, errOut := approveClaim(t, planPath, p.RequestHash)
 	if code != ExitRuntime {
@@ -1524,7 +1524,7 @@ func TestClaimOutcomeUnknownExit5NoAutoRetryRetrySafe(t *testing.T) {
 	}
 
 	// Retrying the same proposal with the seam cleared writes exactly once.
-	writeCollectionClaim = old
+	applyCollectionClaim = old
 	code, out, errOut := approveClaim(t, planPath, p.RequestHash)
 	if code != ExitOK {
 		t.Fatalf("retry exit=%d stderr=%s", code, errOut)

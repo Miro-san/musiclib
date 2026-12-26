@@ -15,8 +15,11 @@ import (
 	"example.com/musiclib/internal/storage"
 )
 
-// writeCollectionClaim is a test seam (production uses storage directly).
-var writeCollectionClaim = storage.WriteCollectionClaim
+// applyCollectionClaim is a test seam over the ledger engine's single-writer
+// task command (production uses storage directly). App passes the verified
+// database location and the task command; storage opens/closes the writable
+// handle and owns the transaction. App never holds a writable *sql.DB.
+var applyCollectionClaim = storage.ApplyCollectionClaim
 
 func claimLocalYear(year string) *int {
 	y := strings.TrimSpace(year)
@@ -323,21 +326,18 @@ func runClaimApply(opts ApplyOptions, p core.Proposal, stdout, stderr io.Writer)
 		return ExitValidation
 	}
 	ctx := context.Background()
-	db, err := storage.OpenVerifiedCurrent(ctx, dbPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "\n环境错误: %v\n未写入任何内容。\n", err)
-		return ExitRuntime
-	}
-	defer db.Close()
 
 	req, err := buildClaimWriteRequest(p)
 	if err != nil {
 		fmt.Fprintf(stderr, "\n执行前校验失败（退出码 4）：%v\n未写入任何内容。\n", err)
 		return ExitValidation
 	}
-	res, err := writeCollectionClaim(ctx, db, req)
+	res, err := applyCollectionClaim(ctx, dbPath, req)
 	if err != nil {
 		switch {
+		case errors.Is(err, storage.ErrEngineOpen):
+			fmt.Fprintf(stderr, "\n环境错误: %v\n未写入任何内容。\n", err)
+			return ExitRuntime
 		case errors.Is(err, storage.ErrIdempotencyOutcomeUnknown):
 			fmt.Fprintf(stderr, "\n提交结果未知，请勿更换提案重试；可用同一提案重试或核对备份\n详情: %v\n（未自动重试，未生成新 claim_id）\n", err)
 			return ExitRuntime
