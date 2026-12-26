@@ -111,6 +111,81 @@ type appliedMigration struct {
 	checksum string
 }
 
+// migrationPlan is the validated result of comparing the database's applied
+// migrations with the migration files available in a filesystem.
+type migrationPlan struct {
+	pending []migration
+}
+
+// planMigrations validates fsys and the database's migration state and
+// returns the migrations that still need to be applied, in ascending version
+// order.
+func planMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) (migrationPlan, error) {
+	migs, err := listMigrations(fsys)
+	if err != nil {
+		return migrationPlan{}, err
+	}
+	byVersion := make(map[int]migration, len(migs))
+	for _, m := range migs {
+		byVersion[m.version] = m
+	}
+	maxSupported := migs[len(migs)-1].version
+
+	applied, err := readApplied(ctx, db)
+	if err != nil {
+		return migrationPlan{}, err
+	}
+
+	appliedByVersion := make(map[int]appliedMigration, len(applied))
+	maxApplied := 0
+	for _, a := range applied {
+		if a.version > maxApplied {
+			maxApplied = a.version
+		}
+		appliedByVersion[a.version] = a
+	}
+
+	if maxApplied > maxSupported {
+		return migrationPlan{}, fmt.Errorf("%w: database schema version %d is newer than supported version %d; upgrade the application",
+			ErrSchemaTooNew, maxApplied, maxSupported)
+	}
+
+	for _, a := range applied {
+		m, ok := byVersion[a.version]
+		if !ok {
+			return migrationPlan{}, fmt.Errorf("%w: applied migration version %d (%s) is missing from embedded migrations",
+				ErrMigrationChecksumMismatch, a.version, a.name)
+		}
+		if a.name != m.name {
+			return migrationPlan{}, fmt.Errorf("%w: migration %d name %q does not match recorded name %q",
+				ErrMigrationChecksumMismatch, a.version, m.name, a.name)
+		}
+		if a.checksum != m.checksum {
+			return migrationPlan{}, fmt.Errorf("%w: migration %d (%s) stored checksum %s does not match file checksum %s",
+				ErrMigrationChecksumMismatch, a.version, m.name, a.checksum, m.checksum)
+		}
+	}
+
+	pending := make([]migration, 0, len(migs)-len(applied))
+	for _, m := range migs {
+		if _, done := appliedByVersion[m.version]; done {
+			continue
+		}
+		pending = append(pending, m)
+	}
+	return migrationPlan{pending: pending}, nil
+}
+
+// applyPending applies each pending migration in its own transaction.
+func applyPending(ctx context.Context, db *sql.DB, pending []migration) error {
+	for _, m := range pending {
+		if err := applyMigration(ctx, db, m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Migrate reconciles the database with the migrations in fsys.
 //
 // Behavior:
@@ -126,60 +201,11 @@ type appliedMigration struct {
 //     pre-migration state.
 //   - Migrations are forward-only; there are no down migrations.
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
-	migs, err := listMigrations(fsys)
+	plan, err := planMigrations(ctx, db, fsys)
 	if err != nil {
 		return err
 	}
-	byVersion := make(map[int]migration, len(migs))
-	for _, m := range migs {
-		byVersion[m.version] = m
-	}
-	maxSupported := migs[len(migs)-1].version
-
-	applied, err := readApplied(ctx, db)
-	if err != nil {
-		return err
-	}
-
-	appliedByVersion := make(map[int]appliedMigration, len(applied))
-	maxApplied := 0
-	for _, a := range applied {
-		if a.version > maxApplied {
-			maxApplied = a.version
-		}
-		appliedByVersion[a.version] = a
-	}
-
-	if maxApplied > maxSupported {
-		return fmt.Errorf("%w: database schema version %d is newer than supported version %d; upgrade the application",
-			ErrSchemaTooNew, maxApplied, maxSupported)
-	}
-
-	for _, a := range applied {
-		m, ok := byVersion[a.version]
-		if !ok {
-			return fmt.Errorf("%w: applied migration version %d (%s) is missing from embedded migrations",
-				ErrMigrationChecksumMismatch, a.version, a.name)
-		}
-		if a.name != m.name {
-			return fmt.Errorf("%w: migration %d name %q does not match recorded name %q",
-				ErrMigrationChecksumMismatch, a.version, m.name, a.name)
-		}
-		if a.checksum != m.checksum {
-			return fmt.Errorf("%w: migration %d (%s) stored checksum %s does not match file checksum %s",
-				ErrMigrationChecksumMismatch, a.version, m.name, a.checksum, m.checksum)
-		}
-	}
-
-	for _, m := range migs {
-		if _, done := appliedByVersion[m.version]; done {
-			continue
-		}
-		if err := applyMigration(ctx, db, m); err != nil {
-			return err
-		}
-	}
-	return nil
+	return applyPending(ctx, db, plan.pending)
 }
 
 // schemaMigrationsExists reports whether the schema_migrations table is
