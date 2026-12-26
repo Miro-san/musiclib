@@ -82,8 +82,8 @@ type TrackCandidate struct {
 // SkippedFile records an entry in the scanned directory that was not treated
 // as an audio track or cover.
 type SkippedFile struct {
-	FileName string
-	Reason   string
+	FileName string `json:"file_name"`
+	Reason   string `json:"reason"`
 }
 
 // AlbumCandidate is the read-only result of scanning one directory.
@@ -93,11 +93,52 @@ type AlbumCandidate struct {
 	// Covers are cover-file base names found in the directory, deterministic
 	// order.
 	Covers []string
+	// CoverSizes maps a cover base name to its size in bytes (read-only scan).
+	CoverSizes map[string]int64 `json:"cover_sizes,omitempty"`
 	// Tracks are audio candidates in deterministic order (by file name).
 	Tracks []TrackCandidate
 	// Skipped lists non-audio, non-cover entries (including subdirectories)
 	// with a reason; scanning never deletes or moves anything.
 	Skipped []SkippedFile
+}
+
+// tagFieldAliases maps each normalized tag field to its accepted raw aliases
+// in priority order. It is the single source of truth shared by NormalizeTags
+// and proposal's preserved-tag filtering, so an alias consumed for a first
+// batch field is never also reported as a preserved key (PR #6 review P2).
+var tagFieldAliases = map[string][]string{
+	"title":        {"title", "nam"},
+	"artist":       {"artist", "art"},
+	"album":        {"album", "alb"},
+	"album_artist": {"album_artist", "albumartist", "aart"},
+	"date":         {"date", "year"},
+	"track":        {"track", "tracknumber", "track_number", "tracknum"},
+	"disc":         {"disc", "disk", "discnumber", "disc_number"},
+}
+
+// tagAliasToField maps every raw alias (lowercase) to its normalized field.
+var tagAliasToField = func() map[string]string {
+	out := map[string]string{}
+	for field, aliases := range tagFieldAliases {
+		for _, a := range aliases {
+			out[a] = field
+		}
+	}
+	return out
+}()
+
+// firstBatchFields is the Q-C first-batch whitelist written to archive copies.
+var firstBatchFields = map[string]bool{
+	"title": true, "artist": true, "album": true, "track": true, "date": true,
+}
+
+func first(folded map[string]string, field string) string {
+	for _, n := range tagFieldAliases[field] {
+		if v := folded[n]; v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // NormalizeTags maps raw tag keys (case-insensitive, common aliases) to the
@@ -131,25 +172,14 @@ func NormalizeTags(raw map[string]string) Tags {
 		folded[fk] = strings.TrimSpace(raw[k])
 		exact[fk] = k == fk
 	}
-	first := func(names ...string) string {
-		for _, n := range names {
-			if v := folded[n]; v != "" {
-				return v
-			}
-		}
-		return ""
-	}
 	var t Tags
-	t.Title = first("title", "nam")
-	t.Artist = first("artist", "art")
-	t.Album = first("album", "alb")
-	t.AlbumArtist = first("album_artist", "albumartist", "aart")
-	t.Date = first("date", "year")
-	// ffprobe reports the track number as "track" for MP4/M4A and FLAC, but
-	// as "tracknumber" in some MP3/ID3 containers; cover common spellings so
-	// an existing number is not misread as a missing tag (PR #5 review P1).
-	t.Track, t.TrackTotal = splitNumberTotal(first("track", "tracknumber", "track_number", "tracknum"))
-	t.Disc, t.DiscTotal = splitNumberTotal(first("disc", "disk", "discnumber", "disc_number"))
+	t.Title = first(folded, "title")
+	t.Artist = first(folded, "artist")
+	t.Album = first(folded, "album")
+	t.AlbumArtist = first(folded, "album_artist")
+	t.Date = first(folded, "date")
+	t.Track, t.TrackTotal = splitNumberTotal(first(folded, "track"))
+	t.Disc, t.DiscTotal = splitNumberTotal(first(folded, "disc"))
 	return t
 }
 
