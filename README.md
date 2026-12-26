@@ -71,6 +71,7 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
   - [docs/design/REAL-LOOP-SLICE.md](docs/design/REAL-LOOP-SLICE.md)
   - [docs/design/REAL-LOOP-DECISIONS.md](docs/design/REAL-LOOP-DECISIONS.md)
   - [docs/design/R-003-IMPLEMENTATION-PLAN.md](docs/design/R-003-IMPLEMENTATION-PLAN.md)
+  - [docs/design/R-01-R-02-DESIGN-PROPOSAL.md](docs/design/R-01-R-02-DESIGN-PROPOSAL.md)（R-01 收藏口径 / R-02 版本身份边界讨论稿，**未批准**，待 Owner 拍板）
 - 任务卡（`docs/tasks/`）：R-001 扫描、R-002 提案、R-003 审批（R-003a Done / R-003b 未授权）、R-004 归档复制（未授权）、R-005 标签写入（未授权）、R-006 易用性复核（草案）；以及历史 DEV-003R2/DEV-004/DEV-005/DEV-005a
 - 验收报告（`docs/reports/`）：R-001、R-002、R-003a（最新）、DEV-005a 等
 - 历史架构设计（`docs/design/DEV-003-*.md`）
