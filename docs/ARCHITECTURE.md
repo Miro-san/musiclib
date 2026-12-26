@@ -2,7 +2,7 @@
 
 本文件记录**已批准架构、当前实现边界与架构技术债**；未批准的设计候选不在此冻结。
 
-- 更新：2026-12-26（Owner/Copilot 批准并纳入 Miro 19:39 / 19:54 意见：职责边界、技术债偿还计划；v0.5 基线的 R-01/R-02 增补见 `docs/PRODUCT.md`；同日 TD-1/TD-3 经 PR #16 合入（merge `db171e6`）标记 Done）
+- 更新：2026-12-26（Owner/Copilot 批准并纳入 Miro 19:39 / 19:54 意见：职责边界、技术债偿还计划；v0.5 基线的 R-01/R-02 增补见 `docs/PRODUCT.md`；同日 TD-1/TD-3 经 PR #16 合入（merge `db171e6`）标记 Done）；2026-12-27（按 Miro 00:58 架构裁决纳入 v0.5 增补 A–E：唯一写库者 Ledger Engine、核心硬/边缘可换、写入分级与 Core 职责、UI/API 与前端边界，见 §1.1、§2.1–§2.4、§5）
 
 ## 1. 已批准架构（DEV-000 / DEV-001 / DEV-002 及后续实施）
 
@@ -20,11 +20,12 @@ cmd/musiclib/        程序入口：参数解析与调用
 internal/app/        CLI 工作流/编排、展示摘要与 Shell 引用、审批与结果反馈
 internal/core/       领域模型与纯业务规则（自研；无 IO/DB/外部依赖）
 internal/storage/    SQLite 持久化、事务、幂等（RunIdempotent）、备份、迁移、只读投影
-internal/adapters/   ffprobe 只读探测、localfs 只读扫描/哈希/归档目标复核；未来外部源适配器
+internal/adapters/   ffprobe 只读探测、localfs 只读扫描/哈希/归档目标复核；httpapi 本机 HTTP 适配器（Gallery 只读 API + 静态托管）；未来外部源适配器
+web/                 Gallery 前端（最小 React + TypeScript + Vite；Node 仅构建期，dist/ 由 Go 同源托管）
 docs/                产品基线、架构、设计、任务卡与报告
 ```
 
-依赖方向：`cmd/musiclib` → `internal/app` → `internal/core` + `internal/storage` 接口/实现 + `internal/adapters`；`internal/storage` 与 `internal/adapters` 不得反向污染 `core`。`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`database/sql`、`net`/`net/http`、`os`、`os/exec` 等（由 `internal/architecture/architecture_test.go` 自动检查，TD-3：`filepath.WalkDir` **递归遍历 `internal/core` 及所有子包**，跳过 `_test.go`；遍历/读取/解析错误与空目录 fail-closed；违规信息给出具体仓库相对文件路径）。
+依赖方向：`cmd/musiclib` → `internal/app` → `internal/core` + `internal/storage` 接口/实现 + `internal/adapters`；`cmd/musiclib` → `internal/adapters/httpapi` → `internal/app` + 窄接口；`internal/storage` 与 `internal/adapters` 不得反向污染 `core`。`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`database/sql`、`net`/`net/http`、`os`、`os/exec` 等（由 `internal/architecture/architecture_test.go` 自动检查，TD-3：`filepath.WalkDir` **递归遍历 `internal/core` 及所有子包**，跳过 `_test.go`；遍历/读取/解析错误与空目录 fail-closed；违规信息给出具体仓库相对文件路径）。
 
 ## 2. “识别 → 人工确认 → 加入收藏账本”的职责边界（已批准）
 
@@ -39,6 +40,35 @@ docs/                产品基线、架构、设计、任务卡与报告
 - **Adapter 只读合同**：只返回候选、证据或工具结果；不写账本、不自动确认版次/建收藏件；无外部源时核心流程仍可运行（`unknown`/无候选合法）。新增外部源只加 Adapter 与审批 UX，不改变 Core 计数/身份规则；Adapter 为编译期 Go 实现 + 配置选择，无需通用插件框架。
 - **UI/播放器/外部识别可替换**；账本事实与人工裁决规则统一。
 - 展示/Shell 位置（TD-1 已完成）：`RenderPlanSummary*`、`CleanText`、`ShellQuote` 与相关测试已从 `internal/core` 迁至 `internal/app`；Core 不再含展示/CLI 文案。
+
+### 2.1 唯一写库者（Ledger Engine，2026-12-27 增补 E）
+
+- **只有 `internal/storage` 可以 import `database/sql`、打开可写 SQLite 句柄、持有事务边界、幂等与审计落库。** Core / App / Adapters / HTTP 层 / cmd 一律不得直接 import `database/sql` 或取得可写句柄。
+- **写入口是任务型领域命令**（如 `storage.ApplyCollectionClaim(ctx, dbPath, req)`：App 只递「已审批的任务命令 + 库定位」，由 Storage 内部打开/关闭写连接并处理事务）；引擎只暴露任务型命令，不提供通用 `Exec(sql)`。
+- **读入口只给只读接口**：非 Storage 层经 `storage.OpenReadOnly` / `storage.OpenReadModel` / `storage.NewCatalog` 访问（`mode=ro&immutable=1`，拒绝 -wal/-shm，不创建/不迁移）。
+- **自动门禁**：`internal/architecture` 的 `TestNoWritableHandleOutsideStorage` 检查（a）`database/sql` import 仅允许出现在 `internal/storage`；（b）从 storage 导出函数签名自动推导「触及 `*sql.DB`/`*sql.Tx` 的可写函数集」，减去已复核只读白名单（`OpenReadOnly`、`NewCatalog`）后，禁止任何外部包引用其调用路径；（c）禁止 dot-import 与签名暴露句柄；解析错误/缺目录 fail-closed 并有自测。该门禁随 PR #22 修复交付（待复审/合并）。
+- 读模型（`storage.ReadModel`）的 immutable/WAL 拒绝是当前只读契约的实现，**不固化为永久业务合同**；未来并发读写的读取策略另行设计。
+
+### 2.2 核心硬、边缘可换（增补 A/B）
+
+| 类别 | 范围 |
+| --- | --- |
+| **不可换** | 收藏事实、版次结论、计数口径、批准确认与审计、原始文件只读、迁移/备份纪律 |
+| **可换** | UI 技术栈（SSR / SPA / PWA）、HTTP 外壳、外部来源适配器（只提供候选/证据）、命名模板与配置、导入整理流程 |
+
+借鉴 foobar2000/beets「核心小、外围可扩展」的形状，但不采用其「插件可直接读写库」的模型：MusicLib 的扩展是编译期 Adapter + 配置选择（PRODUCT §1.2 不做插件市场），不得下放账本规则。
+
+### 2.3 写入分级与 Core 职责（增补 C）
+
+- **Core 是纯规则（无 IO），永远在但应当便宜；重的是 App/Storage 的提案-哈希-确认流程。** 准确表述：所有写入都走 App → 账本引擎（Storage），Core 做对应的不变量校验；只有改变收藏身份 / 计数 / 版次结论的操作才需要提案 + 显式确认。
+- 分级（类 0 身份/删除、类 1 个人偏好、类 2 事实修正、类 3 文件操作）与边界见 `docs/PRODUCT.md` §7.2；审计与撤销按类各自处理，不做万能审批引擎或万能变更表。
+
+### 2.4 UI / API 与前端边界（增补 D）
+
+- 对外以版本化 HTTP JSON API（当前 `/api/v1`）与任务型命令暴露能力；API 按用户任务建模而非表级 CRUD；DTO 与表结构解耦，计数口径由 Go 统一。
+- 前端（当前 `web/` = 最小 React + TypeScript + Vite）只负责展示、交互与同源 API 调用；**不直连 SQLite、不复制身份/计数/重复收藏/审批规则**。前端技术选择是可逆决定，API 契约才是长期承诺。
+- 生产由 Go 同源托管静态构建产物（`musiclib serve --web-dir web/dist`）；Node 仅用于构建；不引入 Node BFF、微服务、第二数据库、完整 shadcn/TanStack 套餐。CSP `connect-src 'self'`、`script-src 'self'`（无内联脚本）、无外部资源。
+- 本机 HTTP 边界：仅回环监听（默认 `127.0.0.1:8787`）、同源、`Host`/`Origin` 校验、无 CORS/登录、5s 请求超时、路径安全的静态回退；局域网/手机访问与真实库写入需另行授权。
 
 ## 3. 架构技术债登记与偿还计划（必须偿还，明确时点）
 
@@ -64,5 +94,7 @@ docs/                产品基线、架构、设计、任务卡与报告
 
 - `Work`/`Recording`/`Track` 等完整音乐领域模型与关系基数（DEV-003 后续设计）。
 - `Digital Copy` / `File Set` / `Storage Location` / `File` 的详细 DDL、备份校验记录与状态推导实现（Slice 3 设计；概念与规则已见 `docs/PRODUCT.md` §3/§5）。
+- `Box` / `Tag` 表与多箱多标签设计（Slice 2）；`field_change_log` 等轻量偏好/字段变更日志；类 0 退役/删除实现；类 1/2 编辑入口与任务型 API（均属 PRODUCT §7.2 已定方向下的待设计实施项）。
+- Gallery 后续：列表分页控件、真实封面、`audit_summary` 之外的历史摘要、PWA/手机/局域网/TLS、并发读写读取策略（另行设计）。
 - 文件复制归档（R-004）、标签写入（R-005）、旧数字曲库（Slice 5）、AI 淘碟（Slice 6–7）、PWA/播放器适配（后续）；均需单独任务卡与授权。
 - R-003b 收藏入库写入（含迁移 002 执行）当前**未授权**；仅在 Owner 明确批准任务卡与迁移后才实施。
