@@ -29,6 +29,10 @@ type PlanOptions struct {
 	ChooseReleaseID string
 	OutPath         string
 	JSON            bool
+
+	// resolvedOut is the symlink-resolved absolute destination for OutPath
+	// (real parent directory + base name), computed by validatePlanOutPath.
+	resolvedOut string
 }
 
 // emptyCatalog is used when no catalog database is supplied: every lookup
@@ -63,9 +67,11 @@ func parsePlanFlags(args []string, stderr io.Writer) (PlanOptions, error) {
 		return o, errors.New("--dir is required")
 	}
 	if o.OutPath != "" {
-		if err := validatePlanOutPath(o.OutPath, o.Dir, o.DBPath); err != nil {
+		resolved, err := validatePlanOutPath(o.OutPath, o.Dir, o.DBPath)
+		if err != nil {
 			return o, err
 		}
+		o.resolvedOut = resolved
 	}
 	return o, nil
 }
@@ -78,47 +84,122 @@ func pathWithin(child, parent string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// validatePlanOutPath protects user data: --out must be a new file outside the
-// source album directory and must not be the catalog database (or a WAL
-// companion of it). Existing files are never overwritten.
-func validatePlanOutPath(outPath, albumDir, dbPath string) error {
+// resolveForContainment resolves path to its real filesystem location. If the
+// final component does not exist yet, its parent directory is resolved via
+// symlinks and the base name appended. Errors mean the location cannot be
+// determined (callers treat that as fail-closed).
+func resolveForContainment(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(real), nil
+	}
+	realParent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(realParent, filepath.Base(abs)), nil
+}
+
+// resolveNewOutPath resolves --out to the real absolute path where a new file
+// would actually be created: existing parent components (including symlinked
+// directories) are resolved with EvalSymlinks. Existence/containment checks
+// happen in validatePlanOutPath after symlink resolution.
+func resolveNewOutPath(outPath string) (string, error) {
 	absOut, err := filepath.Abs(outPath)
 	if err != nil {
-		return fmt.Errorf("--out 路径无效: %v", err)
+		return "", fmt.Errorf("--out 路径无效: %v", err)
 	}
+	absOut = filepath.Clean(absOut)
+	parent := filepath.Dir(absOut)
+	realParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", fmt.Errorf("输出目录不存在或无法解析: %s（%v）", parent, err)
+	}
+	info, err := os.Stat(realParent)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("输出目录不存在或不是目录: %s", parent)
+	}
+	base := filepath.Base(absOut)
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", fmt.Errorf("--out 路径无效: %s", outPath)
+	}
+	return filepath.Join(filepath.Clean(realParent), base), nil
+}
+
+// validatePlanOutPath protects user data even through symlinks: --out must be
+// a new file outside the REAL source album directory and must not resolve to
+// the catalog database (or a WAL companion of it) lexically or via symlinks.
+// Existing files are never overwritten. It returns the symlink-resolved
+// absolute destination that writeNewFileAtomic must use.
+func validatePlanOutPath(outPath, albumDir, dbPath string) (string, error) {
+	realOut, err := resolveNewOutPath(outPath)
+	if err != nil {
+		return "", err
+	}
+	absOut, err := filepath.Abs(outPath)
+	if err != nil {
+		return "", fmt.Errorf("--out 路径无效: %v", err)
+	}
+	absOut = filepath.Clean(absOut)
 	absDir, err := filepath.Abs(albumDir)
 	if err != nil {
-		return fmt.Errorf("--dir 路径无效: %v", err)
+		return "", fmt.Errorf("--dir 路径无效: %v", err)
 	}
-	if absOut == absDir || pathWithin(absOut, absDir) {
-		return fmt.Errorf("--out 不得写入源专辑目录（%s）", albumDir)
+	absDir = filepath.Clean(absDir)
+	realDir := absDir
+	if rd, rerr := resolveForContainment(absDir); rerr == nil {
+		realDir = rd
+	}
+	if pathWithin(absOut, absDir) || absOut == absDir || pathWithin(realOut, realDir) || realOut == realDir {
+		return "", fmt.Errorf("--out 不得写入源专辑目录（%s）", albumDir)
 	}
 	if dbPath != "" {
 		absDB, err := filepath.Abs(dbPath)
 		if err != nil {
-			return fmt.Errorf("--db 路径无效: %v", err)
+			return "", fmt.Errorf("--db 路径无效: %v", err)
 		}
-		if absOut == absDB || absOut == absDB+"-wal" || absOut == absDB+"-shm" {
-			return errors.New("--out 不得指向目录数据库或其 WAL 文件")
+		absDB = filepath.Clean(absDB)
+		realDB := absDB
+		if rdb, rerr := resolveForContainment(absDB); rerr == nil {
+			realDB = rdb
+		}
+		forbidden := map[string]bool{
+			absDB: true, absDB + "-wal": true, absDB + "-shm": true,
+			realDB: true, realDB + "-wal": true, realDB + "-shm": true,
+		}
+		if forbidden[absOut] || forbidden[realOut] {
+			return "", errors.New("--out 不得指向目录数据库或其 WAL 文件")
 		}
 	}
-	if _, err := os.Lstat(absOut); err == nil {
-		return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s；请换一个 --out 路径", outPath)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("检查 --out 失败: %v", err)
+	for _, candidate := range []string{absOut, realOut} {
+		if _, err := os.Lstat(candidate); err == nil {
+			return "", fmt.Errorf("输出文件已存在（拒绝覆盖）: %s；请换一个 --out 路径", outPath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("检查 --out 失败: %v", err)
+		}
 	}
-	return nil
+	return realOut, nil
 }
 
-// writeNewFileAtomic writes data to a NEW file at outPath without overwriting
-// an existing path: it writes a temp file in the same directory and hard-links
-// it into place (link fails with EEXIST if outPath appeared meanwhile).
-func writeNewFileAtomic(outPath string, data []byte) error {
-	absOut, err := filepath.Abs(outPath)
-	if err != nil {
+// writeNewFileAtomic writes data to a NEW file at resolvedOut (an absolute,
+// symlink-resolved destination returned by validatePlanOutPath) without
+// overwriting anything: it writes a temp file in the resolved parent directory
+// and hard-links it into place (link fails with EEXIST if the target appeared
+// meanwhile).
+func writeNewFileAtomic(resolvedOut string, data []byte) error {
+	if !filepath.IsAbs(resolvedOut) {
+		return errors.New("内部错误: 输出路径未解析为绝对路径")
+	}
+	if _, err := os.Lstat(resolvedOut); err == nil {
+		return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", resolvedOut)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	dir := filepath.Dir(absOut)
+	dir := filepath.Dir(resolvedOut)
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("输出目录不存在: %s", dir)
@@ -145,9 +226,9 @@ func writeNewFileAtomic(outPath string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Link(tmpName, absOut); err != nil {
+	if err := os.Link(tmpName, resolvedOut); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", outPath)
+			return fmt.Errorf("输出文件已存在（拒绝覆盖）: %s", resolvedOut)
 		}
 		return err
 	}
@@ -245,7 +326,7 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	data = append(data, '\n')
 	if opts.OutPath != "" {
-		if err := writeNewFileAtomic(opts.OutPath, data); err != nil {
+		if err := writeNewFileAtomic(opts.resolvedOut, data); err != nil {
 			fmt.Fprintf(stderr, "写入提案文件失败: %v\n", err)
 			return ExitRuntime
 		}

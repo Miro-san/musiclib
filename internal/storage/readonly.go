@@ -42,27 +42,63 @@ func ReadOnlyDSN(path string) (string, error) {
 // -wal or -shm companion file, and opens the single-file database with
 // immutable=1. A normally closed MusicLib catalog has no companion files;
 // close any writer normally and retry. A missing path is never created.
+//
+// Symlinks: the database path is resolved first (filepath.EvalSymlinks) and
+// WAL/SHM companions are checked next to the REAL database file (and next to
+// the given path as well, fail-closed), then the real path is opened with
+// immutable=1. This prevents a symlinked --db path from hiding a real WAL
+// located at the target and reading stale data. Unresolvable paths, broken
+// links, non-regular targets and unreadable companion checks all fail closed.
 func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, errors.New("storage: database path is empty")
 	}
-	info, err := os.Stat(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil, fmt.Errorf("storage: database %q does not exist (it is never created automatically); check --db or omit it to use an empty catalog", path)
-	case err != nil:
-		return nil, fmt.Errorf("storage: inspect database %q: %w", path, err)
-	case !info.Mode().IsRegular():
-		return nil, fmt.Errorf("storage: database %q is not a regular file", path)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("storage: resolve database path %q: %w", path, err)
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if fi, statErr := os.Lstat(path + suffix); statErr == nil {
-			return nil, fmt.Errorf("storage: database %q has WAL companion %q (%d bytes): close all writers normally (a clean close checkpoints and removes WAL files) and retry read-only; read-only mode refuses to create or modify these files", path, suffix, fi.Size())
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("storage: inspect WAL companion %q: %w", path+suffix, statErr)
+	absPath = filepath.Clean(absPath)
+	realPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("storage: database %q does not exist (it is never created automatically); check --db or omit it to use an empty catalog", path)
+		default:
+			return nil, fmt.Errorf("storage: resolve database %q: %w (refusing unresolved symlink/alias path)", path, err)
 		}
 	}
-	dsn, err := ReadOnlyDSN(path)
+	realPath = filepath.Clean(realPath)
+	info, err := os.Lstat(realPath)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("storage: inspect real database path %q: %w", realPath, err)
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("storage: database %q (real path %q) is not a regular file", path, realPath)
+	}
+
+	// Fail closed: check WAL/SHM companions next to the real database and
+	// next to the original path (any entry, including a symlink or dangling
+	// link, is refused; an unreadable check is also refused).
+	bases := []string{realPath}
+	if absPath != realPath {
+		bases = append(bases, absPath)
+	}
+	seen := map[string]bool{}
+	for _, base := range bases {
+		for _, suffix := range []string{"-wal", "-shm"} {
+			companion := base + suffix
+			if seen[companion] {
+				continue
+			}
+			seen[companion] = true
+			if fi, statErr := os.Lstat(companion); statErr == nil {
+				return nil, fmt.Errorf("storage: database %q (real path %q) has WAL companion %q (%d bytes): close all writers normally (a clean close checkpoints and removes WAL files) and retry read-only; read-only mode refuses to create or modify these files", path, realPath, companion, fi.Size())
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return nil, fmt.Errorf("storage: inspect WAL companion %q: %w (refusing uncertain state)", companion, statErr)
+			}
+		}
+	}
+	dsn, err := ReadOnlyDSN(realPath)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +108,7 @@ func OpenReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("storage: open read-only database %q: %w", path, err)
+		return nil, fmt.Errorf("storage: open read-only database %q (real path %q): %w", path, realPath, err)
 	}
 	return db, nil
 }

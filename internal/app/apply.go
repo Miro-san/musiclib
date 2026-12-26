@@ -215,14 +215,14 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 
 	if !opts.Approve {
 		fmt.Fprintf(stdout, "\n[dry-run] 校验通过，但尚未批准：未写入任何内容（数据库/文件/标签均未改动）。\n")
-		fmt.Fprintf(stdout, "确认请运行: musiclib apply --plan %s --approve --confirm-hash %s\n", opts.PlanPath, p.RequestHash)
+		fmt.Fprintf(stdout, "确认请运行: musiclib apply --plan %s --approve --confirm-hash %s\n", core.ShellQuote(opts.PlanPath), core.ShellQuote(p.RequestHash))
 		return ExitOK
 	}
 
 	// Approval is bound to the reviewed digest: the user must echo the exact
 	// request_hash; any proposal change earlier would also have failed above.
 	if opts.ConfirmHash == "" {
-		fmt.Fprintf(stderr, "\n需要重新确认（退出码 3）：缺少 --confirm-hash。\n请核对上方摘要后运行: musiclib apply --plan %s --approve --confirm-hash %s\n未写入任何内容。\n", opts.PlanPath, p.RequestHash)
+		fmt.Fprintf(stderr, "\n需要重新确认（退出码 3）：缺少 --confirm-hash。\n请核对上方摘要后运行: musiclib apply --plan %s --approve --confirm-hash %s\n未写入任何内容。\n", core.ShellQuote(opts.PlanPath), core.ShellQuote(p.RequestHash))
 		return ExitNeedsReview
 	}
 	if opts.ConfirmHash != p.RequestHash {

@@ -20,6 +20,29 @@ func CleanText(s string) string {
 	}, s)
 }
 
+// ShellQuote renders one shell argument so a printed command can be copied and
+// executed verbatim: safe bare tokens stay unchanged, anything else is
+// POSIX single-quoted with embedded single quotes escaped ('\”). The quoting
+// preserves the exact original bytes (spaces, quotes, $, backticks, newlines).
+func ShellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("_@%+=:,./-", r):
+		default:
+			safe = false
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
 // statusLabelCN maps proposal statuses to short Chinese labels for the
 // human-readable review summary.
 func statusLabelCN(status ProposalStatus) string {
@@ -274,13 +297,13 @@ func RenderPlanSummaryFor(p Proposal, planPath string) string {
 	}
 
 	// Next step.
-	pathDisplay := "<提案文件>"
+	pathArg := "<提案文件>"
 	if strings.TrimSpace(planPath) != "" {
-		pathDisplay = CleanText(planPath)
+		pathArg = ShellQuote(planPath)
 	}
 	fmt.Fprintf(&b, "\n下一步:\n")
 	if p.Status == ProposalReady {
-		fmt.Fprintf(&b, "  核对无误后运行: musiclib apply --plan %s --approve --confirm-hash %s\n", pathDisplay, p.RequestHash)
+		fmt.Fprintf(&b, "  核对无误后运行: musiclib apply --plan %s --approve --confirm-hash %s\n", pathArg, ShellQuote(p.RequestHash))
 		fmt.Fprintf(&b, "  （本阶段 apply 仅做审批与验证，不写数据库、不复制文件、不修改标签）\n")
 	} else {
 		fmt.Fprintf(&b, "  请先处理上方待确认事项（补标签/改名后重新 plan，或对发行版本候选使用 --choose-release <候选ID> 重新 plan）；\n")

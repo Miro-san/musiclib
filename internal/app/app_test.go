@@ -939,6 +939,129 @@ func TestApplyUnknownFieldTrailingAndRejectSemantics(t *testing.T) {
 	}
 }
 
+func TestPlanOutSymlinkAndSpecialPathProtection(t *testing.T) {
+	withStubProber(t)
+	album := syntheticAlbumDir(t)
+	albumBefore := snapshotDir(t, album)
+
+	// Normal output through a symlinked parent directory works and writes the
+	// file at the real destination (never inside the source album).
+	safeDir := t.TempDir()
+	symParent := filepath.Join(t.TempDir(), "alias-parent")
+	if err := os.Symlink(safeDir, symParent); err != nil {
+		t.Fatalf("symlink parent: %v", err)
+	}
+	specialName := "提案 'special' $ (x) & y.json"
+	outAlias := filepath.Join(symParent, specialName)
+	rootDir := filepath.Join(t.TempDir(), "archive-out")
+	if err := os.Mkdir(rootDir, 0o755); err != nil {
+		t.Fatalf("mkdir archive root: %v", err)
+	}
+	code, out, errOut := runPlan(t, "--dir", album, "--archive-root", rootDir, "--out", outAlias)
+	if code != ExitOK {
+		t.Fatalf("special path plan exit=%d stderr=%s", code, errOut)
+	}
+	realOut := filepath.Join(safeDir, specialName)
+	raw, err := os.ReadFile(realOut)
+	if err != nil {
+		t.Fatalf("proposal not written at resolved real path %q: %v", realOut, err)
+	}
+	var p core.Proposal
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if err := core.VerifyProposalHash(p); err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	quotedOut := core.ShellQuote(outAlias)
+	wantCmd := "musiclib apply --plan " + quotedOut + " --approve --confirm-hash " + p.RequestHash
+	if !strings.Contains(out, wantCmd) {
+		t.Fatalf("summary next-step command not shell-quoted as expected:\nwant substring: %s\n%s", wantCmd, out)
+	}
+	// Dry-run and missing-confirm-hash prompts use the same safe quoting.
+	code, dryOut, dryErr := runApply(t, "--plan", outAlias)
+	if code != ExitOK {
+		t.Fatalf("dry-run special path exit=%d stderr=%s", code, dryErr)
+	}
+	if !strings.Contains(dryOut, "确认请运行: musiclib apply --plan "+quotedOut+" --approve --confirm-hash "+p.RequestHash) {
+		t.Fatalf("dry-run command not quoted:\n%s", dryOut)
+	}
+	code, _, errOut = runApply(t, "--plan", outAlias, "--approve")
+	if code != ExitNeedsReview || !strings.Contains(errOut, "--plan "+quotedOut+" ") {
+		t.Fatalf("missing confirm-hash prompt quoting: code=%d stderr=%s", code, errOut)
+	}
+	if code, _, _ := runApply(t, "--plan", outAlias, "--approve", "--confirm-hash", p.RequestHash); code != ExitOK {
+		t.Fatalf("approve special path exit=%d", code)
+	}
+
+	// --out via a symlink pointing into the source album dir is refused before
+	// any file is created there.
+	evilParent := filepath.Join(t.TempDir(), "evil-parent")
+	if err := os.Symlink(album, evilParent); err != nil {
+		t.Fatalf("symlink evil parent: %v", err)
+	}
+	code, _, errOut = runPlan(t, "--dir", album, "--out", filepath.Join(evilParent, "escape.json"))
+	if code != ExitUsage || !strings.Contains(errOut, "不得写入源专辑目录") {
+		t.Fatalf("symlink-to-album --out: code=%d stderr=%s", code, errOut)
+	}
+	// Source album given through a symlink, --out at its real path: refused too.
+	albumAlias := filepath.Join(t.TempDir(), "album-alias")
+	if err := os.Symlink(album, albumAlias); err != nil {
+		t.Fatalf("symlink album: %v", err)
+	}
+	code, _, errOut = runPlan(t, "--dir", albumAlias, "--out", filepath.Join(album, "escape2.json"))
+	if code != ExitUsage || !strings.Contains(errOut, "不得写入源专辑目录") {
+		t.Fatalf("album via symlink --out real path: code=%d stderr=%s", code, errOut)
+	}
+	if !equalSnapshots(albumBefore, snapshotDir(t, album)) {
+		t.Fatal("refused symlink --out modified source album directory")
+	}
+
+	// Existing symlink at --out is treated as exists (never overwritten).
+	linkTarget := filepath.Join(album, "01.m4a")
+	existingLink := filepath.Join(safeDir, "existing-link.json")
+	if err := os.Symlink(linkTarget, existingLink); err != nil {
+		t.Fatalf("symlink existing out: %v", err)
+	}
+	code, _, errOut = runPlan(t, "--dir", album, "--out", existingLink)
+	if code != ExitUsage || !strings.Contains(errOut, "输出文件已存在") {
+		t.Fatalf("existing symlink --out: code=%d stderr=%s", code, errOut)
+	}
+	if !equalSnapshots(albumBefore, snapshotDir(t, album)) {
+		t.Fatal("existing symlink --out modified album")
+	}
+
+	// --out resolving to the real catalog DB WAL path through symlinks is refused.
+	realDBDir := t.TempDir()
+	realDBTarget := filepath.Join(realDBDir, "catalog.db")
+	if err := os.WriteFile(realDBTarget, []byte("dummy"), 0o644); err != nil {
+		t.Fatalf("write dummy db: %v", err)
+	}
+	dbAliasDir := t.TempDir()
+	dbAlias := filepath.Join(dbAliasDir, "catalog.db")
+	if err := os.Symlink(realDBTarget, dbAlias); err != nil {
+		t.Fatalf("symlink db: %v", err)
+	}
+	outAliasDir := filepath.Join(t.TempDir(), "out-alias-dir")
+	if err := os.Symlink(realDBDir, outAliasDir); err != nil {
+		t.Fatalf("symlink out dir: %v", err)
+	}
+	code, _, errOut = runPlan(t, "--dir", album, "--db", dbAlias, "--out", filepath.Join(outAliasDir, "catalog.db-wal"))
+	if code != ExitUsage || !strings.Contains(errOut, "不得指向目录数据库") {
+		t.Fatalf("resolved DB WAL --out: code=%d stderr=%s", code, errOut)
+	}
+
+	// Missing output directory is a usage error (resolved before any scan/write).
+	missingParentOut := filepath.Join(t.TempDir(), "no-such-dir", "out.json")
+	code, _, errOut = runPlan(t, "--dir", album, "--out", missingParentOut)
+	if code != ExitUsage || !strings.Contains(errOut, "输出目录不存在或无法解析") {
+		t.Fatalf("missing --out parent: code=%d stderr=%s", code, errOut)
+	}
+	if !equalSnapshots(albumBefore, snapshotDir(t, album)) {
+		t.Fatal("refused --out operations modified source album directory")
+	}
+}
+
 func TestApplyEmptyProposalRefusedExit3(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(t.TempDir(), "root")

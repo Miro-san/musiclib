@@ -108,6 +108,92 @@ func TestOpenReadOnlyPathWithSpacesAndUnicode(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlySymlinkResolvesRealDatabaseAndChecksRealWAL(t *testing.T) {
+	ctx := context.Background()
+	realDir := t.TempDir()
+	realDB := filepath.Join(realDir, "catalog.db")
+	db, err := Open(ctx, realDB)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	insertArtist(t, db, fixtureArtistID, "David Tao")
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	aliasDir := t.TempDir()
+	aliasDB := filepath.Join(aliasDir, "alias.db")
+	if err := os.Symlink(realDB, aliasDB); err != nil {
+		t.Fatalf("symlink db: %v", err)
+	}
+	realBefore := dirListing(t, realDir)
+	aliasBefore := dirListing(t, aliasDir)
+
+	// Clean symlinked catalog opens read-only via the real path, with no side effects.
+	ro, err := OpenReadOnly(ctx, aliasDB)
+	if err != nil {
+		t.Fatalf("OpenReadOnly(symlink): %v", err)
+	}
+	cat := NewCatalog(ro)
+	got, err := cat.LookupArtist(ctx, "David Tao")
+	if err != nil || len(got.Matches) != 1 || got.Matches[0].ID != fixtureArtistID {
+		t.Fatalf("lookup via symlink db = %+v err=%v", got, err)
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatalf("close ro: %v", err)
+	}
+	if !reflect.DeepEqual(realBefore, dirListing(t, realDir)) || !reflect.DeepEqual(aliasBefore, dirListing(t, aliasDir)) {
+		t.Fatalf("symlink read-only open changed directories: real %v alias %v", dirListing(t, realDir), dirListing(t, aliasDir))
+	}
+
+	// A WAL companion at the REAL database location must be detected through the alias.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		companion := realDB + suffix
+		content := []byte("real-side-" + suffix)
+		if err := os.WriteFile(companion, content, 0o644); err != nil {
+			t.Fatalf("write real companion %s: %v", suffix, err)
+		}
+		_, openErr := OpenReadOnly(ctx, aliasDB)
+		if openErr == nil || !strings.Contains(openErr.Error(), "WAL companion") || !strings.Contains(openErr.Error(), "real path") {
+			t.Fatalf("symlink DB with real %s: err=%v, want WAL companion refusal naming real path", suffix, openErr)
+		}
+		if b, rerr := os.ReadFile(companion); rerr != nil || string(b) != string(content) {
+			t.Fatalf("real companion %s modified: %q err=%v", suffix, b, rerr)
+		}
+		// No files created next to the alias (fail closed, zero side effects).
+		if got := dirListing(t, aliasDir); !reflect.DeepEqual(got, aliasBefore) {
+			t.Fatalf("alias dir changed during refusal: %v -> %v", aliasBefore, got)
+		}
+		if err := os.Remove(companion); err != nil {
+			t.Fatalf("remove real companion: %v", err)
+		}
+	}
+
+	// A companion next to the alias path is also refused (fail closed).
+	aliasCompanion := aliasDB + "-wal"
+	if err := os.WriteFile(aliasCompanion, []byte("alias-side"), 0o644); err != nil {
+		t.Fatalf("write alias companion: %v", err)
+	}
+	if _, err := OpenReadOnly(ctx, aliasDB); err == nil || !strings.Contains(err.Error(), "WAL companion") {
+		t.Fatalf("alias-side companion not refused: %v", err)
+	}
+	if err := os.Remove(aliasCompanion); err != nil {
+		t.Fatalf("remove alias companion: %v", err)
+	}
+
+	// Broken symlink: error, target never created.
+	missingTarget := filepath.Join(t.TempDir(), "missing-target.db")
+	brokenAlias := filepath.Join(aliasDir, "broken.db")
+	if err := os.Symlink(missingTarget, brokenAlias); err != nil {
+		t.Fatalf("broken symlink: %v", err)
+	}
+	if _, err := OpenReadOnly(ctx, brokenAlias); err == nil {
+		t.Fatal("OpenReadOnly accepted broken symlink")
+	}
+	if _, err := os.Stat(missingTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("broken symlink target was created: %v", err)
+	}
+}
+
 func TestOpenReadOnlyLeavesDirectoryUntouchedAndWorksInReadOnlyDir(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
