@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-005
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：In Progress（2026-12-26 派发 Worker；A 部分先行，B 部分 D1–D4 待 Owner 批准）
+- **状态**：Awaiting Owner/Copilot Review（2026-12-26 Worker 完成 A1–A6；B 部分按 Owner 批准记录留待 DEV-005a/后续审批）
 - **依据**：Miro Yang 邮件 2026-12-26 10:52《MusicLib DEV-005｜SQLite 备份恢复与故障注入任务指令》。
 - **前置**：DEV-004 已 Done（实现 commit 7a4744a，Leader 评审 fb5c2f6）。
 - **设计基线**：DEV-003-SQLITE §2/§4.3–4.7（已批准）；DEV-004 报告。冲突时停止报告，不得自行改设计。
@@ -104,7 +104,15 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 
 ## 执行记录（Worker 填写）
 
-- commit hash：
-- 测试命令与结果：
+- commit hash：`925c2f3adc60e6a949769b340df832767bffb230`（实现：`feat(storage): backup/restore, fail-closed migration backup, idempotent tx (DEV-005 A1-A6)`）；报告与任务卡随单独 docs commit 提交
+- 测试命令与结果：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1` 全过（`cmd/musiclib`、`internal/storage` 1.660s）；`go test ./internal/storage -count=1 -v` 全 PASS；`CGO_ENABLED=0 GOOS=linux GOARCH=amd64/arm64 go build ./...` 均成功（产物在临时/缓存目录，未入库）；仓库无 `.db/.db-wal/.db-shm/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动
 - T1–T5 / B1–B3 逐条结果：
-- 风险与待决事项：
+  - T1 提交前崩溃 PASS（子进程退出码 42；重开后业务行/幂等行皆 0；重试恰好 1 件，重放不重复）
+  - T2 约束失败 PASS（FK 与 CHECK 失败均整体回滚、无幂等行；修正请求后重试成功）
+  - T3 并发同键同摘要 PASS（两 goroutine；恰好 1 件、响应一致、恰好 1 次 replayed、回调 1 次）
+  - T4 同键不同摘要 PASS（顺序 CONFLICT 不新建；并发不同摘要 1 成功+1 CONFLICT）
+  - T5 跨重启重放 PASS（关闭重开两次均返回缓存响应/entity_id，不新建，回调 0 次）
+  - B1 备份失败 fail-closed PASS（目标已存在/目录缺失均不执行迁移、库原状；正例已验证备份后迁移执行）
+  - B2 迁移 SQL 失败 PASS（原库保持 v1 原状、无残留；备份完好可独立打开/恢复；重跑不覆盖备份）
+  - B3 恢复校验失败 PASS（截断/篡改/版本过新 999/版本过旧 1 均明确失败且零结果、目标不可用；正例完好备份恢复新路径 schema/data 全一致）
+- 风险与待决事项：D1/D2/D4 已按任务卡记录批准但本卡不实现 B 部分落地（默认 `backups/` 自动快照接线留待 DEV-005a）；D3 原地覆盖恢复仍逐次 Owner 批准、未实现；无 sidecar 时无法检测“语义仍合法”的外部篡改（D4 已知限制）；失败产物按门禁不自动删除需人工处置；并发写者下备份验证可能 fail-closed 报错；未在真实 NAS/SMB/NFS 实测；Q2/Q4/Q5/Q7 未决且本卡未触碰；详见 `docs/reports/DEV-005.md`
