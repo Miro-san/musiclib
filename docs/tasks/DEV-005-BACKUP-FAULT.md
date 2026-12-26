@@ -116,3 +116,17 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
   - B2 迁移 SQL 失败 PASS（原库保持 v1 原状、无残留；备份完好可独立打开/恢复；重跑不覆盖备份）
   - B3 恢复校验失败 PASS（截断/篡改/版本过新 999/版本过旧 1 均明确失败且零结果、目标不可用；正例完好备份恢复新路径 schema/data 全一致）
 - 风险与待决事项：D1/D2/D4 已按任务卡记录批准但本卡不实现 B 部分落地（默认 `backups/` 自动快照接线留待 DEV-005a）；D3 原地覆盖恢复仍逐次 Owner 批准、未实现；无 sidecar 时无法检测“语义仍合法”的外部篡改（D4 已知限制）；失败产物按门禁不自动删除需人工处置；并发写者下备份验证可能 fail-closed 报错；未在真实 NAS/SMB/NFS 实测；Q2/Q4/Q5/Q7 未决且本卡未触碰；详见 `docs/reports/DEV-005.md`
+
+## Leader 关键评审记录（2026-12-26）
+
+独立复核（不依赖 Worker 自述）：
+
+1. **门禁复跑**：`gofmt -l .` 空；`go vet ./...` 过；`go test ./... -count=1 -v` → **132 个测试/子测试全 PASS、0 FAIL**（较 DEV-004 新增 51 个）；`CGO_ENABLED=0` amd64/arm64 `go build ./...` 均成功。
+2. **范围与红线**：diff 仅 internal/storage＋docs；`001_initial.sql`/go.mod/go.sum/cmd/core/adapters **0 行改动**；仓库无 .db/.wal/.shm；生产代码 grep `os.Remove/RemoveAll/os.Rename/Truncate/O_TRUNC` **零命中**（无删除、无覆盖路径）；恢复复制用 `O_CREATE|O_EXCL` 独占创建，竞态安全。
+3. **逐行抽查**：backup.go 验证链完整（只读打开→integrity_check→schema 版本→sqlite_master 逐项比对→逐表全行规范化编码排序 SHA-256，不只比行数）；restore.go 版本区间校验＋双侧 integrity＋全量比对，失败产物保留不删；idempotency.go 与 §4.7 伪代码逐条对应（初查→BEGIN IMMEDIATE→锁内复查→同事务写入→失败整体回滚，defer 兜底）；MigrateWithBackup fail-closed 且无待迁移时 no-op。
+4. **测试真实性抽查**：T1 为**真实子进程崩溃**（业务 INSERT 后 os.Exit(42)，无 COMMIT/ROLLBACK/Close），重开验证两表皆空＋重试恰好 1 件＋重放零回调；T3 barrier 同时启动＋回调内 120ms 重叠制造真实竞态，断言恰好 1 件/1 次 replayed；B2 验证原库数据不变＋备份独立 integrity/版本/表/数据＋从该备份实际 Restore 成功＋重跑 fail-closed 且备份 SHA 前后一致。报告映射表与任务卡一致。
+5. **migrate.go 重构**（planMigrations/applyPending 抽取）：DEV-004 全部既有测试复跑通过，语义未变。
+
+小瑕疵（非阻塞，DEV-005a 顺手修）：backup.go L52 注释仍写"目录策略待 Owner 批准"，实际 D1 已在 c96f5ef 批准。
+
+结论：**Leader 评审通过**。按 Owner 邮件要求，本卡保持 **Awaiting Owner/Copilot Review**，不标 Done、不进入 DEV-006；等待 Owner 触发外部评审。后续小型补充任务 DEV-005a：D1 已批准的 `backups/` 默认目录自动快照接线（含同秒命名冲突处理）＋上述注释修正。
