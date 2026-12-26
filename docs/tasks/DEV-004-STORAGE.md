@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-004
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：Review（2026-12-26 Worker 完成实现、测试与报告，待 Leader 评审；实现 commit 7a4744a）
+- **状态**：Done（Leader 关键评审通过 2026-12-26；实现 commit 7a4744a，报告 commit 743387d）
 - **依据**：Miro Yang 邮件 2026-12-26 03:12 §六；Owner 2026-12-26 Telegram 批准驱动选型 modernc.org/sqlite。
 - **设计基线**：`docs/design/DEV-003-SQLITE.md`（Q1/Q3/Q6 已批准）；冲突时停止并报告，不得自行改设计。
 
@@ -89,3 +89,19 @@
   - 仓库 `.db`/`.wal`/`.shm` 检查 → 无
 - 设计偏差：无。`001_initial.sql` 为设计 §3 逐字落地（diff 无差异）；实现细节说明见报告 §6。
 - 风险与待决事项：待 Leader 评审；迁移文件名解析/`name` 取值与 `synchronous`/`temp_store` 通过 DSN 每连接设置请评审确认；真实 NAS 文件系统 WAL 行为未实测；§4.5 迁移前自动快照、T1–T5 故障注入属后续卡。
+
+## Leader 关键评审记录（2026-12-26）
+
+独立复核（不依赖 Worker 自述）：
+
+1. **DDL 逐字一致性**：程序化提取设计 §3 SQL 块与 `internal/storage/migrations/001_initial.sql` 做 unified diff → **0 行差异**；对象计数 12 表 / 12 索引 / 16 触发器，与批准设计一致。
+2. **门禁复跑**：`gofmt -l .` 空；`go vet ./...` 通过；`go test ./... -count=1 -v` → **81 个测试/子测试全 PASS、0 FAIL**，10 组必测清单逐组有对应测试；`CGO_ENABLED=0` linux/amd64 与 arm64 `go build ./...` 均成功。
+3. **测试质量抽查**（逐行阅读）：Q6 多态触发器测试为真实断言——9 例不存在 entity INSERT、recording/work 反例、UPDATE 反例＋合法重关联正例、3×3 父实体 DELETE 保护（失败后行数验证）、§4.9 审计查询恒 0 行；迁移测试覆盖 checksum 篡改拒绝、首个/后续迁移失败整体回滚无残留、版本过新拒绝；PRAGMA 测试同时持有 4 个池化连接逐个验证＋实际 FK 违例断言，WAL 用裸连接重开证明持久化；FK 测试中"事务内临时 DROP 触发器观察底层 RESTRICT 后回滚恢复"手法正确且验证了触发器恢复。
+4. **范围与依赖**：diff 仅 internal/storage＋go.mod/go.sum＋docs；cmd/core/adapters 零改动；直接依赖仅新增 modernc.org/sqlite v1.64.0（已 pin）；无 CGo；仓库无 .db/.wal/.shm；工作区干净。
+
+对 Worker 提请评审事项的裁决：
+
+- 迁移文件名规则（≥3 位数字版本＋小写名称后缀，`001_initial.sql`→version=1/name=initial）：**接受**，确定性排序有测试。
+- `synchronous`/`temp_store` 经 DSN `_pragma` 每连接设置：**接受**。SQLite 中二者本就是连接级设置，此实现忠实于设计意图且比"仅建库时设置一次"更正确；WAL 为库级持久设置，打开时设置并校验。建议后续在 DESIGN §4.1 补一句措辞澄清（非阻塞，随下一张设计修订卡处理）。
+
+结论：**通过，标记 Done**。遗留（非阻塞，后续卡）：§4.5 迁移前自动快照、T1–T5 故障注入、业务服务/CLI/API、真实 NAS 上 WAL 行为验证。Q2/Q4/Q5/Q7 仍待 Owner 批准。
