@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -234,6 +235,246 @@ func TestBackupRefusesExistingTarget(t *testing.T) {
 	}
 	if _, err := Backup(ctx, db, dirTarget); !errors.Is(err, ErrBackupTargetExists) {
 		t.Fatalf("directory target error = %v, want ErrBackupTargetExists", err)
+	}
+
+	// A 0-byte existing file is a pre-existing target too: SQLite's own
+	// VACUUM INTO check is not relied upon for exclusivity.
+	emptyTarget := filepath.Join(t.TempDir(), "empty.db")
+	if err := os.WriteFile(emptyTarget, []byte{}, 0o600); err != nil {
+		t.Fatalf("write empty target: %v", err)
+	}
+	if _, err := Backup(ctx, db, emptyTarget); !errors.Is(err, ErrBackupTargetExists) {
+		t.Fatalf("empty file target error = %v, want ErrBackupTargetExists", err)
+	}
+	if data, readErr := os.ReadFile(emptyTarget); readErr != nil || len(data) != 0 {
+		t.Fatalf("empty target changed: len=%d err=%v, want 0 bytes", len(data), readErr)
+	}
+
+	// A dangling symlink at the target path must not be replaced or followed.
+	linkDir := t.TempDir()
+	danglingLink := filepath.Join(linkDir, "dangling.db")
+	if err := os.Symlink(filepath.Join(linkDir, "does-not-exist.db"), danglingLink); err != nil {
+		t.Fatalf("create dangling symlink: %v", err)
+	}
+	if _, err := Backup(ctx, db, danglingLink); !errors.Is(err, ErrBackupTargetExists) {
+		t.Fatalf("dangling symlink target error = %v, want ErrBackupTargetExists", err)
+	}
+	if fi, lstatErr := os.Lstat(danglingLink); lstatErr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("dangling symlink was modified: lstat=%v err=%v", fi, lstatErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(linkDir, "does-not-exist.db")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("symlink destination was created: stat err = %v", statErr)
+	}
+
+	// A symlink pointing at an existing file must leave both the link and its
+	// target untouched.
+	victimDir := t.TempDir()
+	victim := filepath.Join(victimDir, "victim.bin")
+	victimBytes := []byte("symlink-victim-must-not-change")
+	if err := os.WriteFile(victim, victimBytes, 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	liveLink := filepath.Join(victimDir, "live-link.db")
+	if err := os.Symlink(victim, liveLink); err != nil {
+		t.Fatalf("create live symlink: %v", err)
+	}
+	if _, err := Backup(ctx, db, liveLink); !errors.Is(err, ErrBackupTargetExists) {
+		t.Fatalf("live symlink target error = %v, want ErrBackupTargetExists", err)
+	}
+	if fi, lstatErr := os.Lstat(liveLink); lstatErr != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("live symlink was replaced: lstat=%v err=%v", fi, lstatErr)
+	}
+	if got, readErr := os.ReadFile(victim); readErr != nil || !bytes.Equal(got, victimBytes) {
+		t.Fatalf("symlink victim modified: %q (err=%v), want %q", got, readErr, victimBytes)
+	}
+
+	// No temporary snapshot or sidecar may be left next to any of the targets.
+	for _, dir := range []string{filepath.Dir(dest), filepath.Dir(dirTarget), filepath.Dir(emptyTarget), linkDir, victimDir} {
+		for _, entry := range readDirNames(t, dir) {
+			if strings.Contains(entry, ".tmp-") {
+				t.Fatalf("temporary backup artifact left behind in %s: %s", dir, entry)
+			}
+		}
+	}
+}
+
+// readDirNames returns the sorted entry names of dir.
+func readDirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %q: %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+// TestBackupConcurrentSameTarget proves the atomic publish: many concurrent
+// backups racing for one destination produce exactly one winner, all other
+// callers get ErrBackupTargetExists, the final file is the winner's verified
+// bytes, and no temporary snapshot is left behind.
+func TestBackupConcurrentSameTarget(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "raced-backup.db")
+	const callers = 8
+
+	type outcome struct {
+		info BackupInfo
+		err  error
+	}
+	start := make(chan struct{})
+	results := make(chan outcome, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			info, err := Backup(ctx, db, dest)
+			results <- outcome{info: info, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	var winners []BackupInfo
+	var existsErrs []error
+	var otherErrs []error
+	for r := range results {
+		switch {
+		case r.err == nil:
+			winners = append(winners, r.info)
+		case errors.Is(r.err, ErrBackupTargetExists):
+			existsErrs = append(existsErrs, r.err)
+		default:
+			otherErrs = append(otherErrs, r.err)
+		}
+	}
+	if len(otherErrs) != 0 {
+		t.Fatalf("unexpected backup errors from concurrent callers: %v", otherErrs)
+	}
+	if len(winners) != 1 {
+		t.Fatalf("concurrent backup winners = %d, want exactly 1", len(winners))
+	}
+	if len(existsErrs) != callers-1 {
+		t.Fatalf("ErrBackupTargetExists count = %d, want %d", len(existsErrs), callers-1)
+	}
+
+	win := winners[0]
+	sha, size := fileDigestForTest(t, dest)
+	if sha != win.SHA256 || size != win.SizeBytes {
+		t.Fatalf("published file (sha=%s size=%d) does not match winner info (sha=%s size=%d)", sha, size, win.SHA256, win.SizeBytes)
+	}
+	snapshot := openSnapshotForTest(t, dest)
+	assertSnapshotMatchesSource(t, snapshot, db)
+
+	names := readDirNames(t, dir)
+	if len(names) != 1 || names[0] != filepath.Base(dest) {
+		t.Fatalf("backup directory entries = %v, want only %q", names, filepath.Base(dest))
+	}
+}
+
+// TestBackupPublishFailureCleansUp proves that a failure between verification
+// and publication leaves neither the final path nor any temporary artifact,
+// and that the source database remains usable.
+func TestBackupPublishFailureCleansUp(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "publish-fails.db")
+
+	backupPublishHook = func(tempPath, destPath string) error {
+		if _, err := os.Stat(tempPath); err != nil {
+			t.Errorf("publish hook: verified temp snapshot %q missing: %v", tempPath, err)
+		}
+		if destPath != dest {
+			t.Errorf("publish hook: destPath = %q, want %q", destPath, dest)
+		}
+		if _, err := os.Lstat(destPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("publish hook: final path %q already exists before publish (err=%v)", destPath, err)
+		}
+		return errors.New("injected publish failure")
+	}
+	t.Cleanup(func() { backupPublishHook = nil })
+
+	_, err := Backup(ctx, db, dest)
+	if err == nil {
+		t.Fatal("Backup succeeded despite injected publish failure")
+	}
+	if !strings.Contains(err.Error(), "injected publish failure") {
+		t.Fatalf("Backup error = %v, want injected publish failure", err)
+	}
+	if _, statErr := os.Lstat(dest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("final path %q exists after failed publish, lstat err = %v", dest, statErr)
+	}
+	if names := readDirNames(t, dir); len(names) != 0 {
+		t.Fatalf("leftover artifacts after failed publish: %v", names)
+	}
+	if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+		t.Fatalf("source integrity_check after failed publish = %q, want ok", got)
+	}
+
+	// With the injector removed the same destination succeeds normally.
+	backupPublishHook = nil
+	info, err := Backup(ctx, db, dest)
+	if err != nil {
+		t.Fatalf("Backup after clearing publish hook: %v", err)
+	}
+	sha, _ := fileDigestForTest(t, dest)
+	if info.SHA256 != sha {
+		t.Fatalf("BackupInfo.SHA256 = %s, file sha = %s", info.SHA256, sha)
+	}
+	if names := readDirNames(t, dir); len(names) != 1 {
+		t.Fatalf("backup directory entries after retry = %v, want only the backup", names)
+	}
+}
+
+// TestBackupVerificationFailureCleansUp proves that a verification failure on
+// the temporary snapshot removes the temp artifacts and never publishes at the
+// final path, and that the source database stays usable.
+func TestBackupVerificationFailureCleansUp(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "verification-fails.db")
+
+	verifyBackupAgainstSourceFunc = func(context.Context, *sql.DB, string) (int, error) {
+		return 0, errors.New("injected verification failure")
+	}
+	t.Cleanup(func() { verifyBackupAgainstSourceFunc = verifyBackupAgainstSource })
+
+	_, err := Backup(ctx, db, dest)
+	if !errors.Is(err, ErrBackupVerificationFailed) {
+		t.Fatalf("Backup error = %v, want ErrBackupVerificationFailed", err)
+	}
+	if !strings.Contains(err.Error(), "injected verification failure") {
+		t.Fatalf("Backup error = %v, want injected verification failure", err)
+	}
+	if _, statErr := os.Lstat(dest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("final path %q exists after verification failure, lstat err = %v", dest, statErr)
+	}
+	if names := readDirNames(t, dir); len(names) != 0 {
+		t.Fatalf("leftover artifacts after verification failure: %v", names)
+	}
+	if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+		t.Fatalf("source integrity_check after verification failure = %q, want ok", got)
+	}
+
+	verifyBackupAgainstSourceFunc = verifyBackupAgainstSource
+	if _, err := Backup(ctx, db, dest); err != nil {
+		t.Fatalf("Backup after restoring verification step: %v", err)
 	}
 }
 

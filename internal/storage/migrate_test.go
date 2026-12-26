@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 )
@@ -147,7 +148,7 @@ INSERT INTO table_that_does_not_exist (id) VALUES ('boom');
 		}
 	})
 
-	t.Run("failing later migration rolls back without touching earlier version or residual row", func(t *testing.T) {
+	t.Run("failing later migration rolls back the whole pending batch", func(t *testing.T) {
 		initial, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
 		if err != nil {
 			t.Fatalf("read embedded 001: %v", err)
@@ -164,17 +165,46 @@ INSERT INTO missing_table_for_failure (id) VALUES ('boom');
 		if err := Migrate(ctx, db, fixture); err == nil {
 			t.Fatal("Migrate succeeded with failing 002, want error")
 		}
-		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-			t.Fatalf("schema_migrations rows = %d after 002 rollback, want 1", n)
+		// Batch atomicity: pending 001 and 002 are one transaction, so the
+		// failure of 002 also rolls back 001 - no schema_migrations table and
+		// no user tables remain.
+		if got := tableNames(t, db); len(got) != 0 {
+			t.Fatalf("tables after failed batch = %v, want none", got)
 		}
-		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2`); n != 0 {
-			t.Fatalf("residual schema_migrations row for version 2: %d", n)
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`); n != 0 {
+			t.Fatalf("schema_migrations table survived batch rollback: %d", n)
 		}
-		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'should_rollback'`); n != 0 {
-			t.Fatalf("should_rollback table survived rollback: %d", n)
+		if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+			t.Fatalf("integrity_check after batch rollback = %q, want ok", got)
 		}
-		if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
-			t.Fatalf("tables after 002 rollback = %v, want %v", got, expectedTables)
+	})
+
+	t.Run("multiple pending migrations roll back as one batch on later failure", func(t *testing.T) {
+		db, _ := openV1FixtureWithData(t)
+		initial, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+		if err != nil {
+			t.Fatalf("read embedded 001: %v", err)
+		}
+		fixture := fstest.MapFS{
+			"001_initial.sql": &fstest.MapFile{Data: initial},
+			"002_probe.sql":   &fstest.MapFile{Data: []byte(goodMigration002)},
+			"003_broken.sql": &fstest.MapFile{Data: []byte(`
+CREATE TABLE third_step (id TEXT PRIMARY KEY);
+INSERT INTO third_step (id) VALUES ('x');
+INSERT INTO missing_table_for_failure (id) VALUES ('boom');
+`)},
+		}
+		if err := Migrate(ctx, db, fixture); err == nil {
+			t.Fatal("Migrate succeeded with failing 003, want error")
+		}
+		// 002 succeeded inside the transaction but must not be visible: the
+		// database stays exactly at v1.
+		assertV1DataUnchanged(t, db)
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'third_step'`); n != 0 {
+			t.Fatalf("third_step table survived rollback: count = %d", n)
+		}
+		if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+			t.Fatalf("integrity_check after failed batch = %q, want ok", got)
 		}
 	})
 
@@ -205,6 +235,45 @@ INSERT INTO missing_table_for_failure (id) VALUES ('boom');
 			}
 		}
 	})
+}
+
+func TestMigrateConcurrentAppliesOnce(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openRawFixtureDB(t)
+	const callers = 4
+
+	start := make(chan struct{})
+	errs := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- Migrate(ctx, db, EmbeddedMigrations())
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Migrate: %v", err)
+		}
+	}
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 1`); n != 1 {
+		t.Fatalf("schema_migrations version 1 rows = %d, want 1", n)
+	}
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+		t.Fatalf("schema_migrations rows = %d, want 1", n)
+	}
+	if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
+		t.Fatalf("tables after concurrent Migrate = %v, want %v", got, expectedTables)
+	}
+	if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+		t.Fatalf("integrity_check after concurrent Migrate = %q, want ok", got)
+	}
 }
 
 func TestListMigrationsDeterministicOrder(t *testing.T) {

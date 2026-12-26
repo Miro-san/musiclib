@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -281,6 +282,166 @@ func TestB2MigrationFailureAfterBackup(t *testing.T) {
 	if afterSHA != backupSHA {
 		t.Fatalf("backup changed after re-run: %s -> %s", backupSHA, afterSHA)
 	}
+}
+
+const goodMigration003 = `
+CREATE TABLE third_step (
+    id   TEXT PRIMARY KEY,
+    note TEXT NOT NULL
+);
+INSERT INTO third_step (id, note) VALUES ('third-1', 'applied-by-003');
+`
+
+const badMigration003 = `
+CREATE TABLE third_step (id TEXT PRIMARY KEY);
+INSERT INTO third_step (id) VALUES ('x');
+INSERT INTO missing_table_for_failure (id) VALUES ('boom');
+`
+
+func fixtureMigrationsWith002And003(t *testing.T, sql002, sql003 string) fstest.MapFS {
+	t.Helper()
+	initial, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatalf("read embedded 001_initial.sql: %v", err)
+	}
+	return fstest.MapFS{
+		"001_initial.sql": &fstest.MapFile{Data: initial},
+		"002_probe.sql":   &fstest.MapFile{Data: []byte(sql002)},
+		"003_step.sql":    &fstest.MapFile{Data: []byte(sql003)},
+	}
+}
+
+// B4: with pending migrations 002 and 003, a failure in 003 rolls back the
+// whole batch, so the database stays at v1 with no schema, migration-row or
+// data residue from 002. A successful multi-migration batch commits all of
+// its migrations together.
+func TestB4MultiMigrationBatchAtomic(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("002 succeeds then 003 fails: database stays at v1", func(t *testing.T) {
+		db, _ := openV1FixtureWithData(t)
+		backupPath := filepath.Join(t.TempDir(), "pre-batch-backup.db")
+		fixture := fixtureMigrationsWith002And003(t, goodMigration002, badMigration003)
+
+		err := MigrateWithBackup(ctx, db, fixture, backupPath)
+		if err == nil {
+			t.Fatal("MigrateWithBackup succeeded with failing 003, want error")
+		}
+		if !strings.Contains(err.Error(), "migration failed after verified backup") {
+			t.Fatalf("error %q should report migration failed after verified backup", err.Error())
+		}
+		if !strings.Contains(err.Error(), backupPath) {
+			t.Fatalf("error %q should mention backup path %q", err.Error(), backupPath)
+		}
+
+		// No partial commit: version stays 1; schema_migrations has no 2/3 rows;
+		// objects created by 002 and 003 are gone; data untouched.
+		assertV1DataUnchanged(t, db)
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+			t.Fatalf("schema_migrations rows = %d, want 1", n)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version IN (2, 3)`); n != 0 {
+			t.Fatalf("residual schema_migrations rows for versions 2/3: %d", n)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('migration_probe', 'third_step')`); n != 0 {
+			t.Fatalf("partial tables survived rollback: %d", n)
+		}
+		if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
+			t.Fatalf("tables after batch rollback = %v, want %v", got, expectedTables)
+		}
+		if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
+			t.Fatalf("source integrity_check after rollback = %q, want ok", got)
+		}
+
+		// The verified pre-migration backup is a v1 snapshot and restores.
+		backupSHA, _ := fileDigestForTest(t, backupPath)
+		snapshot := openSnapshotForTest(t, backupPath)
+		if got := queryString(t, snapshot, `PRAGMA integrity_check`); got != "ok" {
+			t.Fatalf("pre-migration backup integrity_check = %q, want ok", got)
+		}
+		if v := queryInt(t, snapshot, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != 1 {
+			t.Fatalf("backup schema version = %d, want 1", v)
+		}
+		restorePath := filepath.Join(t.TempDir(), "restored-pre-batch.db")
+		info, err := Restore(ctx, backupPath, restorePath, SchemaVersionRange{Min: 1, Max: 1})
+		if err != nil {
+			t.Fatalf("Restore(pre-migration backup): %v", err)
+		}
+		if info.SchemaVersion != 1 {
+			t.Fatalf("restored schema version = %d, want 1", info.SchemaVersion)
+		}
+		restored := openSnapshotForTest(t, restorePath)
+		if got := queryString(t, restored, `SELECT canonical_name FROM artists WHERE id = ?`, fixtureArtistID); got != "David Tao" {
+			t.Fatalf("restored artist name = %q, want David Tao", got)
+		}
+
+		// Re-running with the same backup path fails closed and changes nothing.
+		err2 := MigrateWithBackup(ctx, db, fixture, backupPath)
+		if !errors.Is(err2, ErrBackupTargetExists) {
+			t.Fatalf("second MigrateWithBackup error = %v, want ErrBackupTargetExists", err2)
+		}
+		assertV1DataUnchanged(t, db)
+		afterSHA, _ := fileDigestForTest(t, backupPath)
+		if afterSHA != backupSHA {
+			t.Fatalf("backup changed after re-run: %s -> %s", backupSHA, afterSHA)
+		}
+
+		// The connection pool stays usable after the rolled-back batch: the
+		// same *sql.DB can apply a corrected batch with a fresh backup path.
+		fixedFixture := fixtureMigrationsWith002And003(t, goodMigration002, goodMigration003)
+		fixedBackup := filepath.Join(t.TempDir(), "pre-batch-fixed.db")
+		if err := MigrateWithBackup(ctx, db, fixedFixture, fixedBackup); err != nil {
+			t.Fatalf("MigrateWithBackup after rolled-back batch: %v", err)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 3 {
+			t.Fatalf("schema_migrations rows after corrected batch = %d, want 3", n)
+		}
+		if got := queryInt(t, db, `SELECT COUNT(*) FROM collection_items`); got != 1 {
+			t.Fatalf("collection_items rows after corrected batch = %d, want 1", got)
+		}
+	})
+
+	t.Run("positive: pending 002 and 003 commit together", func(t *testing.T) {
+		db, _ := openV1FixtureWithData(t)
+		backupPath := filepath.Join(t.TempDir(), "pre-batch-ok.db")
+		fixture := fixtureMigrationsWith002And003(t, goodMigration002, goodMigration003)
+
+		if err := MigrateWithBackup(ctx, db, fixture, backupPath); err != nil {
+			t.Fatalf("MigrateWithBackup: %v", err)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 3 {
+			t.Fatalf("schema_migrations rows = %d, want 3", n)
+		}
+		if v := queryInt(t, db, `SELECT MAX(version) FROM schema_migrations`); v != 3 {
+			t.Fatalf("schema version = %d, want 3", v)
+		}
+		if got := queryString(t, db, `SELECT note FROM migration_probe WHERE id = 'probe-1'`); got != "applied-by-002" {
+			t.Fatalf("migration_probe note = %q, want applied-by-002", got)
+		}
+		if got := queryString(t, db, `SELECT note FROM third_step WHERE id = 'third-1'`); got != "applied-by-003" {
+			t.Fatalf("third_step note = %q, want applied-by-003", got)
+		}
+		if got := queryString(t, db, `SELECT canonical_name FROM artists WHERE id = ?`, fixtureArtistID); got != "David Tao" {
+			t.Fatalf("existing artist changed by migration: %q", got)
+		}
+
+		snapshot := openSnapshotForTest(t, backupPath)
+		if v := queryInt(t, snapshot, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != 1 {
+			t.Fatalf("pre-migration backup schema version = %d, want 1", v)
+		}
+		if n := queryInt(t, snapshot, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('migration_probe', 'third_step')`); n != 0 {
+			t.Fatalf("pre-migration backup should not contain 002/003 tables: %d", n)
+		}
+
+		// Nothing pending: MigrateWithBackup is a no-op and creates no backup.
+		noopBackup := filepath.Join(t.TempDir(), "noop.db")
+		if err := MigrateWithBackup(ctx, db, fixture, noopBackup); err != nil {
+			t.Fatalf("no-op MigrateWithBackup: %v", err)
+		}
+		if _, statErr := os.Lstat(noopBackup); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("no-op MigrateWithBackup created a backup, lstat err = %v", statErr)
+		}
+	})
 }
 
 func TestMigrateWithBackupValidationBeforeBackup(t *testing.T) {

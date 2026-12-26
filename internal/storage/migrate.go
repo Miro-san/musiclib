@@ -119,8 +119,8 @@ type migrationPlan struct {
 
 // planMigrations validates fsys and the database's migration state and
 // returns the migrations that still need to be applied, in ascending version
-// order.
-func planMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) (migrationPlan, error) {
+// order. db may be a pool or a dedicated connection inside a transaction.
+func planMigrations(ctx context.Context, db DBTX, fsys fs.FS) (migrationPlan, error) {
 	migs, err := listMigrations(fsys)
 	if err != nil {
 		return migrationPlan{}, err
@@ -176,16 +176,6 @@ func planMigrations(ctx context.Context, db *sql.DB, fsys fs.FS) (migrationPlan,
 	return migrationPlan{pending: pending}, nil
 }
 
-// applyPending applies each pending migration in its own transaction.
-func applyPending(ctx context.Context, db *sql.DB, pending []migration) error {
-	for _, m := range pending {
-		if err := applyMigration(ctx, db, m); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Migrate reconciles the database with the migrations in fsys.
 //
 // Behavior:
@@ -195,23 +185,21 @@ func applyPending(ctx context.Context, db *sql.DB, pending []migration) error {
 //   - Every already-applied migration must still exist in fsys with the same
 //     name and SHA-256 checksum; otherwise Migrate fails with
 //     ErrMigrationChecksumMismatch and refuses to start.
-//   - Pending migrations are applied in ascending version order, each one in
-//     its own transaction together with its schema_migrations row. Any error
-//     rolls that migration back completely, leaving the database at its
-//     pre-migration state.
+//   - All pending migrations are applied atomically: in ascending version
+//     order, inside one BEGIN IMMEDIATE transaction together with their
+//     schema_migrations rows, committed once at the end. Any error rolls the
+//     whole batch back, so the database stays at its exact pre-migration state
+//     (schema, schema_migrations rows and data); a database with pending
+//     migrations 002 and 003 never ends up at version 2 when 003 fails.
 //   - Migrations are forward-only; there are no down migrations.
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
-	plan, err := planMigrations(ctx, db, fsys)
-	if err != nil {
-		return err
-	}
-	return applyPending(ctx, db, plan.pending)
+	return applyPending(ctx, db, fsys)
 }
 
 // schemaMigrationsExists reports whether the schema_migrations table is
 // present. On a fresh database 001_initial.sql creates it inside the first
 // migration transaction.
-func schemaMigrationsExists(ctx context.Context, db *sql.DB) (bool, error) {
+func schemaMigrationsExists(ctx context.Context, db DBTX) (bool, error) {
 	var n int
 	err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&n)
@@ -221,7 +209,7 @@ func schemaMigrationsExists(ctx context.Context, db *sql.DB) (bool, error) {
 	return n > 0, nil
 }
 
-func readApplied(ctx context.Context, db *sql.DB) ([]appliedMigration, error) {
+func readApplied(ctx context.Context, db DBTX) ([]appliedMigration, error) {
 	exists, err := schemaMigrationsExists(ctx, db)
 	if err != nil {
 		return nil, err
@@ -250,35 +238,80 @@ func readApplied(ctx context.Context, db *sql.DB) ([]appliedMigration, error) {
 	return applied, nil
 }
 
-// applyMigration executes one migration script and records it in
-// schema_migrations inside a single transaction. Any error rolls back the
-// whole transaction, including DDL statements.
-func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
-	tx, err := db.BeginTx(ctx, nil)
+// applyPending atomically applies every pending migration in fsys.
+//
+// First a read-only plan validates fsys and the applied state without taking
+// the write lock; when nothing is pending this is a cheap no-op (the common
+// case for Open on an up-to-date database). When migrations are pending, a
+// dedicated connection runs BEGIN IMMEDIATE (taking SQLite's write lock up
+// front) and re-reads the applied migrations inside that lock, so two
+// concurrent migrators cannot both act on the same pending set. Each pending
+// migration's SQL runs and its schema_migrations row is inserted in the same
+// transaction; the transaction is committed only after every pending
+// migration succeeded. Any error rolls the whole batch back, including DDL,
+// so no partially migrated schema, migration row, or data survives.
+func applyPending(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	initialPlan, err := planMigrations(ctx, db, fsys)
 	if err != nil {
-		return fmt.Errorf("storage: begin migration %d (%s): %w", m.version, m.name, err)
+		return err
 	}
-	committed := false
+	if len(initialPlan.pending) == 0 {
+		return nil
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: acquire connection for migrations: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("storage: begin migration transaction: %w", err)
+	}
+	inTx := true
 	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+		if inTx {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		}
 	}()
+	rollback := func(cause error) error {
+		if !inTx {
+			return cause
+		}
+		inTx = false
+		if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+			return errors.Join(cause, fmt.Errorf("storage: rollback migration transaction: %w", rbErr))
+		}
+		return cause
+	}
+	commit := func() error {
+		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+			return rollback(fmt.Errorf("storage: commit migration transaction: %w", err))
+		}
+		inTx = false
+		return nil
+	}
 
-	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-		return fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err)
+	plan, err := planMigrations(ctx, conn, fsys)
+	if err != nil {
+		return rollback(err)
+	}
+	if len(plan.pending) == 0 {
+		// Another migrator applied the pending set between the fast-path
+		// plan and acquiring the write lock; nothing left to do.
+		return rollback(nil)
 	}
 
 	appliedAt := time.Now().UTC().Format(time.RFC3339)
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
-		m.version, m.name, m.checksum, appliedAt); err != nil {
-		return fmt.Errorf("storage: record migration %d (%s): %w", m.version, m.name, err)
+	for _, m := range plan.pending {
+		if _, err := conn.ExecContext(ctx, m.sql); err != nil {
+			return rollback(fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err))
+		}
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+			m.version, m.name, m.checksum, appliedAt); err != nil {
+			return rollback(fmt.Errorf("storage: record migration %d (%s): %w", m.version, m.name, err))
+		}
 	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("storage: commit migration %d (%s): %w", m.version, m.name, err)
-	}
-	committed = true
-	return nil
+	return commit()
 }
