@@ -91,7 +91,7 @@ func TestVACUUMINTOSnapshot(t *testing.T) {
 	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM collection_items WHERE kind = 'digital'`); got != 1 {
 		t.Fatalf("snapshot digital_items = %d, want 1", got)
 	}
-	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM schema_migrations`); got != 1 {
-		t.Fatalf("snapshot schema_migrations rows = %d, want 1", got)
+	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM schema_migrations`); got != 2 {
+		t.Fatalf("snapshot schema_migrations rows = %d, want 2", got)
 	}
 }

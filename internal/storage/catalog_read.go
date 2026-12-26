@@ -87,6 +87,21 @@ func (c *Catalog) artistDisplayName(ctx context.Context, artistID string) (strin
 	return strings.TrimSpace(value), nil
 }
 
+// CountCollectionItems returns how many collection_items rows exist for the
+// given release_id and kind. It is strictly read-only.
+func (c *Catalog) CountCollectionItems(ctx context.Context, releaseID, kind string) (int, error) {
+	if c == nil || c.db == nil {
+		return 0, nil
+	}
+	var n int
+	if err := c.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM collection_items WHERE release_id = ? AND kind = ?`,
+		releaseID, kind).Scan(&n); err != nil {
+		return 0, fmt.Errorf("storage: count collection items for release %q kind %q: %w", releaseID, kind, err)
+	}
+	return n, nil
+}
+
 // LookupRelease finds existing releases with the exact album title that are
 // credited (any role) to artistID. Zero, one or many matches are returned as
 // is; the caller decides new_candidate / confirmed / needs_review.

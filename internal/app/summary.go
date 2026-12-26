@@ -149,6 +149,9 @@ func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
 		fmt.Fprintf(&b, "归档根目录: （未设置）\n")
 	}
 	fmt.Fprintf(&b, "命名模板: %s\n", CleanText(p.NamingTemplate))
+	if p.CollectionClaim != nil {
+		renderCollectionClaimSummary(&b, p)
+	}
 
 	// Identity.
 	fmt.Fprintf(&b, "\n身份识别:\n")
@@ -306,7 +309,11 @@ func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
 	fmt.Fprintf(&b, "\n下一步:\n")
 	if p.Status == core.ProposalReady {
 		fmt.Fprintf(&b, "  核对无误后运行: musiclib apply --plan %s --approve --confirm-hash %s\n", pathArg, ShellQuote(p.RequestHash))
-		fmt.Fprintf(&b, "  （本阶段 apply 仅做审批与验证，不写数据库、不复制文件、不修改标签）\n")
+		if p.CollectionClaim != nil {
+			fmt.Fprintf(&b, "  （R-003b claim：批准后将写入收藏账本；不复制文件、不修改标签、不改源文件）\n")
+		} else {
+			fmt.Fprintf(&b, "  （本阶段 apply 仅做审批与验证，不写数据库、不复制文件、不修改标签）\n")
+		}
 	} else {
 		fmt.Fprintf(&b, "  请先处理上方待确认事项（补标签/改名后重新 plan，或对发行版本候选使用 --choose-release <候选ID> 重新 plan）；\n")
 		fmt.Fprintf(&b, "  当前提案不可 apply。\n")
@@ -345,5 +352,110 @@ func releaseStatusCN(status string) string {
 		return "未标注"
 	default:
 		return status
+	}
+}
+
+// claimReleaseSnapshot finds the candidate snapshot referenced by the claim
+// in the proposal's release matches.
+func claimReleaseSnapshot(p core.Proposal) (core.ReleaseMatch, bool) {
+	rel := p.Identity.Release
+	id := rel.MatchedID
+	if rel.Selection != nil && rel.Selection.ReleaseID != "" {
+		id = rel.Selection.ReleaseID
+	}
+	for _, m := range rel.Matches {
+		if m.ID == id {
+			return m, true
+		}
+	}
+	return core.ReleaseMatch{}, false
+}
+
+func optionalFieldLabel(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "未填写"
+	}
+	return CleanText(v)
+}
+
+// renderCollectionClaimSummary appends the R-003b collection-claim block to a
+// proposal/v2 review summary. It never touches filesystem or database.
+func renderCollectionClaimSummary(b *strings.Builder, p core.Proposal) {
+	c := p.CollectionClaim
+	rel := p.Identity.Release
+	resolution := c.ReleaseResolution
+	if resolution == "" {
+		resolution = "（待确认：尚未解析发行版本）"
+	}
+	title := rel.Title
+	statusText := ""
+	releaseID := rel.MatchedID
+	yearText := p.Identity.Year
+	if rel.Selection != nil && rel.Selection.ReleaseID != "" {
+		releaseID = rel.Selection.ReleaseID
+	}
+	if m, ok := claimReleaseSnapshot(p); ok {
+		if title == "" {
+			title = m.Title
+		}
+		if m.ReleaseYear > 0 {
+			yearText = strconv.Itoa(m.ReleaseYear)
+		}
+		statusText = m.Status
+	} else if c.ReleaseResolution == core.ClaimResolutionNewPending {
+		title = p.Identity.AlbumTag
+		statusText = "pending_confirmation"
+	}
+	if releaseID == "" && c.ReleaseResolution == core.ClaimResolutionNewPending {
+		releaseID = "（写入时新建）"
+	}
+	if releaseID == "" {
+		releaseID = "（未知）"
+	}
+	statusCN := releaseStatusCN(statusText)
+	pending := statusText == "pending_confirmation" || c.ReleaseResolution == core.ClaimResolutionExistingPending || c.ReleaseResolution == core.ClaimResolutionNewPending
+
+	fmt.Fprintf(b, "\n将写入收藏账本（R-003b，非零写入）：\n")
+	fmt.Fprintf(b, "  CollectionItem kind=%s；Release=%s（标题=%s，年份=%s，来源：%s）\n",
+		CleanText(c.Kind), CleanText(releaseID), orUnknown(title), orUnknown(yearText), CleanText(resolution))
+	if pending {
+		fmt.Fprintf(b, "  版次状态=%s：待确认版次，仅登记拥有事实，不视为已确认版次\n", statusCN)
+	} else {
+		fmt.Fprintf(b, "  版次状态=%s\n", statusCN)
+	}
+	if c.Intent == core.ClaimIntentAdditional {
+		fmt.Fprintf(b, "  该 Release 已有 %d 件同类收藏；该 Release 现有同类收藏 %d 件；本次为有意再次取得（将新增第 %d 件），需要重新人工批准\n",
+			c.ExistingCountAtPlan, c.ExistingCountAtPlan, c.ClaimOrdinal)
+	} else {
+		fmt.Fprintf(b, "  该 Release 已有 %d 件同类收藏；该 Release 现有同类收藏 %d 件；本次为首次（将新增第 1 件）\n",
+			c.ExistingCountAtPlan, c.ExistingCountAtPlan)
+	}
+	fmt.Fprintf(b, "  本次提案 claim_id=%s（系统生成，独立幂等标识）\n", CleanText(c.ClaimID))
+	fmt.Fprintf(b, "  将写入：collection_items 1 行；collection_claim_decisions 1 行；必要 artists/releases/release_artists；idempotency_keys 1 行；不复制文件、不改标签、不改源文件\n")
+	if c.YearMismatchOverridden {
+		candYear := "未知"
+		if m, ok := claimReleaseSnapshot(p); ok && m.ReleaseYear > 0 {
+			candYear = strconv.Itoa(m.ReleaseYear)
+		}
+		fmt.Fprintf(b, "  年份不一致（本地年份=%s，候选年份=%s；已显式确认覆盖），理由: %s\n",
+			orUnknown(p.Identity.Year), candYear, CleanText(c.MismatchReason))
+	}
+	if c.ReleaseResolution == core.ClaimResolutionNewPending {
+		fmt.Fprintf(b, "  将新建 pending_confirmation Release，不合并到既有候选；可能存在同名待确认记录（不自动去重）\n")
+		if len(rel.Matches) > 0 {
+			ids := make([]string, 0, len(rel.Matches))
+			for _, m := range rel.Matches {
+				ids = append(ids, CleanText(m.ID))
+			}
+			fmt.Fprintf(b, "  被忽略的已有候选（%d 个）: %s\n", len(rel.Matches), strings.Join(ids, ", "))
+		}
+	}
+	if c.Kind == core.ClaimKindDigital {
+		fmt.Fprintf(b, "  仅登记独立拥有事实（kind=digital），不等于数字副本或备份；不复制文件、不建 DigitalCopy/FileSet\n")
+	}
+	fmt.Fprintf(b, "  可选收藏字段: acquisition_channel=%s ｜ acquired_on=%s ｜ notes=%s\n",
+		optionalFieldLabel(c.AcquisitionChannel), optionalFieldLabel(c.AcquiredOn), optionalFieldLabel(c.Notes))
+	if strings.TrimSpace(p.ArchiveRoot) == "" {
+		fmt.Fprintf(b, "  未提供归档根：跳过归档目标冲突检查（仅登记收藏账本，不复制文件）\n")
 	}
 }

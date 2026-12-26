@@ -170,8 +170,8 @@ func TestBackupCreatesVerifiedSnapshot(t *testing.T) {
 	if info.Path != dest {
 		t.Fatalf("BackupInfo.Path = %q, want %q", info.Path, dest)
 	}
-	if info.SchemaVersion != 1 {
-		t.Fatalf("BackupInfo.SchemaVersion = %d, want 1", info.SchemaVersion)
+	if info.SchemaVersion != 2 {
+		t.Fatalf("BackupInfo.SchemaVersion = %d, want 2", info.SchemaVersion)
 	}
 	actualSHA, actualSize := fileDigestForTest(t, dest)
 	if info.SHA256 != actualSHA {
@@ -696,15 +696,15 @@ func TestRestoreVerifiedCopy(t *testing.T) {
 	}
 
 	restorePath := filepath.Join(t.TempDir(), "restored.db")
-	info, err := Restore(ctx, backupPath, restorePath, SchemaVersionRange{Min: 1, Max: 1})
+	info, err := Restore(ctx, backupPath, restorePath, SchemaVersionRange{Min: 1, Max: 2})
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
 	if info.Path != restorePath {
 		t.Fatalf("RestoreInfo.Path = %q, want %q", info.Path, restorePath)
 	}
-	if info.SchemaVersion != 1 {
-		t.Fatalf("RestoreInfo.SchemaVersion = %d, want 1", info.SchemaVersion)
+	if info.SchemaVersion != 2 {
+		t.Fatalf("RestoreInfo.SchemaVersion = %d, want 2", info.SchemaVersion)
 	}
 	if info.SHA256 != backupSHA || info.SizeBytes != backupSize {
 		t.Fatalf("restored metadata = (%s,%d), want backup (%s,%d)",
@@ -718,8 +718,8 @@ func TestRestoreVerifiedCopy(t *testing.T) {
 
 	restored := openSnapshotForTest(t, restorePath)
 	assertSnapshotMatchesSource(t, restored, db)
-	if got := queryInt(t, restored, `SELECT COUNT(*) FROM schema_migrations`); got != 1 {
-		t.Fatalf("restored schema_migrations rows = %d, want 1", got)
+	if got := queryInt(t, restored, `SELECT COUNT(*) FROM schema_migrations`); got != 2 {
+		t.Fatalf("restored schema_migrations rows = %d, want 2", got)
 	}
 
 	// The restored copy opens normally through the application path as well.
@@ -748,7 +748,7 @@ func TestRestoreRefusesExistingTarget(t *testing.T) {
 		t.Fatalf("write sentinel: %v", err)
 	}
 	for attempt := 0; attempt < 2; attempt++ {
-		_, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+		_, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 		if !errors.Is(err, ErrRestoreTargetExists) {
 			t.Fatalf("attempt %d: error = %v, want ErrRestoreTargetExists", attempt, err)
 		}
@@ -766,7 +766,7 @@ func TestRestoreMissingBackupFile(t *testing.T) {
 	ctx := context.Background()
 	missing := filepath.Join(t.TempDir(), "does-not-exist.db")
 	dest := filepath.Join(t.TempDir(), "restored.db")
-	_, err := Restore(ctx, missing, dest, SchemaVersionRange{Min: 1, Max: 1})
+	_, err := Restore(ctx, missing, dest, SchemaVersionRange{Min: 1, Max: 2})
 	if !errors.Is(err, ErrBackupFileMissing) {
 		t.Fatalf("error = %v, want ErrBackupFileMissing", err)
 	}
@@ -810,7 +810,7 @@ func TestRestoreFailsOnCorruptedBackup(t *testing.T) {
 			t.Fatalf("write truncated backup: %v", err)
 		}
 		dest := filepath.Join(t.TempDir(), "restored.db")
-		info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+		info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 		if err == nil {
 			t.Fatal("Restore succeeded from truncated backup, want verification failure")
 		}
@@ -846,7 +846,7 @@ func TestRestoreFailsOnCorruptedBackup(t *testing.T) {
 			t.Fatalf("write tampered backup: %v", err)
 		}
 		dest := filepath.Join(t.TempDir(), "restored.db")
-		info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+		info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 		if err == nil {
 			t.Fatal("Restore succeeded from tampered backup, want verification failure")
 		}
@@ -878,9 +878,9 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 			t.Fatalf("backup schema version = %d, want 999", backupInfo.SchemaVersion)
 		}
 		dest := filepath.Join(t.TempDir(), "restored.db")
-		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 		if err == nil {
-			t.Fatal("Restore accepted schema version 999 for supported [1,1], want error")
+			t.Fatal("Restore accepted schema version 999 for supported [1,2], want error")
 		}
 		if !errors.Is(err, ErrRestoreVerificationFailed) || !errors.Is(err, ErrSchemaTooNew) {
 			t.Fatalf("error = %v, want ErrRestoreVerificationFailed and ErrSchemaTooNew", err)
@@ -888,7 +888,7 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 		if errors.Is(err, ErrSchemaTooOld) {
 			t.Fatalf("too-new error should not match ErrSchemaTooOld: %v", err)
 		}
-		for _, want := range []string{"999", "supported maximum 1"} {
+		for _, want := range []string{"999", "supported maximum 2"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("error %q should mention %q", err.Error(), want)
 			}
@@ -901,19 +901,19 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 	t.Run("too old", func(t *testing.T) {
 		db, _ := openFixtureDB(t)
 		seedDesignStatsFixture(t, db)
-		backupPath := filepath.Join(t.TempDir(), "v1-backup.db")
+		backupPath := filepath.Join(t.TempDir(), "v2-backup.db")
 		if _, err := Backup(ctx, db, backupPath); err != nil {
 			t.Fatalf("Backup: %v", err)
 		}
 		dest := filepath.Join(t.TempDir(), "restored.db")
-		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 2, Max: 2})
+		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 3, Max: 3})
 		if err == nil {
-			t.Fatal("Restore accepted schema version 1 for supported [2,2], want error")
+			t.Fatal("Restore accepted schema version 2 for supported [3,3], want error")
 		}
 		if !errors.Is(err, ErrRestoreVerificationFailed) || !errors.Is(err, ErrSchemaTooOld) {
 			t.Fatalf("error = %v, want ErrRestoreVerificationFailed and ErrSchemaTooOld", err)
 		}
-		for _, want := range []string{"1", "supported minimum 2"} {
+		for _, want := range []string{"2", "supported minimum 3"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("error %q should mention %q", err.Error(), want)
 			}
@@ -985,8 +985,8 @@ func TestA6RepeatedOperationsStable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Open iteration %d: %v", i, err)
 			}
-			if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-				t.Fatalf("iteration %d: schema_migrations rows = %d, want 1", i, n)
+			if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+				t.Fatalf("iteration %d: schema_migrations rows = %d, want 2", i, n)
 			}
 			backupPath := filepath.Join(t.TempDir(), fmt.Sprintf("noop-%d.db", i))
 			if err := MigrateWithBackup(ctx, db, EmbeddedMigrations(), backupPath); err != nil {
@@ -1050,11 +1050,11 @@ func TestA6RepeatedOperationsStable(t *testing.T) {
 		}
 		for i := 0; i < 2; i++ {
 			dest := filepath.Join(t.TempDir(), fmt.Sprintf("good-restore-%d.db", i))
-			info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+			info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 			if err != nil {
 				t.Fatalf("good restore %d: %v", i, err)
 			}
-			if info.SHA256 != backupInfo.SHA256 || info.SizeBytes != backupInfo.SizeBytes || info.SchemaVersion != 1 {
+			if info.SHA256 != backupInfo.SHA256 || info.SizeBytes != backupInfo.SizeBytes || info.SchemaVersion != 2 {
 				t.Fatalf("good restore %d metadata = %+v, want matching backup", i, info)
 			}
 			snapshot := openSnapshotForTest(t, dest)
@@ -1071,7 +1071,7 @@ func TestA6RepeatedOperationsStable(t *testing.T) {
 		}
 		for i := 0; i < 2; i++ {
 			dest := filepath.Join(t.TempDir(), fmt.Sprintf("corrupt-restore-%d.db", i))
-			info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 1})
+			info, err := Restore(ctx, corruptPath, dest, SchemaVersionRange{Min: 1, Max: 2})
 			if !errors.Is(err, ErrRestoreVerificationFailed) {
 				t.Fatalf("corrupt restore %d: error = %v, want ErrRestoreVerificationFailed", i, err)
 			}

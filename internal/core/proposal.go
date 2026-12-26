@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ProposalSchemaVersion identifies the proposal JSON shape. Bump when the
@@ -145,6 +146,9 @@ type ProposalInput struct {
 	// editing the original audio tags. Empty means no manual choice.
 	ChooseReleaseID string
 	Options         NamingOptions
+	// Claim is non-nil only for R-003b `plan --collect` requests. It switches
+	// the proposal to proposal/v2 and resolves a collection_claim block.
+	Claim *ClaimOptions
 }
 
 // SourceFile is one file the proposal will read from (never modify).
@@ -267,6 +271,11 @@ type Proposal struct {
 	SkippedFiles     []SkippedFile     `json:"skipped_files,omitempty"`
 	Conflicts        []Conflict        `json:"conflicts"`
 	PendingQuestions []PendingQuestion `json:"pending_questions"`
+	// DBPath is the catalog database the claim was planned against. It is
+	// only set for proposal/v2 claim proposals so `apply` can write without a
+	// separate --db flag; proposal/v1 output remains byte-for-byte unchanged.
+	DBPath          string           `json:"db_path,omitempty"`
+	CollectionClaim *CollectionClaim `json:"collection_claim,omitempty"`
 }
 
 // whitelistKeys are no longer defined here: alias coverage now lives in
@@ -294,6 +303,18 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	}
 	if err := validateTemplate(opts.Template, opts); err != nil {
 		return Proposal{}, fmt.Errorf("%w: %v", ErrInvalidTemplate, err)
+	}
+	claimMode := in.Claim != nil
+	if claimMode {
+		if err := validateClaimOptions(in.Claim); err != nil {
+			return Proposal{}, err
+		}
+		if in.Claim.NewRelease && in.ChooseReleaseID != "" {
+			return Proposal{}, fmt.Errorf("%w: --new-release 不可与 --choose-release 同用", ErrInvalidCollect)
+		}
+		if in.Claim.ConfirmYearMismatch && in.ChooseReleaseID == "" {
+			return Proposal{}, fmt.Errorf("%w: --confirm-year-mismatch 需与 --choose-release 同用", ErrInvalidCollect)
+		}
 	}
 
 	// Album-level tags: deterministic mode over track tags.
@@ -419,7 +440,8 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			if chosen == nil {
 				return Proposal{}, fmt.Errorf("%w: 选择 %q 不在专辑级候选列表 [%s] 中", ErrInvalidChooseRelease, in.ChooseReleaseID, strings.Join(candIDs, ", "))
 			}
-			if chosen.Status == "pending_confirmation" {
+			pendingChoice := chosen.Status == "pending_confirmation"
+			if pendingChoice && !claimMode {
 				return Proposal{}, fmt.Errorf("%w: 候选 %s 状态为 pending_confirmation（待确认记录不可被人工选为已确认版次）", ErrInvalidChooseRelease, chosen.ID)
 			}
 			selBasis := fmt.Sprintf("人工选择发行版本候选 %s（标题=%q，年份=%d，状态=%s），来自 %d 个专辑级候选；仅表示人工选定，本地证据只支持标题+Artist 匹配，未自动确认版次细节",
@@ -427,16 +449,36 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			if year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != year {
 				selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖）", year, chosen.ReleaseYear)
 			}
+			if pendingChoice {
+				selBasis = fmt.Sprintf("人工选择待确认版次候选 %s（标题=%q，年份=%d，状态=%s），来自 %d 个专辑级候选；仅关联待确认版次，不升级为 confirmed",
+					chosen.ID, chosen.Title, chosen.ReleaseYear, releaseStatusCN(chosen.Status), len(matches))
+				if year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != year {
+					selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致", year, chosen.ReleaseYear)
+				}
+			}
 			relID.Status = StatusConfirmed
 			relID.MatchedID = chosen.ID
 			relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, CandidateCount: len(matches), Basis: []string{selBasis}}
 			relID.Basis = append(relID.Basis, fmt.Sprintf("人工选定发行版本 %s（来自 %d 个专辑级候选；选择记录见 selection，非由本地标签自动推断）", chosen.ID, len(matches)))
 			break
 		}
+		if claimMode && in.Claim.NewRelease {
+			// --new-release forces a brand-new pending release even when
+			// candidates exist. Candidates stay listed for the summary and
+			// evidence (ignored_candidates).
+			relID.Status = StatusNewCandidate
+			relID.MatchedID = ""
+			relID.Selection = nil
+			relID.Basis = append(relID.Basis, fmt.Sprintf("显式 --new-release：将新建 pending_confirmation Release，不合并到既有候选（忽略候选 %d 个；可能存在同名待确认记录，不自动去重）", len(matches)))
+			break
+		}
 		switch len(matches) {
 		case 0:
 			relID.Status = StatusNewCandidate
 			relID.Basis = append(relID.Basis, "专辑级标题+Artist 无已有发行物 → 待新建候选（不自动确认）")
+			if claimMode {
+				relID.Basis = append(relID.Basis, "无已有候选：收藏将新建 pending_confirmation Release（不合并既有记录）")
+			}
 		case 1:
 			m := matches[0]
 			// Title+artist equality alone only matches at album level; a single
@@ -451,8 +493,16 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 				relID.Basis = append(relID.Basis,
 					fmt.Sprintf("专辑级标题+Artist 匹配到 1 个已有发行物 %s，但版本证据不足（本地年份=%q，release_year=%d，状态=%s）；不自动确认",
 						m.ID, year, m.ReleaseYear, releaseStatusCN(m.Status)))
-				albumQuestions = append(albumQuestions,
-					fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但缺少足够的版本证据（年份/版次/介质，本地年份=%q）；请人工确认具体发行版本（--choose-release %s），或仅关联专辑层级", m.ID, year, m.ID))
+				if claimMode && m.Status == "pending_confirmation" {
+					albumQuestions = append(albumQuestions,
+						fmt.Sprintf("Album 标题+Artist 匹配到 1 个待确认记录（%s，status=pending_confirmation）；请显式 --choose-release %s 关联为待确认版次（不升级），或 --new-release 新建待确认 Release", m.ID, m.ID))
+				} else if claimMode && year != "" && m.ReleaseYear > 0 && strconv.Itoa(m.ReleaseYear) != year {
+					albumQuestions = append(albumQuestions,
+						fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但本地年份 %s 与候选年份 %d 不一致；请显式 --choose-release %s --confirm-year-mismatch --mismatch-reason \"<理由>\" 重新 plan，或 --new-release", m.ID, year, m.ReleaseYear, m.ID))
+				} else {
+					albumQuestions = append(albumQuestions,
+						fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但缺少足够的版本证据（年份/版次/介质，本地年份=%q）；请人工确认具体发行版本（--choose-release %s），或仅关联专辑层级", m.ID, year, m.ID))
+				}
 			}
 		default:
 			relID.Status = StatusNeedsReview
@@ -733,6 +783,12 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		}
 	}
 
+	if claimMode {
+		if err := attachCollectionClaim(ctx, &p, in.Claim); err != nil {
+			return Proposal{}, err
+		}
+	}
+
 	// Request hash binds everything that was reviewed (excluding derived IDs).
 	hash, err := ComputeRequestHash(p)
 	if err != nil {
@@ -762,8 +818,17 @@ func ComputeRequestHash(p Proposal) (string, error) {
 // the embedded RequestHash and the derived ProposalID. Any field change makes
 // this fail, forcing a fresh review and approval.
 func VerifyProposalHash(p Proposal) error {
-	if p.SchemaVersion != ProposalSchemaVersion {
-		return fmt.Errorf("proposal: unsupported schema_version %q (want %q)", p.SchemaVersion, ProposalSchemaVersion)
+	switch p.SchemaVersion {
+	case ProposalSchemaVersion:
+		if p.CollectionClaim != nil {
+			return errors.New("proposal: proposal/v1 must not contain collection_claim")
+		}
+	case ProposalSchemaVersionV2:
+		if p.CollectionClaim == nil {
+			return errors.New("proposal: proposal/v2 requires collection_claim")
+		}
+	default:
+		return fmt.Errorf("proposal: unsupported schema_version %q (want %q or %q)", p.SchemaVersion, ProposalSchemaVersion, ProposalSchemaVersionV2)
 	}
 	h, err := ComputeRequestHash(p)
 	if err != nil {
@@ -775,6 +840,172 @@ func VerifyProposalHash(p Proposal) error {
 	if want := "prp_" + h[:16]; p.ProposalID != want {
 		return fmt.Errorf("proposal: proposal_id mismatch (got %s, want %s)", p.ProposalID, want)
 	}
+	return nil
+}
+
+// validateClaimOptions checks flag combinations that do not depend on catalog
+// rows. Year-mismatch applicability is checked later against the chosen
+// candidate's release_year.
+func validateClaimOptions(opt *ClaimOptions) error {
+	if opt == nil {
+		return nil
+	}
+	if opt.Kind != ClaimKindPhysical && opt.Kind != ClaimKindDigital {
+		return fmt.Errorf("%w: --collect 必须为 physical 或 digital（当前 %q）", ErrInvalidCollect, opt.Kind)
+	}
+	if opt.NewRelease && opt.AnotherCopy {
+		return fmt.Errorf("%w: --new-release 不可与 --another-copy 同用", ErrInvalidCollect)
+	}
+	if opt.ConfirmYearMismatch && strings.TrimSpace(opt.MismatchReason) == "" {
+		return fmt.Errorf("%w: --confirm-year-mismatch 需要非空 --mismatch-reason", ErrInvalidCollect)
+	}
+	if !opt.ConfirmYearMismatch && strings.TrimSpace(opt.MismatchReason) != "" {
+		return fmt.Errorf("%w: --mismatch-reason 需与 --confirm-year-mismatch 同用", ErrInvalidCollect)
+	}
+	_, _, notes, reason := NormalizeOptionalClaimFields(opt.AcquisitionChannel, opt.AcquiredOn, opt.Notes, opt.MismatchReason)
+	if strings.TrimSpace(opt.AcquiredOn) != "" && !ValidAcquiredOn(opt.AcquiredOn) {
+		return fmt.Errorf("%w: --acquired-on %q 必须为合法 YYYY-MM-DD", ErrClaimField, opt.AcquiredOn)
+	}
+	if utf8.RuneCountInString(notes) > maxClaimFreeTextRunes {
+		return fmt.Errorf("%w: --notes 超过 %d 字符", ErrClaimField, maxClaimFreeTextRunes)
+	}
+	if utf8.RuneCountInString(reason) > maxClaimFreeTextRunes {
+		return fmt.Errorf("%w: --mismatch-reason 超过 %d 字符", ErrClaimField, maxClaimFreeTextRunes)
+	}
+	return nil
+}
+
+// attachCollectionClaim resolves the claim release (existing confirmed/pending
+// or new pending), applies the another-copy / year-mismatch / count rules and
+// attaches the claim block to p (switching it to proposal/v2).
+func attachCollectionClaim(ctx context.Context, p *Proposal, opt *ClaimOptions) error {
+	channel, acquiredOn, notes, reason := NormalizeOptionalClaimFields(
+		opt.AcquisitionChannel, opt.AcquiredOn, opt.Notes, opt.MismatchReason)
+	claimID := opt.ClaimID
+	if claimID == "" {
+		id, err := GenerateClaimID()
+		if err != nil {
+			return err
+		}
+		claimID = id
+	}
+	claim := CollectionClaim{
+		ClaimID:            claimID,
+		Kind:               opt.Kind,
+		Intent:             ClaimIntentInitial,
+		ClaimOrdinal:       1,
+		AcquisitionChannel: channel,
+		AcquiredOn:         acquiredOn,
+		Notes:              notes,
+	}
+
+	rel := p.Identity.Release
+	resolution := ""
+	var cand *ReleaseMatch
+	if rel.Selection != nil {
+		id := rel.Selection.ReleaseID
+		for i := range rel.Matches {
+			if rel.Matches[i].ID == id {
+				cand = &rel.Matches[i]
+				break
+			}
+		}
+		if cand == nil {
+			return fmt.Errorf("%w: 人工选择 %q 不在候选列表", ErrClaimField, id)
+		}
+		if cand.Status == "pending_confirmation" {
+			resolution = ClaimResolutionExistingPending
+		} else {
+			resolution = ClaimResolutionExistingConfirmed
+		}
+	} else if rel.Status == StatusConfirmed && rel.MatchedID != "" {
+		for i := range rel.Matches {
+			if rel.Matches[i].ID == rel.MatchedID {
+				cand = &rel.Matches[i]
+				break
+			}
+		}
+		if cand == nil {
+			return fmt.Errorf("%w: 自动匹配 %q 不在候选列表", ErrClaimField, rel.MatchedID)
+		}
+		resolution = ClaimResolutionExistingConfirmed
+	} else if rel.Status == StatusNewCandidate &&
+		p.Identity.Artist.Status != StatusNeedsReview &&
+		p.Identity.AlbumTag != "" && p.Identity.ArtistTag != "" {
+		// No candidate (or explicit --new-release): create a pending release.
+		resolution = ClaimResolutionNewPending
+	}
+
+	if resolution == "" {
+		// Needs review (ambiguous/missing tags): still emit proposal/v2 so the
+		// --collect request is visible, but the claim is not approvable and
+		// apply refuses it as needs_review (exit 3).
+		claim.ReleaseResolution = ""
+		p.SchemaVersion = ProposalSchemaVersionV2
+		p.CollectionClaim = &claim
+		p.DBPath = opt.DBPath
+		return nil
+	}
+	claim.ReleaseResolution = resolution
+
+	localYear := p.Identity.Year
+	mismatch := false
+	if resolution != ClaimResolutionNewPending && cand != nil && localYear != "" && cand.ReleaseYear > 0 && strconv.Itoa(cand.ReleaseYear) != localYear {
+		mismatch = true
+	}
+	if mismatch {
+		if !opt.ConfirmYearMismatch || strings.TrimSpace(reason) == "" {
+			return fmt.Errorf("%w: 本地年份 %s 与候选 %s 年份 %d 不一致；请加 --confirm-year-mismatch 与 --mismatch-reason \"<理由>\" 重新 plan",
+				ErrClaimYearMismatch, localYear, cand.ID, cand.ReleaseYear)
+		}
+		claim.YearMismatchOverridden = true
+		claim.MismatchReason = reason
+	} else if opt.ConfirmYearMismatch || strings.TrimSpace(opt.MismatchReason) != "" {
+		return fmt.Errorf("%w: 未选择年份不一致的候选，不应使用 --confirm-year-mismatch/--mismatch-reason", ErrClaimYearMismatchNotApplicable)
+	}
+
+	count := 0
+	if resolution != ClaimResolutionNewPending {
+		if opt.CollectionCount == nil {
+			return errors.New("proposal: claim collection count reader is nil")
+		}
+		k, err := opt.CollectionCount(ctx, cand.ID, opt.Kind)
+		if err != nil {
+			return fmt.Errorf("proposal: count collection items for release %s: %w", cand.ID, err)
+		}
+		count = k
+	}
+
+	if resolution == ClaimResolutionNewPending {
+		if opt.AnotherCopy {
+			return fmt.Errorf("%w: 尚无同类收藏，不需要 --another-copy", ErrClaimAnotherCopyNotNeeded)
+		}
+	} else {
+		if opt.AnotherCopy && count == 0 {
+			return fmt.Errorf("%w: 该 Release 尚无 %s 收藏，不需要 --another-copy", ErrClaimAnotherCopyNotNeeded, opt.Kind)
+		}
+		if !opt.AnotherCopy && count > 0 {
+			return fmt.Errorf("%w: 该 Release 已有 %d 件 %s 收藏；如确为再次取得一份独立收藏，请加 --another-copy 重新生成提案；否则请取消",
+				ErrClaimAnotherCopyRequired, count, opt.Kind)
+		}
+	}
+	if opt.AnotherCopy && count > 0 {
+		claim.Intent = ClaimIntentAdditional
+		claim.ExistingCountAtPlan = count
+		claim.ClaimOrdinal = count + 1
+		claim.DuplicateConfirmation = true
+	} else {
+		claim.Intent = ClaimIntentInitial
+		claim.ExistingCountAtPlan = 0
+		claim.ClaimOrdinal = 1
+		claim.DuplicateConfirmation = false
+	}
+	if err := ValidateCollectionClaim(claim); err != nil {
+		return err
+	}
+	p.SchemaVersion = ProposalSchemaVersionV2
+	p.CollectionClaim = &claim
+	p.DBPath = opt.DBPath
 	return nil
 }
 

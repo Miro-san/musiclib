@@ -20,7 +20,7 @@ import (
 // newProber is a seam for tests; production uses the real ffprobe adapter.
 var newProber = func() (core.TagProber, error) { return ffprobe.NewDefault() }
 
-// PlanOptions are the CLI flags for `musiclib plan` (R-003a).
+// PlanOptions are the CLI flags for `musiclib plan` (R-003a + R-003b claim).
 type PlanOptions struct {
 	Dir             string
 	DBPath          string
@@ -29,6 +29,17 @@ type PlanOptions struct {
 	ChooseReleaseID string
 	OutPath         string
 	JSON            bool
+
+	// R-003b --collect options.
+	Collect             string
+	CollectSet          bool
+	AnotherCopy         bool
+	NewRelease          bool
+	ConfirmYearMismatch bool
+	MismatchReason      string
+	AcquisitionChannel  string
+	AcquiredOn          string
+	Notes               string
 
 	// resolvedOut is the symlink-resolved absolute destination for OutPath
 	// (real parent directory + base name), computed by validatePlanOutPath.
@@ -57,14 +68,58 @@ func parsePlanFlags(args []string, stderr io.Writer) (PlanOptions, error) {
 	fs.StringVar(&o.ChooseReleaseID, "choose-release", "", "explicitly choose a release candidate ID from the listed album-level candidates")
 	fs.StringVar(&o.OutPath, "out", "", "write the structured proposal JSON to this new file (never overwrites)")
 	fs.BoolVar(&o.JSON, "json", false, "print proposal JSON (instead of the Chinese summary) to stdout")
+	fs.StringVar(&o.Collect, "collect", "", "R-003b: also plan adding one collection item (physical|digital)")
+	fs.BoolVar(&o.AnotherCopy, "another-copy", false, "R-003b: explicitly declare another independent copy of the same release+kind")
+	fs.BoolVar(&o.NewRelease, "new-release", false, "R-003b: create a new pending_confirmation release instead of matching a candidate")
+	fs.BoolVar(&o.ConfirmYearMismatch, "confirm-year-mismatch", false, "R-003b: explicitly confirm a local-year/candidate-year mismatch (requires --mismatch-reason)")
+	fs.StringVar(&o.MismatchReason, "mismatch-reason", "", "R-003b: reason text for --confirm-year-mismatch")
+	fs.StringVar(&o.AcquisitionChannel, "acquisition-channel", "", "R-003b: optional acquisition channel for the collection item")
+	fs.StringVar(&o.AcquiredOn, "acquired-on", "", "R-003b: optional acquisition date YYYY-MM-DD")
+	fs.StringVar(&o.Notes, "notes", "", "R-003b: optional notes for the collection item")
 	if err := fs.Parse(args); err != nil {
 		return o, err
+	}
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	o.CollectSet = visited["collect"]
+	claimOnlyFlags := []string{"another-copy", "new-release", "confirm-year-mismatch", "mismatch-reason", "acquisition-channel", "acquired-on", "notes"}
+	if !o.CollectSet {
+		for _, name := range claimOnlyFlags {
+			if visited[name] {
+				return o, fmt.Errorf("--%s 仅可与 --collect physical|digital 同用", name)
+			}
+		}
 	}
 	if fs.NArg() > 0 {
 		return o, fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 	}
 	if strings.TrimSpace(o.Dir) == "" {
 		return o, errors.New("--dir is required")
+	}
+	if o.CollectSet {
+		if o.Collect != "physical" && o.Collect != "digital" {
+			return o, fmt.Errorf("--collect 必须为 physical 或 digital（当前 %q）", o.Collect)
+		}
+		if o.NewRelease && o.ChooseReleaseID != "" {
+			return o, errors.New("--new-release 与 --choose-release 互斥")
+		}
+		if o.NewRelease && o.AnotherCopy {
+			return o, errors.New("--new-release 不可与 --another-copy 同用")
+		}
+		if o.ConfirmYearMismatch && strings.TrimSpace(o.MismatchReason) == "" {
+			return o, errors.New("--confirm-year-mismatch 需要非空 --mismatch-reason")
+		}
+		if !o.ConfirmYearMismatch && strings.TrimSpace(o.MismatchReason) != "" {
+			return o, errors.New("--mismatch-reason 需与 --confirm-year-mismatch 同用")
+		}
+		if o.ConfirmYearMismatch && o.ChooseReleaseID == "" {
+			return o, errors.New("--confirm-year-mismatch 需与 --choose-release 同用")
+		}
+		if strings.TrimSpace(o.AcquiredOn) == "" {
+			o.AcquiredOn = ""
+		} else if !core.ValidAcquiredOn(o.AcquiredOn) {
+			return o, fmt.Errorf("--acquired-on %q 必须为合法日期 YYYY-MM-DD", o.AcquiredOn)
+		}
 	}
 	if o.OutPath != "" {
 		resolved, err := validatePlanOutPath(o.OutPath, o.Dir, o.DBPath)
@@ -247,7 +302,7 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
 		}
-		fmt.Fprintf(stderr, "参数错误: %v\n用法: musiclib plan --dir <专辑目录> [--db <已有目录库>] [--archive-root <目录>] [--template <模板>] [--choose-release <候选ID>] [--out <提案.json>] [--json]\n", err)
+		fmt.Fprintf(stderr, "参数错误: %v\n用法: musiclib plan --dir <专辑目录> [--db <已有目录库>] [--archive-root <目录>] [--template <模板>] [--choose-release <候选ID>] [--collect physical|digital [--new-release | --another-copy] [--confirm-year-mismatch --mismatch-reason <理由>] [--acquisition-channel <渠道>] [--acquired-on YYYY-MM-DD] [--notes <备注>]] [--out <提案.json>] [--json]\n", err)
 		return ExitUsage
 	}
 	ctx := context.Background()
@@ -259,6 +314,7 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var catalog core.CatalogReader = emptyCatalog{}
+	var countCollection func(context.Context, string, string) (int, error) = func(context.Context, string, string) (int, error) { return 0, nil }
 	if opts.DBPath != "" {
 		db, err := storage.OpenReadOnly(ctx, opts.DBPath)
 		if err != nil {
@@ -266,7 +322,9 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 			return ExitRuntime
 		}
 		defer db.Close()
-		catalog = storage.NewCatalog(db)
+		cat := storage.NewCatalog(db)
+		catalog = cat
+		countCollection = cat.CountCollectionItems
 	}
 
 	album, err := localfs.ScanAlbum(ctx, opts.Dir, prober)
@@ -290,6 +348,26 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	if opts.Template != "" {
 		in.Options.Template = opts.Template
 	}
+	if opts.CollectSet {
+		dbPathForClaim := opts.DBPath
+		if dbPathForClaim != "" {
+			if abs, err := filepath.Abs(dbPathForClaim); err == nil {
+				dbPathForClaim = abs
+			}
+		}
+		in.Claim = &core.ClaimOptions{
+			Kind:                opts.Collect,
+			NewRelease:          opts.NewRelease,
+			AnotherCopy:         opts.AnotherCopy,
+			ConfirmYearMismatch: opts.ConfirmYearMismatch,
+			MismatchReason:      opts.MismatchReason,
+			AcquisitionChannel:  opts.AcquisitionChannel,
+			AcquiredOn:          opts.AcquiredOn,
+			Notes:               opts.Notes,
+			DBPath:              dbPathForClaim,
+			CollectionCount:     countCollection,
+		}
+	}
 	rootMissing := false
 	if opts.ArchiveRoot != "" {
 		entries, err := localfs.ListArchiveEntries(opts.ArchiveRoot)
@@ -307,7 +385,10 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	p, err := core.BuildProposal(ctx, in, catalog)
 	if err != nil {
 		switch {
-		case errors.Is(err, core.ErrInvalidTemplate), errors.Is(err, core.ErrInvalidChooseRelease):
+		case errors.Is(err, core.ErrInvalidTemplate), errors.Is(err, core.ErrInvalidChooseRelease),
+			errors.Is(err, core.ErrInvalidCollect), errors.Is(err, core.ErrClaimYearMismatch),
+			errors.Is(err, core.ErrClaimYearMismatchNotApplicable), errors.Is(err, core.ErrClaimAnotherCopyRequired),
+			errors.Is(err, core.ErrClaimAnotherCopyNotNeeded), errors.Is(err, core.ErrClaimField):
 			fmt.Fprintf(stderr, "参数错误: %v\n", err)
 			return ExitUsage
 		case errors.Is(err, core.ErrMissingFileHash):

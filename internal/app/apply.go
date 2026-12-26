@@ -21,6 +21,9 @@ type ApplyOptions struct {
 	Reject      bool
 	Cancel      bool
 	ConfirmHash string
+	// DBPath optionally overrides the proposal's embedded db_path for R-003b
+	// claim writes. When both are present they must match.
+	DBPath string
 }
 
 func parseApplyFlags(args []string, stderr io.Writer) (ApplyOptions, error) {
@@ -32,6 +35,7 @@ func parseApplyFlags(args []string, stderr io.Writer) (ApplyOptions, error) {
 	fs.BoolVar(&o.Reject, "reject", false, "explicitly reject the proposal (zero writes)")
 	fs.BoolVar(&o.Cancel, "cancel", false, "cancel the review (zero writes)")
 	fs.StringVar(&o.ConfirmHash, "confirm-hash", "", "request_hash you reviewed; must match the proposal before approval")
+	fs.StringVar(&o.DBPath, "db", "", "R-003b claim: catalog database path (optional override; must match the proposal db_path)")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -167,6 +171,10 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 	}
 
 	fmt.Fprint(stdout, RenderPlanSummaryFor(p, opts.PlanPath))
+
+	if p.CollectionClaim != nil {
+		return runClaimApply(opts, p, stdout, stderr)
+	}
 
 	// Eligibility: only ready_for_approval proposals without open items may be applied.
 	if blockers := applicationBlockers(p); len(blockers) > 0 {
