@@ -1,6 +1,6 @@
 # R-001 任务卡（草案）：扫描只读夹具与本地标签探测
 
-- **状态**：PR #5 复审 Changes Requested（Miro 14:11）→ P1/P2 已修，待针对性复核（PR #5 保持 OPEN 不合并；报告见 `docs/reports/R-001.md`）
+- **状态**：**Done**（PR #5 已合并，merge commit `27862aee6519a4b29010c86c950ca61a2045e1ab`；报告见 `docs/reports/R-001.md`）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环最小纵向切片（S1 扫描 + 只读探测）
 - **前置**：Miro 13:30 批准的 Q-A–Q-G 第一版；R-001 为只读阶段，不写库/不复制/不改文件
@@ -54,7 +54,7 @@
 - **行为**：单目录只读扫描（非递归、不跟随符号链接、根目录为符号链接明确拒绝）；`ffprobe` 只读探测（`$MUSICLIB_FFPROBE` 或 PATH，缺依赖错误含安装/配置提示）；标签归一化（排序键 + 固定别名优先级，确定性）；缺失字段与 `ProbeError` 记录；歌词 zip 与 .lrc 进 `Skipped`（暂不处理，待 Copilot D10-lyrics 决策）
 - **独立审查**（无 Blocker，2 Major + 若干 Minor 已修）：归一化确定性；集成测试改仅用 `MUSICLIB_TEST_ALBUM`（未设 skip、已设缺失 fail），覆盖全部 fixture 文件 SHA-256 + mtime；stderr 4KiB 限长 + rune 截断 UTF-8；ctx 取消错误与 `WaitDelay=500ms`；探测前 `Lstat` 复检防换链；`-` 开头路径加 `./`；去除 `--`、`day` 别名与 NaN/Inf duration；根目录 Lstat 拒符号链接
 - **门禁**：`gofmt` 空；`go vet` 过；`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **179 PASS / 0 FAIL / 0 SKIP**（main 161 → +18）；`-race` 通过；`ffprobe` 包 `-count=5 -race` 通过；amd64/arm64 build 成功；未改 `001_initial.sql`/`go.mod`/`go.sum`/`cmd/`/`internal/storage/`
-- **状态**：PR #5 OPEN（不合并）；R-001 复审修复完成待复核；R-002 在独立分支 `feat/R-002-proposal`（PR #6，base `feat/R-001-scan-adapter`）；写入型 R-003–R-005 与 DEV-006 仍未启动
+- **状态**：PR #5 已合并（merge commit `27862aee6519a4b29010c86c950ca61a2045e1ab`）；R-001 复审修复已复审通过；R-002 在独立分支 `feat/R-002-proposal`（PR #6，base 已调整为 main）；写入型 R-003–R-005 与 DEV-006 仍未启动
 
 ## PR #5 复审修复记录（Miro 14:11 Changes Requested；Leader 复核）
 
