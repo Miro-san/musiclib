@@ -147,8 +147,11 @@ func NormalizeTags(raw map[string]string) Tags {
 	t.Album = first("album", "alb")
 	t.AlbumArtist = first("album_artist", "albumartist", "aart")
 	t.Date = first("date", "year")
-	t.Track, t.TrackTotal = splitNumberTotal(first("track"))
-	t.Disc, t.DiscTotal = splitNumberTotal(first("disc", "disk"))
+	// ffprobe reports the track number as "track" for MP4/M4A and FLAC, but
+	// as "tracknumber" in some MP3/ID3 containers; cover common spellings so
+	// an existing number is not misread as a missing tag (PR #5 review P1).
+	t.Track, t.TrackTotal = splitNumberTotal(first("track", "tracknumber", "track_number", "tracknum"))
+	t.Disc, t.DiscTotal = splitNumberTotal(first("disc", "disk", "discnumber", "disc_number"))
 	return t
 }
 

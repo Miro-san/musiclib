@@ -118,6 +118,11 @@ func ScanAlbum(ctx context.Context, dir string, prober core.TagProber) (core.Alb
 			SizeBytes: fi.Size(),
 		}
 		res, probeErr := prober.Probe(ctx, full)
+		// A cancellation during Probe must surface as a cancellation error,
+		// never as a per-track ProbeError with a normal return (PR #5 P2).
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return core.AlbumCandidate{}, fmt.Errorf("localfs: scan canceled during probe of %q: %w", name, ctxErr)
+		}
 		if probeErr != nil {
 			cand.ProbeError = probeErr.Error()
 			cand.Tags = core.Tags{}
