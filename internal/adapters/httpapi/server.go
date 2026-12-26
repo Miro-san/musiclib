@@ -149,12 +149,14 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(sw, http.StatusBadRequest, "INVALID_ARGUMENT", "请求地址过长")
 		return
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		writeError(sw, http.StatusBadRequest, "INVALID_ORIGIN", "不接受跨站 Origin 请求（仅同源访问）")
-		return
-	}
 	if !s.validHost(r.Host) {
 		writeError(sw, http.StatusBadRequest, "INVALID_HOST", "Host 头不匹配本机回环地址")
+		return
+	}
+	// Same-origin requests may carry Origin (e.g. module scripts are fetched
+	// in CORS mode); anything other than this exact origin is rejected: no CORS.
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != "http://"+r.Host {
+		writeError(sw, http.StatusBadRequest, "INVALID_ORIGIN", "不接受跨站 Origin 请求（仅同源访问）")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {

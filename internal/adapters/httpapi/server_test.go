@@ -365,6 +365,35 @@ func TestMethodsHostOriginAndSecurityHeaders(t *testing.T) {
 	if code, _ := decodeError(t, rec); code != "INVALID_ORIGIN" {
 		t.Fatalf("origin error code = %q", code)
 	}
+	// Same-origin Origin is allowed (module scripts are fetched in CORS mode
+	// and carry Origin; this is what the built SPA does on every asset load).
+	req = httptest.NewRequest("GET", "http://"+testListen+"/api/v1/health", nil)
+	req.Header.Set("Origin", "http://"+testListen)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("same-origin request status = %d, want 200 (body %s)", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("same-origin response must not enable CORS headers")
+	}
+	// Same-origin Origin applies to static assets too (module script fetch).
+	webParent := t.TempDir()
+	webDist := filepath.Join(webParent, "dist")
+	if err := os.MkdirAll(webDist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hs := newTestHandler(t, seedHTTPTestDB(t), webDist)
+	req = httptest.NewRequest("GET", "http://"+testListen+"/assets/app.js", nil)
+	req.Header.Set("Origin", "http://"+testListen)
+	rec = httptest.NewRecorder()
+	hs.ServeHTTP(rec, req)
+	if rec.Code == 400 {
+		t.Fatalf("same-origin asset fetch was rejected with 400: %s", rec.Body.String())
+	}
 
 	// Security headers on success and error responses.
 	for _, rec := range []*httptest.ResponseRecorder{doReq(h, "GET", "/api/v1/health"), doReq(h, "GET", "/api/v1/nope"), doReq(h, "POST", "/api/v1/health")} {
