@@ -1,6 +1,6 @@
 # R-003 任务卡（草案）：人工批准与幂等落库（首个写入型小卡）
 
-- **状态**：草案·未启动（写入型；须经 Owner/Copilot 确认并由 Miro 授权后派 Worker）
+- **状态**：**方案草案·待批准（未授权实现）**（Miro 14:40 要求准备 R-003 实施方案与任务卡，明确不授权启动任何实际写入功能；方案见 `docs/design/R-003-IMPLEMENTATION-PLAN.md`）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环 S5 人工批准（写库）
 - **前置**：R-001、R-002；DEV-005 `RunIdempotent`（已合并，含 T1–T5 测试）
@@ -9,8 +9,17 @@
 ## 0. v0.5 对齐
 
 - **v0.5 目标**：P2 / Slice 4「安全归档」的人工批准/审计阶段（Stage/Verify/Commit 中的审批与幂等落库）。
-- **用户可完成的操作/演示**：`musiclib plan` 查看提案与摘要 → `musiclib apply --plan ... --approve` 批准后落库；无 `--approve` 仅 dry-run；重复批准不重复写入。
+- **用户可完成的操作/演示**：`musiclib plan` 查看人类可读提案与摘要 → `musiclib apply --plan ... --approve` 批准后落库；无 `--approve` 仅 dry-run；重复批准不重复写入。
 - **是否改变产品规则**：否（实现既有"人工裁决权/写库需审批"规则；不新增规则）。
+
+## 0.1 实施方案（Miro 14:40 要求准备，未授权实现）
+
+详见 `docs/design/R-003-IMPLEMENTATION-PLAN.md`，要点：
+- `plan`：调用 R-001/R-002 只读链路，stdout 输出**中文人类可读审阅摘要**（专辑/身份/汇总计数/每文件 源→目标/标签原值→拟写值/保留标签/冲突/待确认/跳过/下一步），并写提案 JSON；排序确定；`needs_review` 明确提示不可 apply
+- `apply`：默认 dry-run；`--approve` 才写入；`--reject` 零写入；执行前强制复核 ①提案完整性（重算 request_hash 与 proposal_id）②批准状态（显式 `--approve` 且 `status=ready_for_approval`，无冲突/待确认/needs_review）③**实际文件系统**目标冲突（归档根存在且预先创建、目标按规范化/大小写不敏感不存在）④源文件 SHA-256 未变 ⑤身份证据展示、不自动认领版次；任一失败 → **零写入**、退出码 4
+- 写入：单一 `storage.RunIdempotent` 事务；`scope=r003.apply`、`key=proposal_id`、`request_hash=RequestHash`；重复/重放返回既有结果，同 key 不同 hash 冲突；失败/未知结果不自动重试
+- 首版写入候选范围与 collection_items 口径、退出码、配置入口等 5 个待确认问题见方案 §6，需 Miro/Owner 批复后开工
+- **本邮件不授权实现**：本轮仅提交方案与任务卡；R-004/R-005 与 DEV-006 继续暂缓
 
 ## 1. 目标
 

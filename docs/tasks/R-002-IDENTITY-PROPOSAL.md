@@ -1,6 +1,6 @@
 # R-002 任务卡（草案）：身份识别与提案生成（只读，不写库）
 
-- **状态**：实施中·只读（2026-12-26 Miro 13:50 允许启动；分支 `feat/R-001-scan-adapter`；报告见 `docs/reports/R-002.md`）
+- **状态**：**Done**（PR #6 已合并，merge commit `d0ebbbd10d20259ad3eeb95d3e46ea0f31bee88e`；报告见 `docs/reports/R-002.md`）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环 S2 身份识别 + S3 个人规则 + S4 生成提案
 - **前置**：R-001；Q-E（第一阶段不联网 MusicBrainz，只用本地标签）
@@ -53,4 +53,9 @@
 - **门禁**：`gofmt` 空；`go vet` 过；`MUSICLIB_TEST_ALBUM=... go test ./... -count=1 -v` → **204 PASS / 0 FAIL / 0 SKIP**（R-001 合并后 181 +23）；`-race` 通过；amd64/arm64 build 成功；未改 DDL/go.mod/go.sum/cmd/
 - **PR #6 复审整改（Miro 14:33，三项）**：① 提案内目标去重统一用 `canonicalTarget`（大小写不敏感），仅大小写不同的双目标标冲突且不覆盖（新增回归测试）；② 发行版本识别改为保留专辑级候选，仅唯一候选且年份一致（非 pending）才 `confirmed`，缺年份/年份不符/同名多版本一律 `needs_review`（新增 2 测试，未接 MusicBrainz）；③ track/disc 别名定义统一到 `scan.go` 的 `tagFieldAliases`，已消费别名（tracknumber 等）不再出现在 `preserved_tag_keys`（新增 M4A/MP3/FLAC 测试）
 - **真实专辑验收**：11 首提案全部 `new_candidate`、`ready_for_approval`、无冲突/问题；目标 `宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a` 等；空目录库 row count 保持 0；两次运行 JSON/hash 一致；fixture 哈希不变
-- **状态**：开 PR 待 Miro 复审（保持 OPEN 不合并）；R-003–R-005 写入型与 DEV-006 未启动
+- **状态**：PR #6 已合并（merge commit `d0ebbbd10d20259ad3eeb95d3e46ea0f31bee88e`）；R-002 **Done**；发行版本识别限制见 `docs/reports/R-002.md` §4.1；R-003–R-005 写入型与 DEV-006 未启动
+
+### 发行版本识别限制（Miro 14:40 要求记录）
+
+- 唯一 Artist+Album 候选且年份一致仅代表**本地证据匹配**，不等于用户已确认具体版次；同年不同地区/介质/再版仍可能歧义
+- 后续收藏账本关联或写入必须展示候选证据（ID/年份/title/artist/basis）并**经人工批准**，不得自动认领具体版本；`needs_review` 不得写入
