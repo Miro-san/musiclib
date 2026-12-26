@@ -6,6 +6,12 @@
 - **前置**：R-001、R-002；DEV-005 `RunIdempotent`（已合并，含 T1–T5 测试）
 - **设计依据**：Q-F（CLI `plan` + `apply --approve`；默认 dry-run；apply 绑定提案版本/摘要；未批准不写库/复制/改标签）
 
+## 0. v0.5 对齐
+
+- **v0.5 目标**：P2 / Slice 4「安全归档」的人工批准/审计阶段（Stage/Verify/Commit 中的审批与幂等落库）。
+- **用户可完成的操作/演示**：`musiclib plan` 查看提案与摘要 → `musiclib apply --plan ... --approve` 批准后落库；无 `--approve` 仅 dry-run；重复批准不重复写入。
+- **是否改变产品规则**：否（实现既有"人工裁决权/写库需审批"规则；不新增规则）。
+
 ## 1. 目标
 
 1. `musiclib plan --dir <album>`：调用 R-001/R-002 生成并打印提案（默认 dry-run，不写任何东西）；写入/显示提案摘要（canonical JSON 的 SHA-256）与提案文件路径（如 `--out <file>`）。
