@@ -288,11 +288,12 @@ func TestBackupRefusesExistingTarget(t *testing.T) {
 		t.Fatalf("symlink victim modified: %q (err=%v), want %q", got, readErr, victimBytes)
 	}
 
-	// No temporary snapshot or sidecar may be left next to any of the targets.
+	// No temporary snapshot, private temp directory or sidecar may be left next
+	// to any of the targets.
 	for _, dir := range []string{filepath.Dir(dest), filepath.Dir(dirTarget), filepath.Dir(emptyTarget), linkDir, victimDir} {
 		for _, entry := range readDirNames(t, dir) {
-			if strings.Contains(entry, ".tmp-") {
-				t.Fatalf("temporary backup artifact left behind in %s: %s", dir, entry)
+			if strings.Contains(entry, ".musiclib-backup-") {
+				t.Fatalf("temporary backup directory left behind in %s: %s", dir, entry)
 			}
 		}
 	}
@@ -475,6 +476,165 @@ func TestBackupVerificationFailureCleansUp(t *testing.T) {
 	verifyBackupAgainstSourceFunc = verifyBackupAgainstSource
 	if _, err := Backup(ctx, db, dest); err != nil {
 		t.Fatalf("Backup after restoring verification step: %v", err)
+	}
+}
+
+// TestBackupPrivateTempDirOwnership proves that temporary cleanup can only
+// touch artifacts inside the private directory this call created atomically
+// with os.MkdirTemp: pre-existing sibling files with temp-like names survive a
+// failing backup, and during publishing the snapshot lives inside a 0700
+// directory created in the destination's parent directory.
+func TestBackupPrivateTempDirOwnership(t *testing.T) {
+	ctx := context.Background()
+
+	dir := t.TempDir()
+	// Sibling entries that deliberately look like leftovers from the previous
+	// naming scheme or from MkdirTemp. They were not created by this call and
+	// must never be removed or modified.
+	keepFile := filepath.Join(dir, "keep.tmp-0123456789abcdef")
+	keepDir := filepath.Join(dir, ".musiclib-backup-keep")
+	keepInner := filepath.Join(keepDir, "inner.bin")
+	if err := os.WriteFile(keepFile, []byte("keep-file"), 0o600); err != nil {
+		t.Fatalf("write keep file: %v", err)
+	}
+	if err := os.Mkdir(keepDir, 0o700); err != nil {
+		t.Fatalf("mkdir keep dir: %v", err)
+	}
+	if err := os.WriteFile(keepInner, []byte("keep-inner"), 0o600); err != nil {
+		t.Fatalf("write keep inner: %v", err)
+	}
+	dest := filepath.Join(dir, "backup.db")
+
+	// Force VACUUM INTO to fail (closed database) so the cleanup path runs.
+	failingDB, _ := openFixtureDB(t)
+	if err := failingDB.Close(); err != nil {
+		t.Fatalf("close fixture db: %v", err)
+	}
+	if _, err := Backup(ctx, failingDB, dest); err == nil {
+		t.Fatal("Backup succeeded on a closed database, want failure")
+	}
+	if got, err := os.ReadFile(keepFile); err != nil || string(got) != "keep-file" {
+		t.Fatalf("pre-existing sibling temp-like file changed: %q (err=%v)", got, err)
+	}
+	if got, err := os.ReadFile(keepInner); err != nil || string(got) != "keep-inner" {
+		t.Fatalf("pre-existing sibling temp-like directory changed: inner=%q (err=%v)", got, err)
+	}
+	if _, statErr := os.Lstat(dest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("dest unexpectedly exists after failed backup, lstat err=%v", statErr)
+	}
+
+	// During publication the snapshot must sit inside a private 0700 directory
+	// created in dest's parent directory; stopping there exercises cleanup of
+	// that private directory.
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+	var observedDir, observedPath string
+	backupPublishHook = func(tempPath, destPath string) error {
+		observedPath = tempPath
+		observedDir = filepath.Dir(tempPath)
+		fi, statErr := os.Stat(observedDir)
+		if statErr != nil {
+			t.Errorf("stat temp dir: %v", statErr)
+		} else if !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+			t.Errorf("temp dir %q mode = %v, want 0700 directory", observedDir, fi.Mode().Perm())
+		}
+		if !strings.HasPrefix(filepath.Base(observedDir), ".musiclib-backup-") {
+			t.Errorf("temp dir name = %q, want .musiclib-backup-* prefix", filepath.Base(observedDir))
+		}
+		if filepath.Dir(observedDir) != dir {
+			t.Errorf("temp dir parent = %q, want %q", filepath.Dir(observedDir), dir)
+		}
+		if _, statErr := os.Stat(tempPath); statErr != nil {
+			t.Errorf("snapshot missing inside private temp dir: %v", statErr)
+		}
+		return errors.New("stop before publish")
+	}
+	t.Cleanup(func() { backupPublishHook = nil })
+
+	if _, err := Backup(ctx, db, dest); err == nil {
+		t.Fatal("Backup succeeded despite publish hook stopping it")
+	}
+	if observedPath == "" {
+		t.Fatal("publish hook was not invoked")
+	}
+	if _, statErr := os.Lstat(observedDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("private temp dir %q survived failed backup, lstat err=%v", observedDir, statErr)
+	}
+
+	// The kept siblings and the destination listing are unchanged.
+	got := readDirNames(t, dir)
+	want := map[string]bool{
+		filepath.Base(keepFile): true,
+		filepath.Base(keepDir):  true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("directory entries = %v, want only %v", got, want)
+	}
+	for _, name := range got {
+		if !want[name] {
+			t.Fatalf("unexpected entry %q after failed backups (entries=%v)", name, got)
+		}
+	}
+}
+
+// TestBackupCleanupFailureIsReported proves the post-publish cleanup failure
+// semantics: Backup reports the published backup as valid (nil error, correct
+// SHA-256) and surfaces the residue through BackupInfo.CleanupError instead of
+// silently ignoring it or misreporting the backup as invalid.
+func TestBackupCleanupFailureIsReported(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "cleanup-fails.db")
+
+	backupRemoveFile = func(path string) error {
+		return errors.New("injected cleanup failure")
+	}
+	t.Cleanup(func() { backupRemoveFile = os.Remove })
+
+	info, err := Backup(ctx, db, dest)
+	if err != nil {
+		t.Fatalf("Backup returned error %v, want nil with CleanupError reported", err)
+	}
+	if info.CleanupError == nil {
+		t.Fatal("BackupInfo.CleanupError = nil, want injected cleanup failure")
+	}
+	if !strings.Contains(info.CleanupError.Error(), "injected cleanup failure") {
+		t.Fatalf("CleanupError = %v, want injected cleanup failure", info.CleanupError)
+	}
+
+	// The published backup is valid despite the cleanup failure.
+	sha, size := fileDigestForTest(t, dest)
+	if sha != info.SHA256 || size != info.SizeBytes {
+		t.Fatalf("published backup (sha=%s size=%d) does not match BackupInfo (sha=%s size=%d)", sha, size, info.SHA256, info.SizeBytes)
+	}
+	snapshot := openSnapshotForTest(t, dest)
+	assertSnapshotMatchesSource(t, snapshot, db)
+
+	// The residue is confined to the private temp dir next to dest.
+	var residues []string
+	for _, entry := range readDirNames(t, dir) {
+		if entry == filepath.Base(dest) {
+			continue
+		}
+		if !strings.HasPrefix(entry, ".musiclib-backup-") {
+			t.Fatalf("unexpected entry %q in backup dir", entry)
+		}
+		residues = append(residues, entry)
+	}
+	if len(residues) != 1 {
+		t.Fatalf("temp residue directories = %v, want exactly 1", residues)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, residues[0], "snapshot.db")); statErr != nil {
+		t.Fatalf("expected snapshot residue inside %q: %v", residues[0], statErr)
+	}
+
+	// Restoring the remover lets a fresh backup succeed cleanly at another path.
+	backupRemoveFile = os.Remove
+	if _, err := Backup(ctx, db, filepath.Join(t.TempDir(), "clean.db")); err != nil {
+		t.Fatalf("Backup with restored remover: %v", err)
 	}
 }
 

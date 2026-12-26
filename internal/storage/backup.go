@@ -3,7 +3,6 @@ package storage
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -44,6 +43,12 @@ type BackupInfo struct {
 	SHA256 string
 	// SizeBytes is the size of the backup file in bytes.
 	SizeBytes int64
+	// CleanupError is non-nil only when the backup at Path is published and
+	// valid but the temporary artifacts created for it could not be fully
+	// removed. The residue is confined to the private temporary directory
+	// named in the error and needs manual disposal; the backup itself must
+	// not be treated as invalid because of it.
+	CleanupError error
 }
 
 // BackupFileName returns the approved backup base name including the schema
@@ -66,6 +71,12 @@ var backupPublishHook func(tempPath, destPath string) error
 // prove the temporary snapshot is cleaned up; production never replaces it.
 var verifyBackupAgainstSourceFunc = verifyBackupAgainstSource
 
+// backupRemoveFile is os.Remove used when cleaning up a backup's own temporary
+// artifacts. It is a variable only so tests can inject a cleanup failure;
+// production leaves it as os.Remove. Tests that replace it must not run in
+// parallel.
+var backupRemoveFile = os.Remove
+
 // Backup writes a consistent online snapshot of db to destPath using
 // VACUUM INTO and verifies the resulting file before reporting success.
 //
@@ -73,10 +84,16 @@ var verifyBackupAgainstSourceFunc = verifyBackupAgainstSource
 // path is never overwritten. The parent directory must already exist and is
 // never created implicitly.
 //
+// Temporary ownership is atomic, not probabilistic: Backup creates a private
+// directory with os.MkdirTemp in the destination's parent directory (mkdir
+// fails atomically if a name is taken, so the created 0700 directory belongs
+// to this call alone). The snapshot is written only inside that directory,
+// so cleanup can never touch a file created by anyone else.
+//
 // Exclusive, race-free publication works in three steps:
 //
-//  1. VACUUM INTO writes the snapshot to a random temporary path in the same
-//     directory as destPath (destPath itself is not touched by SQLite).
+//  1. VACUUM INTO writes the snapshot to snapshot.db inside the private
+//     temporary directory (destPath itself is not touched by SQLite).
 //  2. The temporary snapshot is reopened read-only and checked for integrity,
 //     matching schema definitions, matching schema version, and matching
 //     per-table row counts and full row contents.
@@ -84,13 +101,19 @@ var verifyBackupAgainstSourceFunc = verifyBackupAgainstSource
 //     fails atomically with EEXIST when destPath already exists (regular file,
 //     0-byte file, symlink, or directory), so a pre-existing path is never
 //     overwritten and concurrent backups racing for the same destPath have
-//     exactly one winner. EEXIST is reported as ErrBackupTargetExists.
+//     exactly one winner. EEXIST is reported as ErrBackupTargetExists; any
+//     other link error (for example EPERM on a filesystem without hard link
+//     support) is returned as a publish error and never falls back to copy or
+//     overwrite.
 //
 // The pre-flight Lstat check remains only as a fast fail; correctness comes
 // from the atomic link. On any failure after VACUUM INTO starts (verification
-// failure, publish failure, or link collision) the temporary file and any
-// SQLite sidecar files (-journal, -wal, -shm) are removed, so destPath never
-// appears with unverified content and no partial artifact is left behind.
+// failure, publish failure, or link collision) the snapshot, its SQLite
+// sidecar files (-journal, -wal, -shm) and the private directory are removed;
+// a cleanup failure there is joined into the returned error. After a
+// successful publish the same cleanup runs and any failure is reported in
+// BackupInfo.CleanupError instead of failing or hiding it: destPath already
+// holds the verified backup.
 func Backup(ctx context.Context, db *sql.DB, destPath string) (BackupInfo, error) {
 	if db == nil {
 		return BackupInfo{}, errors.New("storage: backup: nil database")
@@ -105,86 +128,76 @@ func Backup(ctx context.Context, db *sql.DB, destPath string) (BackupInfo, error
 		return BackupInfo{}, err
 	}
 
-	tempPath, err := backupTempPath(destPath)
+	tempDir, err := os.MkdirTemp(filepath.Dir(destPath), ".musiclib-backup-*")
 	if err != nil {
-		return BackupInfo{}, err
+		return BackupInfo{}, fmt.Errorf("storage: create private backup temp directory: %w", err)
 	}
+	tempPath := filepath.Join(tempDir, "snapshot.db")
+	cleanup := func() error { return removeBackupTempDir(tempPath, tempDir) }
+	fail := func(cause error) (BackupInfo, error) {
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return BackupInfo{}, errors.Join(cause, fmt.Errorf("storage: clean backup temp directory %q: %w", tempDir, cleanupErr))
+		}
+		return BackupInfo{}, cause
+	}
+
 	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tempPath); err != nil {
-		// The temporary name was verified absent before VACUUM INTO ran, so
-		// anything present at it now is ours to clean up.
-		removeBackupArtifacts(tempPath)
-		return BackupInfo{}, fmt.Errorf("storage: backup VACUUM INTO %q: %w", tempPath, err)
+		return fail(fmt.Errorf("storage: backup VACUUM INTO %q: %w", tempPath, err))
 	}
 
 	version, err := verifyBackupAgainstSourceFunc(ctx, db, tempPath)
 	if err != nil {
-		removeBackupArtifacts(tempPath)
-		return BackupInfo{}, fmt.Errorf("%w: %w", ErrBackupVerificationFailed, err)
+		return fail(fmt.Errorf("%w: %w", ErrBackupVerificationFailed, err))
 	}
 	sum, size, err := fileSHA256(tempPath)
 	if err != nil {
-		removeBackupArtifacts(tempPath)
-		return BackupInfo{}, fmt.Errorf("%w: %w", ErrBackupVerificationFailed, err)
+		return fail(fmt.Errorf("%w: %w", ErrBackupVerificationFailed, err))
 	}
 
 	if backupPublishHook != nil {
 		if err := backupPublishHook(tempPath, destPath); err != nil {
-			removeBackupArtifacts(tempPath)
-			return BackupInfo{}, fmt.Errorf("storage: publish backup %q: %w", destPath, err)
+			return fail(fmt.Errorf("storage: publish backup %q: %w", destPath, err))
 		}
 	}
 
 	if err := os.Link(tempPath, destPath); err != nil {
-		removeBackupArtifacts(tempPath)
 		if errors.Is(err, os.ErrExist) {
-			return BackupInfo{}, fmt.Errorf("%w: %s", ErrBackupTargetExists, destPath)
+			return fail(fmt.Errorf("%w: %s", ErrBackupTargetExists, destPath))
 		}
-		return BackupInfo{}, fmt.Errorf("storage: publish backup %q: %w", destPath, err)
+		return fail(fmt.Errorf("storage: publish backup %q: %w", destPath, err))
 	}
-	// The verified bytes now live at destPath under the same inode; drop the
-	// temporary name. Failure to remove it does not invalidate the backup.
-	_ = os.Remove(tempPath)
+
+	// The verified bytes now live at destPath under the same inode. Dropping
+	// the temporary name and directory cannot invalidate the backup; a
+	// cleanup failure is surfaced through CleanupError for the caller.
+	var cleanupErr error
+	if err := cleanup(); err != nil {
+		cleanupErr = fmt.Errorf("storage: clean backup temp directory %q: %w", tempDir, err)
+	}
 
 	return BackupInfo{
 		Path:          destPath,
 		SchemaVersion: version,
 		SHA256:        sum,
 		SizeBytes:     size,
+		CleanupError:  cleanupErr,
 	}, nil
 }
 
-// backupTempPath returns a random temporary snapshot path next to destPath.
-// The name is checked to be absent before being returned, so a later cleanup
-// of the temporary path can never remove a file this call did not create.
-// The check is not a reservation: the 64-bit random suffix makes a collision
-// with a concurrent creator negligible, and SQLite itself refuses an existing
-// destination.
-func backupTempPath(destPath string) (string, error) {
-	for attempt := 0; attempt < 8; attempt++ {
-		var buf [8]byte
-		if _, err := rand.Read(buf[:]); err != nil {
-			return "", fmt.Errorf("storage: generate backup temp name: %w", err)
-		}
-		candidate := destPath + ".tmp-" + hex.EncodeToString(buf[:])
-		_, statErr := os.Lstat(candidate)
-		switch {
-		case errors.Is(statErr, os.ErrNotExist):
-			return candidate, nil
-		case statErr == nil:
-			continue // astronomically unlikely; draw another name
-		default:
-			return "", fmt.Errorf("storage: inspect backup temp path %q: %w", candidate, statErr)
+// removeBackupTempDir removes the snapshot and any SQLite sidecar files
+// inside the private temporary directory, then removes the directory itself.
+// Every path it touches was created by this Backup call inside tempDir.
+func removeBackupTempDir(tempPath, tempDir string) error {
+	var errs []error
+	for _, p := range []string{tempPath, tempPath + "-journal", tempPath + "-wal", tempPath + "-shm"} {
+		if err := backupRemoveFile(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
 		}
 	}
-	return "", errors.New("storage: could not find an unused backup temp path")
-}
-
-// removeBackupArtifacts removes a temporary snapshot and any SQLite sidecar
-// files that may accompany it. Missing files are ignored.
-func removeBackupArtifacts(path string) {
-	for _, p := range []string{path, path + "-journal", path + "-wal", path + "-shm"} {
-		_ = os.Remove(p)
+	if err := os.Remove(tempDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("remove temp dir: %w", err))
 	}
+	return errors.Join(errs...)
 }
 
 // verifyBackupAgainstSource reopens backupPath read-only and checks that it is

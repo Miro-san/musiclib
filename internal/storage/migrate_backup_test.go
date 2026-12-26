@@ -444,6 +444,57 @@ func TestB4MultiMigrationBatchAtomic(t *testing.T) {
 	})
 }
 
+// TestMigrateWithBackupCleanupFailureBlocksMigration proves the fail-closed
+// handling of a backup temp-cleanup residue inside MigrateWithBackup: the
+// verified backup exists at backupPath, no migration is applied, and the
+// cleanup error is reported (not silently dropped).
+func TestMigrateWithBackupCleanupFailureBlocksMigration(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openV1FixtureWithData(t)
+	backupPath := filepath.Join(t.TempDir(), "pre-002-cleanup-fails.db")
+	fixture := fixtureMigrationsWith002(t, goodMigration002)
+
+	backupRemoveFile = func(string) error { return errors.New("injected cleanup failure") }
+	t.Cleanup(func() { backupRemoveFile = os.Remove })
+
+	err := MigrateWithBackup(ctx, db, fixture, backupPath)
+	if err == nil {
+		t.Fatal("MigrateWithBackup succeeded despite backup cleanup failure")
+	}
+	for _, want := range []string{
+		"no migrations were applied",
+		"could not be cleaned up",
+		"injected cleanup failure",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q should contain %q", err.Error(), want)
+		}
+	}
+	if errors.Is(err, ErrBackupTargetExists) {
+		t.Fatalf("cleanup failure must not be mapped to ErrBackupTargetExists: %v", err)
+	}
+
+	// No migration ran; the verified backup is intact at backupPath.
+	assertV1DataUnchanged(t, db)
+	snapshot := openSnapshotForTest(t, backupPath)
+	if got := queryString(t, snapshot, `PRAGMA integrity_check`); got != "ok" {
+		t.Fatalf("pre-migration backup integrity_check = %q, want ok", got)
+	}
+	if v := queryInt(t, snapshot, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != 1 {
+		t.Fatalf("backup schema version = %d, want 1", v)
+	}
+
+	// With cleanup restored, a retry using a fresh backup path migrates.
+	backupRemoveFile = os.Remove
+	retryBackup := filepath.Join(t.TempDir(), "pre-002-retry.db")
+	if err := MigrateWithBackup(ctx, db, fixture, retryBackup); err != nil {
+		t.Fatalf("MigrateWithBackup retry: %v", err)
+	}
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2`); n != 1 {
+		t.Fatalf("schema_migrations version 2 rows = %d, want 1", n)
+	}
+}
+
 func TestMigrateWithBackupValidationBeforeBackup(t *testing.T) {
 	ctx := context.Background()
 
