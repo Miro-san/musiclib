@@ -973,7 +973,7 @@ func TestPlanOutSymlinkAndSpecialPathProtection(t *testing.T) {
 	if err := core.VerifyProposalHash(p); err != nil {
 		t.Fatalf("hash: %v", err)
 	}
-	quotedOut := core.ShellQuote(outAlias)
+	quotedOut := ShellQuote(outAlias)
 	wantCmd := "musiclib apply --plan " + quotedOut + " --approve --confirm-hash " + p.RequestHash
 	if !strings.Contains(out, wantCmd) {
 		t.Fatalf("summary next-step command not shell-quoted as expected:\nwant substring: %s\n%s", wantCmd, out)

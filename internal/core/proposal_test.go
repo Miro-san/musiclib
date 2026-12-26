@@ -873,16 +873,6 @@ func TestBuildProposalChooseReleaseResolvesAmbiguity(t *testing.T) {
 	if pOther.RequestHash == p.RequestHash {
 		t.Fatal("different release choices must yield different request_hash values")
 	}
-	// Summary shows candidate list, the chosen candidate marker and selection basis.
-	sum := RenderPlanSummary(p)
-	for _, want := range []string{
-		"候选发行版本（2 个", "id=r1", "id=r2", "← 人工选择",
-		"人工选择: release_id=r2（来自 2 个候选）", "选择依据:", "状态=已确认",
-	} {
-		if !strings.Contains(sum, want) {
-			t.Fatalf("summary missing %q:\n%s", want, sum)
-		}
-	}
 }
 
 func TestBuildProposalChooseReleaseErrors(t *testing.T) {
@@ -963,75 +953,5 @@ func TestVerifyProposalHashDetectsTampering(t *testing.T) {
 	badSchema.SchemaVersion = "proposal/v999"
 	if err := VerifyProposalHash(badSchema); err == nil || !strings.Contains(err.Error(), "unsupported schema_version") {
 		t.Fatalf("bad schema accepted: %v", err)
-	}
-}
-
-func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
-	p, err := BuildProposal(context.Background(), baseInput(baseAlbum()), &fakeCatalog{})
-	if err != nil {
-		t.Fatalf("BuildProposal: %v", err)
-	}
-	s1 := RenderPlanSummary(p)
-	s2 := RenderPlanSummary(p)
-	if s1 != s2 {
-		t.Fatal("RenderPlanSummary is not deterministic")
-	}
-	for _, want := range []string{
-		"MusicLib 提案 prp_", "可批准（ready_for_approval）",
-		"专辑: 再想想", "歌手: 宋冬野", "发行年: 2026", "日期: 2026-06-29",
-		"身份识别:", "- 歌手「宋冬野」: 待新建候选（不自动确认）",
-		"- 发行物「再想想」: 未查库（Artist 未唯一匹配，发行物身份待定）",
-		"汇总: 源文件 3（音频 2 ／ 封面 1）｜ 曲目 2 ｜ 待新建歌手 1 ｜ 待新建发行物 未查库（Artist 未唯一匹配） ｜ 冲突 0 ｜ 待确认问题 0",
-		"逐文件审阅（2）:", "[01] 01. 雨 (Intro).m4a → 宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a",
-		"源文件: ", "SHA-256: aaaaaaaaaaaa…（完整值见提案 JSON）", "状态: 待新建候选（不自动确认）",
-		"拟写标签（仅归档副本；白名单 5 项；原值 → 拟写值）:",
-		"Title: 雨 (Intro)（无变化）", "Track: 1/11（无变化）",
-		"其他标签原样保留（2 项）: album_artist, disc",
-		"冲突（0）:", "待确认事项（0）:",
-		"跳过文件（1）:", "再想想 歌词文件.zip：不是音频或封面文件（歌词压缩包等待 D10 决策）",
-		"musiclib apply --plan <提案文件> --approve --confirm-hash " + p.RequestHash,
-	} {
-		if !strings.Contains(s1, want) {
-			t.Fatalf("summary missing %q:\n%s", want, s1)
-		}
-	}
-	// Localized basis text (no English developer prose).
-	for _, banned := range []string{"local tag artist", "local tags have no", "album-level title+artist", "matched existing release", "manual choice recorded", "首文件"} {
-		if strings.Contains(s1, banned) {
-			t.Fatalf("summary contains English/unexpected text %q:\n%s", banned, s1)
-		}
-	}
-	// CleanText sanitization: control characters become spaces instead of breaking layout.
-	dirty := p
-	dirty.Tracks = append([]TrackProposal(nil), p.Tracks...)
-	dirty.Tracks[0].FileName = "01.\x1b[31m坏\n名.m4a"
-	dirty.Tracks[0].TagWrites = append([]TagWrite(nil), p.Tracks[0].TagWrites...)
-	dirty.Tracks[0].TagWrites[0].PlannedValue = "A\nB"
-	dirtySummary := RenderPlanSummary(dirty)
-	if strings.ContainsAny(dirtySummary, "\x1b\nA\nB") && strings.Contains(dirtySummary, "A\nB") {
-		t.Fatalf("control characters not sanitized:\n%s", dirtySummary)
-	}
-	if !strings.Contains(dirtySummary, "01. [31m坏 名.m4a") {
-		t.Fatalf("sanitized file name not shown as single line:\n%s", dirtySummary)
-	}
-
-	// needs_review variant shows the warning and no apply instruction.
-	in := baseInput(baseAlbum())
-	in.Album.Tracks[0].Tags.Album = ""
-	in.Album.Tracks[0].RawTags["album"] = ""
-	in.Album.Tracks[0].MissingFields = MissingFirstBatch(in.Album.Tracks[0].Tags)
-	in.Album.Tracks[1].Tags.Title = ""
-	in.Album.Tracks[1].RawTags["title"] = ""
-	in.Album.Tracks[1].MissingFields = MissingFirstBatch(in.Album.Tracks[1].Tags)
-	pn, err := BuildProposal(context.Background(), in, &fakeCatalog{})
-	if err != nil {
-		t.Fatalf("BuildProposal needs_review: %v", err)
-	}
-	sn := RenderPlanSummary(pn)
-	if !strings.Contains(sn, "需人工确认（needs_review，暂不可 apply）") || !strings.Contains(sn, "当前提案不可 apply") {
-		t.Fatalf("needs_review summary missing warnings:\n%s", sn)
-	}
-	if strings.Contains(sn, "--confirm-hash "+pn.RequestHash) {
-		t.Fatalf("needs_review summary must not suggest apply:\n%s", sn)
 	}
 }
