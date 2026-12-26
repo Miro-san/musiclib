@@ -1,0 +1,272 @@
+package storage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// Checklist 1: migration lifecycle.
+func TestMigrationLifecycle(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fresh database applies 001 with 12 tables and checksum row", func(t *testing.T) {
+		db, _ := openFixtureDB(t)
+
+		gotTables := tableNames(t, db)
+		if !reflect.DeepEqual(gotTables, expectedTables) {
+			t.Fatalf("tables = %v, want %v", gotTables, expectedTables)
+		}
+
+		triggerCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'`)
+		if triggerCount != 16 {
+			t.Fatalf("trigger count = %d, want 16", triggerCount)
+		}
+		indexCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
+		if indexCount != 12 {
+			t.Fatalf("index count = %d, want 12", indexCount)
+		}
+
+		content, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+		if err != nil {
+			t.Fatalf("read embedded 001_initial.sql: %v", err)
+		}
+		sum := sha256.Sum256(content)
+		wantChecksum := hex.EncodeToString(sum[:])
+
+		var version int
+		var name, checksum, appliedAt string
+		if err := db.QueryRow(
+			`SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version`).
+			Scan(&version, &name, &checksum, &appliedAt); err != nil {
+			t.Fatalf("query schema_migrations: %v", err)
+		}
+		if version != 1 || name != "initial" {
+			t.Fatalf("migration row = (version=%d, name=%q), want (1, \"initial\")", version, name)
+		}
+		if checksum != wantChecksum {
+			t.Fatalf("checksum = %q, want SHA-256 %q", checksum, wantChecksum)
+		}
+		if appliedAt == "" {
+			t.Fatal("applied_at is empty")
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+			t.Fatalf("schema_migrations rows = %d, want 1", n)
+		}
+	})
+
+	t.Run("reopen is idempotent and does not reapply", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "reopen.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("first Open: %v", err)
+		}
+		appliedAt := queryString(t, db, `SELECT applied_at FROM schema_migrations WHERE version = 1`)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		db2, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("second Open: %v", err)
+		}
+		defer db2.Close()
+		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+			t.Fatalf("schema_migrations rows after reopen = %d, want 1", n)
+		}
+		if got := queryString(t, db2, `SELECT applied_at FROM schema_migrations WHERE version = 1`); got != appliedAt {
+			t.Fatalf("applied_at changed on reopen: got %q, want %q", got, appliedAt)
+		}
+		if got := tableNames(t, db2); !reflect.DeepEqual(got, expectedTables) {
+			t.Fatalf("tables after reopen = %v, want %v", got, expectedTables)
+		}
+		// Calling Migrate again on the same database is also a no-op.
+		if err := Migrate(ctx, db2, EmbeddedMigrations()); err != nil {
+			t.Fatalf("Migrate on up-to-date db: %v", err)
+		}
+		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+			t.Fatalf("schema_migrations rows after extra Migrate = %d, want 1", n)
+		}
+	})
+
+	t.Run("tampered checksum refuses to start", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "tampered.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("initial Open: %v", err)
+		}
+		mustExec(t, db, `UPDATE schema_migrations SET checksum = '0000000000000000000000000000000000000000000000000000000000000000' WHERE version = 1`)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		db2, err := Open(ctx, path)
+		if err == nil {
+			db2.Close()
+			t.Fatal("Open succeeded with tampered checksum, want refusal")
+		}
+		if !errors.Is(err, ErrMigrationChecksumMismatch) {
+			t.Fatalf("error = %v, want ErrMigrationChecksumMismatch", err)
+		}
+		if !strings.Contains(err.Error(), "checksum") {
+			t.Fatalf("error message %q should mention checksum", err.Error())
+		}
+	})
+
+	t.Run("failing first migration rolls back completely with no schema_migrations table", func(t *testing.T) {
+		db, _ := openRawFixtureDB(t)
+		bad := fstest.MapFS{
+			"001_broken.sql": &fstest.MapFile{Data: []byte(`
+CREATE TABLE schema_migrations (
+    version    INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL,
+    checksum   TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+);
+CREATE TABLE half_created (id TEXT PRIMARY KEY);
+INSERT INTO half_created (id) VALUES ('x');
+INSERT INTO table_that_does_not_exist (id) VALUES ('boom');
+`)},
+		}
+		err := Migrate(ctx, db, bad)
+		if err == nil {
+			t.Fatal("Migrate succeeded with failing fixture, want error")
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`); n != 0 {
+			t.Fatalf("schema_migrations table count = %d after rollback, want 0", n)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`); n != 0 {
+			t.Fatalf("non-sqlite table count = %d after rollback, want 0", n)
+		}
+	})
+
+	t.Run("failing later migration rolls back without touching earlier version or residual row", func(t *testing.T) {
+		initial, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+		if err != nil {
+			t.Fatalf("read embedded 001: %v", err)
+		}
+		fixture := fstest.MapFS{
+			"001_initial.sql": &fstest.MapFile{Data: initial},
+			"002_failing.sql": &fstest.MapFile{Data: []byte(`
+CREATE TABLE should_rollback (id TEXT PRIMARY KEY);
+INSERT INTO should_rollback (id) VALUES ('x');
+INSERT INTO missing_table_for_failure (id) VALUES ('boom');
+`)},
+		}
+		db, _ := openRawFixtureDB(t)
+		if err := Migrate(ctx, db, fixture); err == nil {
+			t.Fatal("Migrate succeeded with failing 002, want error")
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
+			t.Fatalf("schema_migrations rows = %d after 002 rollback, want 1", n)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2`); n != 0 {
+			t.Fatalf("residual schema_migrations row for version 2: %d", n)
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'should_rollback'`); n != 0 {
+			t.Fatalf("should_rollback table survived rollback: %d", n)
+		}
+		if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
+			t.Fatalf("tables after 002 rollback = %v, want %v", got, expectedTables)
+		}
+	})
+
+	t.Run("database newer than application refuses to start", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "future.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("initial Open: %v", err)
+		}
+		mustExec(t, db,
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'future', 'deadbeef', ?)`,
+			fixtureTimestamp)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		db2, err := Open(ctx, path)
+		if err == nil {
+			db2.Close()
+			t.Fatal("Open succeeded on newer schema, want refusal")
+		}
+		if !errors.Is(err, ErrSchemaTooNew) {
+			t.Fatalf("error = %v, want ErrSchemaTooNew", err)
+		}
+		for _, want := range []string{"999", "newer", "upgrade"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %q should mention %q", err.Error(), want)
+			}
+		}
+	})
+}
+
+func TestListMigrationsDeterministicOrder(t *testing.T) {
+	t.Run("sorts by numeric version", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"010_ten.sql":    &fstest.MapFile{Data: []byte("-- ten")},
+			"002_two.sql":    &fstest.MapFile{Data: []byte("-- two")},
+			"001_one.sql":    &fstest.MapFile{Data: []byte("-- one")},
+			"0003_three.sql": &fstest.MapFile{Data: []byte("-- three")},
+		}
+		migs, err := listMigrations(fsys)
+		if err != nil {
+			t.Fatalf("listMigrations: %v", err)
+		}
+		var gotVersions []int
+		var gotNames []string
+		for _, m := range migs {
+			gotVersions = append(gotVersions, m.version)
+			gotNames = append(gotNames, m.name)
+			sum := sha256.Sum256([]byte("-- " + m.name))
+			if m.checksum != hex.EncodeToString(sum[:]) {
+				t.Fatalf("migration %d checksum = %q, want %q", m.version, m.checksum, hex.EncodeToString(sum[:]))
+			}
+		}
+		if want := []int{1, 2, 3, 10}; !reflect.DeepEqual(gotVersions, want) {
+			t.Fatalf("versions = %v, want %v", gotVersions, want)
+		}
+		if want := []string{"one", "two", "three", "ten"}; !reflect.DeepEqual(gotNames, want) {
+			t.Fatalf("names = %v, want %v", gotNames, want)
+		}
+	})
+
+	t.Run("rejects malformed or duplicate filenames", func(t *testing.T) {
+		cases := map[string]fstest.MapFS{
+			"too few digits": {
+				"1_one.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+			"uppercase name": {
+				"001_Initial.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+			"missing name": {
+				"001_.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+			"wrong extension": {
+				"001_initial.txt": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+			"duplicate version": {
+				"001_one.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+				"001_two.sql": &fstest.MapFile{Data: []byte("SELECT 1;")},
+			},
+			"empty directory": {},
+		}
+		for name, fsys := range cases {
+			t.Run(name, func(t *testing.T) {
+				_, err := listMigrations(fsys)
+				if err == nil {
+					t.Fatal("listMigrations succeeded, want error")
+				}
+				if !errors.Is(err, ErrInvalidMigration) {
+					t.Fatalf("error = %v, want ErrInvalidMigration", err)
+				}
+			})
+		}
+	})
+}
