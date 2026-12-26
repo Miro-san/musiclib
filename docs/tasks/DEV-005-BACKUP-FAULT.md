@@ -138,3 +138,4 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 - 推送前扫描：全部历史 116 个 blob 逐一检查，密钥/token/音乐文件/数据库/二进制 **0 命中**。
 - **尚未 push**（按 Owner 指令待明确授权）；后续按开发分支 + PR 交付，main 不直接日常开发，PR 不自动合并。
 - DEV-005a 按 Owner 指令暂缓，等 Copilot 外部评审后再派 Worker；不开始 DEV-006；Q2/Q4/Q5/Q7 不自行冻结。
+- **交接邮件已发送并验证**（2026-12-26 11:15/11:16）：报告正文＋完整 Diff 附件（dev005-full.diff，128.99KiB）两封均送达 herr_ven@hotmail.de，收件箱回读确认附件存在。Mail.Send 授权经设备码流程完成（token 现含 Mail.Read+Mail.Send）。交接完成，停止等待 Miro 触发 Copilot 评审。
