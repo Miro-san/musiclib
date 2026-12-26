@@ -1,7 +1,8 @@
 // Command musiclib is the MusicLib command-line entry point.
 //
-// At DEV-002 it only reports build/version information; collection
-// features are intentionally not implemented yet.
+// R-003a provides read-only `plan` (proposal + Chinese review summary) and
+// `apply` (approval validation only: no database writes, no file copies, no
+// tag changes).
 package main
 
 import (
@@ -9,6 +10,8 @@ import (
 	"io"
 	"os"
 	"runtime"
+
+	"example.com/musiclib/internal/app"
 )
 
 const appName = "MusicLib"
@@ -22,17 +25,33 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-// run executes the command line with args (without the program name)
-// and writes output to stdout. It returns the process exit code.
-func run(args []string, stdout io.Writer) int {
-	if len(args) == 1 && (args[0] == "version" || args[0] == "--version") {
-		fmt.Fprintln(stdout, versionLine())
-		return 0
+const usageLine = "usage: musiclib version | --version | plan --dir <专辑目录> [--db <目录库>] [--archive-root <目录>] [--template <模板>] [--choose-release <候选ID>] [--out <提案.json>] [--json] | apply --plan <提案.json> [--approve --confirm-hash <hash> | --reject | --cancel]"
+
+// runWithIO executes the command line with args (without the program name)
+// and writes stdout/stderr. It returns the process exit code.
+func runWithIO(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "version", "--version":
+			if len(args) == 1 {
+				fmt.Fprintln(stdout, versionLine())
+				return 0
+			}
+		case "plan":
+			return app.RunPlan(args[1:], stdout, stderr)
+		case "apply":
+			return app.RunApply(args[1:], stdout, stderr)
+		}
 	}
-	fmt.Fprintln(stdout, "usage: musiclib version | --version")
+	fmt.Fprintln(stdout, usageLine)
 	return 2
 }
 
+// run keeps the original single-writer signature used by tests.
+func run(args []string, stdout io.Writer) int {
+	return runWithIO(args, stdout, stdout)
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout))
+	os.Exit(runWithIO(os.Args[1:], os.Stdout, os.Stderr))
 }

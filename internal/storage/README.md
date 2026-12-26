@@ -43,5 +43,6 @@ MusicLib 的持久化层：SQLite 作为未来唯一收藏账本。
   与 releases（标题 + release_artists.artist_id）；不写任何表。`identity_decisions`
   故意不查询：P0 中它只记录 external_identities（provider+external_id）的
   link/supersede/conflict_resolve 审计；第一阶段不联网、无外部身份，因此无内容可读。
+- R-003a 新增只读打开：`OpenReadOnly(ctx, path)`（`mode=ro&immutable=1`；只接受无 `-wal`/`-shm` 伴随文件的干净目录库，不创建/不迁移/不修改任何文件；缺失或存在 WAL 伴随文件时报错并提示正常关闭写入程序）。
 - 未实现（待 Owner 批准）：备份保留/清理/自动删除、原地覆盖恢复、
   SHA-256 sidecar 落盘。业务服务、CLI、adapters 不在本层当前实现范围内。

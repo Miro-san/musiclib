@@ -387,7 +387,7 @@ func TestBuildProposalErrors(t *testing.T) {
 	}
 	missingHash := in
 	delete(missingHash.FileHashes, in.Album.Tracks[0].Path)
-	if _, err := BuildProposal(context.Background(), missingHash, cat); err == nil || !strings.Contains(err.Error(), "missing SHA-256") {
+	if _, err := BuildProposal(context.Background(), missingHash, cat); err == nil || !errors.Is(err, ErrMissingFileHash) || !strings.Contains(err.Error(), in.Album.Tracks[0].Path) {
 		t.Fatalf("missing track hash error = %v", err)
 	}
 	missingCover := in
@@ -446,8 +446,8 @@ func TestRenderTemplateSanitizesAndRejectsDangerousPaths(t *testing.T) {
 		}
 	}
 	// canonicalTarget collapses ./ and case for collision checks.
-	if canonicalTarget("./A/B.M4A") != canonicalTarget("a/b.m4a") || canonicalTarget(`a\b.m4a`) != "a/b.m4a" {
-		t.Fatalf("canonicalTarget mismatch: %q / %q", canonicalTarget("./A/B.M4A"), canonicalTarget("a/b.m4a"))
+	if CanonicalTargetPath("./A/B.M4A") != CanonicalTargetPath("a/b.m4a") || CanonicalTargetPath(`a\b.m4a`) != "a/b.m4a" {
+		t.Fatalf("canonicalTarget mismatch: %q / %q", CanonicalTargetPath("./A/B.M4A"), CanonicalTargetPath("a/b.m4a"))
 	}
 }
 
@@ -483,7 +483,7 @@ func TestBuildProposalTrackMismatchNeedsReview(t *testing.T) {
 	if !strings.Contains(joinedQ, "不一致") || !strings.Contains(joinedQ, "别人") {
 		t.Fatalf("mismatch questions = %v", p.Tracks[2].PendingQuestions)
 	}
-	if !strings.Contains(strings.Join(p.Tracks[2].Identity.Basis, " | "), "differ from album majority") {
+	if !strings.Contains(strings.Join(p.Tracks[2].Identity.Basis, " | "), "本曲标签与专辑多数值不一致") {
 		t.Fatalf("mismatch basis = %v", p.Tracks[2].Identity.Basis)
 	}
 	if p.Status != ProposalNeedsReview {
@@ -592,7 +592,7 @@ func TestBuildProposalCaseInsensitiveTargetConflict(t *testing.T) {
 		t.Fatalf("existing-target conflicts = %d, want 2: %+v", existing, p.Conflicts)
 	}
 	// Canonical equality of the two raw targets is the reason they collide.
-	if canonicalTarget("歌手/2021 - 专辑/01 - Song.m4a") != canonicalTarget("歌手/2021 - 专辑/01 - song.m4a") {
+	if CanonicalTargetPath("歌手/2021 - 专辑/01 - Song.m4a") != CanonicalTargetPath("歌手/2021 - 专辑/01 - song.m4a") {
 		t.Fatal("canonicalTarget failed to fold case")
 	}
 }
@@ -802,4 +802,236 @@ func cloneProposalInput(in ProposalInput) ProposalInput {
 	}
 	out.Album = al
 	return out
+}
+
+func twoVersionCatalog() *fakeCatalog {
+	return &fakeCatalog{
+		artists: map[string]ArtistLookup{
+			"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野", MatchedVia: "canonical_name"}}},
+		},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00a1": {Matches: []ReleaseMatch{
+				{ID: "r1", Title: "再想想", ReleaseYear: 2020, Status: "confirmed"},
+				{ID: "r2", Title: "再想想", ReleaseYear: 2026, Status: "confirmed"},
+			}},
+		},
+	}
+}
+
+func TestBuildProposalChooseReleaseResolvesAmbiguity(t *testing.T) {
+	album := baseAlbum()
+	in := baseInput(album)
+
+	pAuto, err := BuildProposal(context.Background(), in, twoVersionCatalog())
+	if err != nil {
+		t.Fatalf("BuildProposal auto: %v", err)
+	}
+	if pAuto.Identity.Release.Status != StatusNeedsReview || pAuto.Status != ProposalNeedsReview {
+		t.Fatalf("without choice: release=%q overall=%q, want needs_review", pAuto.Identity.Release.Status, pAuto.Status)
+	}
+	if len(pAuto.Identity.Release.Matches) != 2 {
+		t.Fatalf("candidates = %+v", pAuto.Identity.Release.Matches)
+	}
+
+	inChosen := in
+	inChosen.ChooseReleaseID = "r2"
+	p, err := BuildProposal(context.Background(), inChosen, twoVersionCatalog())
+	if err != nil {
+		t.Fatalf("BuildProposal chosen: %v", err)
+	}
+	rel := p.Identity.Release
+	if rel.Status != StatusConfirmed || rel.MatchedID != "r2" {
+		t.Fatalf("chosen release = %+v, want confirmed r2", rel)
+	}
+	if len(rel.Matches) != 2 {
+		t.Fatalf("candidates must stay visible: %+v", rel.Matches)
+	}
+	if rel.Selection == nil || rel.Selection.Mode != "manual" || rel.Selection.ReleaseID != "r2" || rel.Selection.CandidateCount != 2 || len(rel.Selection.Basis) == 0 {
+		t.Fatalf("selection not recorded: %+v", rel.Selection)
+	}
+	if p.Status != ProposalReady {
+		t.Fatalf("overall status = %q, want ready_for_approval after explicit selection", p.Status)
+	}
+	for _, tr := range p.Tracks {
+		if tr.Status != StatusConfirmed {
+			t.Fatalf("track %s status = %q, want confirmed", tr.FileName, tr.Status)
+		}
+	}
+	if p.RequestHash == pAuto.RequestHash {
+		t.Fatal("manual selection must change request_hash")
+	}
+	if err := VerifyProposalHash(p); err != nil {
+		t.Fatalf("VerifyProposalHash chosen: %v", err)
+	}
+	// Choosing a different candidate changes the hash too (forces re-approval).
+	inOther := in
+	inOther.ChooseReleaseID = "r1"
+	pOther, err := BuildProposal(context.Background(), inOther, twoVersionCatalog())
+	if err != nil {
+		t.Fatalf("BuildProposal other: %v", err)
+	}
+	if pOther.RequestHash == p.RequestHash {
+		t.Fatal("different release choices must yield different request_hash values")
+	}
+	// Summary shows candidate list, the chosen candidate marker and selection basis.
+	sum := RenderPlanSummary(p)
+	for _, want := range []string{
+		"候选发行版本（2 个", "id=r1", "id=r2", "← 人工选择",
+		"人工选择: release_id=r2（来自 2 个候选）", "选择依据:", "状态=已确认",
+	} {
+		if !strings.Contains(sum, want) {
+			t.Fatalf("summary missing %q:\n%s", want, sum)
+		}
+	}
+}
+
+func TestBuildProposalChooseReleaseErrors(t *testing.T) {
+	album := baseAlbum()
+	in := baseInput(album)
+
+	bad := in
+	bad.ChooseReleaseID = "nope"
+	if _, err := BuildProposal(context.Background(), bad, twoVersionCatalog()); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "不在专辑级候选列表 [r1, r2]") {
+		t.Fatalf("unknown candidate error = %v", err)
+	}
+	// pending_confirmation candidates may not be confirmed by manual selection.
+	if _, err := BuildProposal(context.Background(), in, &fakeCatalog{
+		artists: map[string]ArtistLookup{"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野"}}}},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00a1": {Matches: []ReleaseMatch{
+				{ID: "rp", Title: "再想想", ReleaseYear: 2026, Status: "pending_confirmation"},
+			}},
+		},
+	}); err != nil {
+		t.Fatalf("baseline auto proposal: %v", err)
+	}
+	badPending := in
+	badPending.ChooseReleaseID = "rp"
+	if _, err := BuildProposal(context.Background(), badPending, &fakeCatalog{
+		artists: map[string]ArtistLookup{"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野"}}}},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00a1": {Matches: []ReleaseMatch{
+				{ID: "rp", Title: "再想想", ReleaseYear: 2026, Status: "pending_confirmation"},
+			}},
+		},
+	}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "pending_confirmation") {
+		t.Fatalf("pending_confirmation choice error = %v", err)
+	}
+	// No candidates at all.
+	noCand := in
+	noCand.ChooseReleaseID = "r1"
+	if _, err := BuildProposal(context.Background(), noCand, &fakeCatalog{
+		artists: map[string]ArtistLookup{"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野"}}}},
+	}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "无已有发行物候选") {
+		t.Fatalf("no-candidates error = %v", err)
+	}
+	// Artist not uniquely matched.
+	if _, err := BuildProposal(context.Background(), bad, &fakeCatalog{}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "需要 Artist 已唯一匹配") {
+		t.Fatalf("artist-not-matched error = %v", err)
+	}
+	// No album tag at all.
+	dir := "/albums/noalbum"
+	tr := mkTrack(dir, "01.m4a", ".m4a", "T", "宋冬野", "", "2026-06-29", "1", "")
+	noAlbum := baseInput(AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []TrackCandidate{tr}})
+	noAlbum.ChooseReleaseID = "r1"
+	if _, err := BuildProposal(context.Background(), noAlbum, twoVersionCatalog()); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "需要 Album 标签") {
+		t.Fatalf("no-album error = %v", err)
+	}
+}
+
+func TestVerifyProposalHashDetectsTampering(t *testing.T) {
+	in := baseInput(baseAlbum())
+	p, err := BuildProposal(context.Background(), in, &fakeCatalog{})
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if err := VerifyProposalHash(p); err != nil {
+		t.Fatalf("valid proposal failed verification: %v", err)
+	}
+	tampered := p
+	tampered.Tracks = append([]TrackProposal(nil), p.Tracks...)
+	tampered.Tracks[0].TargetPath = "攻击者/路径/01.m4a"
+	if err := VerifyProposalHash(tampered); err == nil || !strings.Contains(err.Error(), "request_hash mismatch") {
+		t.Fatalf("tampered target accepted: %v", err)
+	}
+	badID := p
+	badID.ProposalID = "prp_0000000000000000"
+	if err := VerifyProposalHash(badID); err == nil || !strings.Contains(err.Error(), "proposal_id mismatch") {
+		t.Fatalf("tampered id accepted: %v", err)
+	}
+	badSchema := p
+	badSchema.SchemaVersion = "proposal/v999"
+	if err := VerifyProposalHash(badSchema); err == nil || !strings.Contains(err.Error(), "unsupported schema_version") {
+		t.Fatalf("bad schema accepted: %v", err)
+	}
+}
+
+func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
+	p, err := BuildProposal(context.Background(), baseInput(baseAlbum()), &fakeCatalog{})
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	s1 := RenderPlanSummary(p)
+	s2 := RenderPlanSummary(p)
+	if s1 != s2 {
+		t.Fatal("RenderPlanSummary is not deterministic")
+	}
+	for _, want := range []string{
+		"MusicLib 提案 prp_", "可批准（ready_for_approval）",
+		"专辑: 再想想", "歌手: 宋冬野", "发行年: 2026", "日期: 2026-06-29",
+		"身份识别:", "- 歌手「宋冬野」: 待新建候选（不自动确认）",
+		"- 发行物「再想想」: 未查库（Artist 未唯一匹配，发行物身份待定）",
+		"汇总: 源文件 3（音频 2 ／ 封面 1）｜ 曲目 2 ｜ 待新建歌手 1 ｜ 待新建发行物 未查库（Artist 未唯一匹配） ｜ 冲突 0 ｜ 待确认问题 0",
+		"逐文件审阅（2）:", "[01] 01. 雨 (Intro).m4a → 宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a",
+		"源文件: ", "SHA-256: aaaaaaaaaaaa…（完整值见提案 JSON）", "状态: 待新建候选（不自动确认）",
+		"拟写标签（仅归档副本；白名单 5 项；原值 → 拟写值）:",
+		"Title: 雨 (Intro)（无变化）", "Track: 1/11（无变化）",
+		"其他标签原样保留（2 项）: album_artist, disc",
+		"冲突（0）:", "待确认事项（0）:",
+		"跳过文件（1）:", "再想想 歌词文件.zip：不是音频或封面文件（歌词压缩包等待 D10 决策）",
+		"musiclib apply --plan <提案文件> --approve --confirm-hash " + p.RequestHash,
+	} {
+		if !strings.Contains(s1, want) {
+			t.Fatalf("summary missing %q:\n%s", want, s1)
+		}
+	}
+	// Localized basis text (no English developer prose).
+	for _, banned := range []string{"local tag artist", "local tags have no", "album-level title+artist", "matched existing release", "manual choice recorded", "首文件"} {
+		if strings.Contains(s1, banned) {
+			t.Fatalf("summary contains English/unexpected text %q:\n%s", banned, s1)
+		}
+	}
+	// CleanText sanitization: control characters become spaces instead of breaking layout.
+	dirty := p
+	dirty.Tracks = append([]TrackProposal(nil), p.Tracks...)
+	dirty.Tracks[0].FileName = "01.\x1b[31m坏\n名.m4a"
+	dirty.Tracks[0].TagWrites = append([]TagWrite(nil), p.Tracks[0].TagWrites...)
+	dirty.Tracks[0].TagWrites[0].PlannedValue = "A\nB"
+	dirtySummary := RenderPlanSummary(dirty)
+	if strings.ContainsAny(dirtySummary, "\x1b\nA\nB") && strings.Contains(dirtySummary, "A\nB") {
+		t.Fatalf("control characters not sanitized:\n%s", dirtySummary)
+	}
+	if !strings.Contains(dirtySummary, "01. [31m坏 名.m4a") {
+		t.Fatalf("sanitized file name not shown as single line:\n%s", dirtySummary)
+	}
+
+	// needs_review variant shows the warning and no apply instruction.
+	in := baseInput(baseAlbum())
+	in.Album.Tracks[0].Tags.Album = ""
+	in.Album.Tracks[0].RawTags["album"] = ""
+	in.Album.Tracks[0].MissingFields = MissingFirstBatch(in.Album.Tracks[0].Tags)
+	in.Album.Tracks[1].Tags.Title = ""
+	in.Album.Tracks[1].RawTags["title"] = ""
+	in.Album.Tracks[1].MissingFields = MissingFirstBatch(in.Album.Tracks[1].Tags)
+	pn, err := BuildProposal(context.Background(), in, &fakeCatalog{})
+	if err != nil {
+		t.Fatalf("BuildProposal needs_review: %v", err)
+	}
+	sn := RenderPlanSummary(pn)
+	if !strings.Contains(sn, "需人工确认（needs_review，暂不可 apply）") || !strings.Contains(sn, "当前提案不可 apply") {
+		t.Fatalf("needs_review summary missing warnings:\n%s", sn)
+	}
+	if strings.Contains(sn, "--confirm-hash "+pn.RequestHash) {
+		t.Fatalf("needs_review summary must not suggest apply:\n%s", sn)
+	}
 }

@@ -1,6 +1,6 @@
 # R-003 实施方案：`plan` 人类可读审阅 + `apply --approve` 人工批准与幂等落库
 
-- **状态**：**方案草案·待 Miro / Owner 批准；未授权实现任何写入功能**（Miro 14:40：准备 R-003 方案与任务卡，本邮件不授权启动实际写入）
+- **状态**：**R-003a 已批准实施（Miro 15:14）· 实现完成待复审**；R-003b（业务库写入）**未授权**；方案 §5–§6 的写入部分仍待 Owner 批复（只读 plan/审批验证按 Miro 15:14 实施，零写入）
 - **日期**：2026-12-26
 - **任务卡**：`docs/tasks/R-003-APPROVE-IDEMPOTENT.md`
 - **前置**：R-001（扫描）已合并 `27862ae`；R-002（提案）已合并 `d0ebbbd`；DEV-005 `RunIdempotent` 已合并（`internal/storage/idempotency.go`）
@@ -46,12 +46,12 @@ MusicLib 提案 prp_xxxxxxxx  (状态: 可批准 | 需人工确认)
 
 | 命令 | 行为 |
 | --- | --- |
-| `musiclib plan --dir <dir> [--archive-root <dir>] [--out <proposal.json>] [--template <tmpl>]` | 只读扫描+提案；打印摘要；`--out` 写提案 JSON；默认 archive-root 取 D2 默认（仅提示，不自动创建） |
+| `musiclib plan --dir <dir> [--archive-root <dir>] [--out <new proposal.json>] [--template <tmpl>] [--choose-release <id>] [--json]` | 只读扫描+提案；打印摘要；`--out` 仅写新文件（不覆盖已有/不写源专辑目录/不指向目录库）；写 JSON；`--json` stdout 纯 JSON |
 | `musiclib apply --plan <proposal.json> [--db <path>]` | 默认 dry-run：显示将写入行数/实体清单与前检查结果，零写入 |
 | `musiclib apply --plan <proposal.json> --approve` | 全部校验通过后在单事务幂等写入；失败零写入 |
 | `musiclib apply --plan <proposal.json> --reject` | 明确拒绝：打印“未写入任何内容”，退出码 0 |
 
-退出码建议：`0` 成功/已生成提案（即使 needs_review 也生成并打印，但明确提示不可 apply）；`2` 用法/参数错误；`3` 需人工确认（needs_review 时 apply 被拒，或 plan 以 `--strict` 运行）；`4` 完整性/冲突/前置检查失败（提案哈希不符、目标已存在、源已变、归档根不存在）；`5` 运行时/IO 错误。待确认。
+退出码（R-003a 已实现）：`0` 成功/已生成提案（`needs_review` 也生成并打印，但明确提示不可 apply）/dry-run/拒绝/取消；`2` 用法/参数错误；`3` 不可应用的 apply 或需重新确认（needs_review/冲突/待确认/空提案；缺 `--confirm-hash` 或不匹配）；`4` 完整性/执行前校验失败（提案哈希/未知字段/源已变/目标冲突/路径越界/归档根不存在）；`5` 运行时/IO 错误。R-003b 写入实现时沿用同一退出码语义。
 
 ## 4. 执行前必须复核（任一项失败 → 零写入、退出 4，错误含路径/原因/下一步）
 
