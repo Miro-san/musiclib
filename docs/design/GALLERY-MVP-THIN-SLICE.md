@@ -90,7 +90,7 @@ web/（独立构建产物 dist/）            // React + TS + Vite SPA：仅展�
 
 - **监听**：默认 `127.0.0.1:8787`；仅回环（`127.0.0.1`/`::1`/`localhost`），非回环 `--listen` 退出 2；无“开放局域网”开关。
 - **HTTP 方法**：仅 `GET`/`HEAD`；其余 405 + `Allow: GET, HEAD`；无写路由、无 CORS。
-- **Host/Origin**：`Host` 必须为回环主机字面量 + 精确端口，否则 400 `INVALID_HOST`；带 `Origin` → 400 `INVALID_ORIGIN`。
+- **Host/Origin**：`Host` 必须为回环主机字面量 + 精确端口，否则 400 `INVALID_HOST`；跨站 `Origin` → 400 `INVALID_ORIGIN`（仅接受同源 `http://<Host>`，因为模块脚本以 CORS 模式加载会携带同源 Origin；不发送任何 CORS 头）。
 - **安全头**：`Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`（SPA 需同源 `connect-src 'self'`；`index.html` 无内联脚本；无第三方资源/字体/CDN/遥测）；`nosniff`、`no-referrer`、`no-store`、`X-Frame-Options: DENY`。
 - **认证**：单机单用户无登录；风险声明不变（同机同用户进程可访问回环端口；不得在不可信多用户主机/端口转发场景暴露）。
 - **错误与日志**：HTTP 错误体不泄露路径/堆栈；日志只打方法/路径/状态/耗时；panic recover → 500 最小 JSON；启动终端日志可显示监听地址与 DB 路径。
