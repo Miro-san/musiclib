@@ -101,7 +101,7 @@ web/（独立构建产物 dist/）            // React + TS + Vite SPA：仅展�
 
 **已执行（合成库 `t.TempDir()`，绝不用真实库）**
 
-- Go：`gofmt -l` 空、`go vet ./...`、`go test ./... -count=1` 全绿（PR #24 新增 httpapi 10 项/readmodel 6 项/app 5 项，覆盖合同、校验、405、Host/Origin、安全头、静态路径安全、全路由零写入、CLI 错误、schema 不匹配 fail-closed、loopback 集成与优雅关闭）、`-race`、关键测试 `-count=100`、linux amd64/arm64 build；PR #22 追加架构门禁自测（import/别名/调用路径/dot import/签名/解析错误/缺目录）。
+- Go：`gofmt -l` 空、`go vet ./...`、`go test ./... -count=1` 全绿（PR #24 新增 httpapi 9 个测试函数/readmodel 5 项/app 5 项，覆盖合同、校验、405、Host/Origin、安全头、静态路径安全、全路由零写入、CLI 错误、schema 不匹配 fail-closed、loopback 集成与优雅关闭）、`-race`、关键测试 `-count=100`、linux amd64/arm64 build；PR #22 追加架构门禁自测（import/别名/调用路径/dot import/签名/解析错误/缺目录）。
 - Web：`npm run typecheck`、`npm test`（3 文件 13 项：卡片/计数/pending 徽标/占位封面/筛选查询/空/错误+重试/详情字段与摘要/返回/404/封面确定性/API 客户端）、`npm run build`（dist 产物）、`npm audit --omit=dev` 0 漏洞。
 - 零写入：PR #24 测试遍历全部页面/API/写方法后 DB 字节与目录清单不变。
 
