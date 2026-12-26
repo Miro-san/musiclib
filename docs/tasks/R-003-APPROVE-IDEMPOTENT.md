@@ -1,12 +1,12 @@
 # R-003 任务卡：人工批准流程（R-003a 已批准·只读）与业务写入（R-003b 未授权）
 
 - **状态**：
-  - **R-003a（只读 Plan 与审批体验）**：**已批准实施（Miro 15:14）** · 实现完成待 PR 复审（分支 `feat/R-003a-plan-approval`；报告 `docs/reports/R-003a.md`）
-  - **R-003b（业务数据库写入）**：**未授权**（数据模型及收藏关系须另行提案审批）
+  - **R-003a（只读 Plan 与审批体验）**：**Done** — PR #9 已合并（2026-12-26，Miro 16:27《批准合并 R-003a（保留已知限制）》Approved with Known Limitations；merge commit `6130eb4a95501e0558cebce5af140ed5f4a2e00c`，head `22b5484f55282f244c13cf47b5fa004613887984`；报告 `docs/reports/R-003a.md`）
+  - **R-003b（业务数据库写入）**：**未授权**（数据模型及收藏关系须另行提案审批；本次 R-003a 批准不外推到任何写入阶段）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环 S5 人工批准（R-003a：审批流程与验证，零写入）
 - **前置**：R-001（已合并 `27862ae`）、R-002（已合并 `d0ebbbd`）；DEV-005 `RunIdempotent`（供 R-003b 使用）
-- **设计依据**：Q-F（CLI `plan` + `apply --approve`；默认 dry-run；apply 绑定提案版本/摘要；未批准不写库/复制/改标签）；Miro 14:40 / 14:33 / 15:14 邮件
+- **设计依据**：Q-F（CLI `plan` + `apply --approve`；默认 dry-run；apply 绑定提案版本/摘要；未批准不写库/复制/改标签）；Miro 14:40 / 14:33 / 15:14 / 15:50 / 16:13 / 16:27 邮件
 
 ## 0. v0.5 对齐
 
@@ -63,3 +63,18 @@
 ## 实施记录（Worker + Leader，2026-12-26）
 
 - 详见 `docs/reports/R-003a.md`（含真实专辑 CLI 演示、测试命令与结果、审查修正、限制）
+
+## 验收记录（Done，2026-12-26）
+
+- **合并授权**：Miro 16:27《MusicLib PR #9｜批准合并 R-003a（保留已知限制）》— Approved with Known Limitations，同意合并；本次判断基于对两份整改增量 Diff 的独立静态审查及 Leader 提供的 head 测试/零写入证据（**Miro 方未独立复跑 Go 测试；236 PASS、Race、双架构构建与零写入快照为 Leader 执行证据**）
+- **合并前核对**：PR #9 OPEN、head 严格等于 `22b5484f55282f244c13cf47b5fa004613887984`、base `9e186e52bb595b7f7e0a6ef46d78bd3d473ec7ca`、MERGEABLE/CLEAN、工作区干净、`22b5484..HEAD` 无差异；复跑门禁 `gofmt` 0 行、`vet` 通过、`MUSICLIB_TEST_ALBUM=… go test ./... -count=1 -v` **236 PASS / 0 FAIL / 0 SKIP**、`-race` 通过
+- **合并结果**：PR #9 合并，merge commit `6130eb4a95501e0558cebce5af140ed5f4a2e00c`；本地 main ff 同步
+- **复审整改闭环**：Miro 15:50 提出的 2 Major + 1 Minor（`--out` 符号链接绕过、SQLite WAL/SHM 符号链接漏检、CLI 命令 Shell 转义）已在 `22b5484` 修复并附回归测试；Miro 16:27 认可三项修复及证据
+- **保留的已知限制（合并后继续有效）**：
+  1. `--out` 校验与落位之间存在本机受信任单用户 Linux 环境下的父目录 TOCTOU 残余（已按解析后的真实目录落位，但未做目录 fd/openat 级隔离；不宣称完全消除）
+  2. Shell 引用仅 POSIX（项目当前仅 Linux）
+  3. `OpenReadOnly` 要求目录库干净关闭（存在 `-wal`/`-shm` 伴随文件时 fail closed 拒绝并提示）
+  4. plan 为目录快照：plan 后新增/变化的专辑文件不会被重扫；apply 不复查目录库
+  5. **R-003b 真正写库前必须在写入事务内重新复核目录库**；本次 R-003a 批准不得外推到 R-003b/R-004/R-005 等任何写入阶段
+  6. 摘要偏长未加 `--brief`（非阻塞，后续可选）
+- **边界保持**：R-003b、R-004、R-005、DEV-006 仍未授权；v0.5 基线、R-01 收藏口径与 R-02 版本身份边界保持原状（见 §0.2/§0.3，未改写、未视为解决）
