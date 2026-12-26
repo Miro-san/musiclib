@@ -1,0 +1,606 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type fakeCatalog struct {
+	artists    map[string]ArtistLookup
+	releases   map[string]ReleaseLookup
+	artistErr  error
+	releaseErr error
+}
+
+func (f *fakeCatalog) LookupArtist(_ context.Context, name string) (ArtistLookup, error) {
+	if f.artistErr != nil {
+		return ArtistLookup{}, f.artistErr
+	}
+	if l, ok := f.artists[name]; ok {
+		return l, nil
+	}
+	return ArtistLookup{}, nil
+}
+
+func (f *fakeCatalog) LookupRelease(_ context.Context, title, artistID string) (ReleaseLookup, error) {
+	if f.releaseErr != nil {
+		return ReleaseLookup{}, f.releaseErr
+	}
+	if l, ok := f.releases[title+"\x00"+artistID]; ok {
+		return l, nil
+	}
+	return ReleaseLookup{}, nil
+}
+
+func mkTrack(dir, name, ext, title, artist, album, date, trackNo, total string) TrackCandidate {
+	raw := map[string]string{
+		"title": title, "artist": artist, "album": album, "track": trackNo, "date": date,
+	}
+	if total != "" {
+		raw["track"] = trackNo + "/" + total
+	}
+	if album != "" {
+		raw["album_artist"] = album
+	}
+	raw["disc"] = "1/1"
+	tags := NormalizeTags(raw)
+	return TrackCandidate{
+		FileName:      name,
+		Path:          filepath.Join(dir, name),
+		Ext:           ext,
+		SizeBytes:     1234,
+		Tags:          tags,
+		RawTags:       raw,
+		MissingFields: MissingFirstBatch(tags),
+	}
+}
+
+func fakeHash(ch byte) string { return strings.Repeat(string(ch), 64) }
+
+func baseAlbum() AlbumCandidate {
+	dir := "/albums/zaixiangxiang"
+	tracks := []TrackCandidate{
+		mkTrack(dir, "01. 雨 (Intro).m4a", ".m4a", "雨 (Intro)", "宋冬野", "再想想", "2026-06-29", "1", "11"),
+		mkTrack(dir, "02. 與我交談.m4a", ".m4a", "與我交談", "宋冬野", "再想想", "2026-06-29", "2", "11"),
+	}
+	return AlbumCandidate{
+		Dir:        dir,
+		Covers:     []string{"cover.jpg"},
+		CoverSizes: map[string]int64{"cover.jpg": 3},
+		Tracks:     tracks,
+		Skipped: []SkippedFile{
+			{FileName: "再想想 歌词文件.zip", Reason: "not an audio or cover file"},
+		},
+	}
+}
+
+func baseInput(album AlbumCandidate) ProposalInput {
+	hashes := map[string]string{}
+	for _, tr := range album.Tracks {
+		hashes[tr.Path] = fakeHash('a')
+	}
+	for _, c := range album.Covers {
+		hashes[filepath.Join(album.Dir, c)] = fakeHash('b')
+	}
+	return ProposalInput{
+		Album:       album,
+		FileHashes:  hashes,
+		ArchiveRoot: "~/music-samples/archive-out",
+		Options:     DefaultNamingOptions(),
+	}
+}
+
+func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
+	album := baseAlbum()
+	in := baseInput(album)
+	cat := &fakeCatalog{artists: map[string]ArtistLookup{}, releases: map[string]ReleaseLookup{}}
+
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.SchemaVersion != ProposalSchemaVersion {
+		t.Fatalf("schema = %q", p.SchemaVersion)
+	}
+	if p.Status != ProposalReady {
+		t.Fatalf("overall status = %q, want ready_for_approval (no blocking questions)", p.Status)
+	}
+	if p.Identity.Status != StatusNewCandidate || p.Identity.Artist.Status != StatusNewCandidate || p.Identity.Release.Status != StatusNewCandidate {
+		t.Fatalf("identity status = %+v", p.Identity)
+	}
+	if p.Identity.Year != "2026" || p.Identity.ArtistTag != "宋冬野" || p.Identity.AlbumTag != "再想想" || p.Identity.DateTag != "2026-06-29" {
+		t.Fatalf("album identity tags = %+v", p.Identity)
+	}
+	if len(p.Tracks) != 2 {
+		t.Fatalf("tracks = %d, want 2", len(p.Tracks))
+	}
+	if p.Tracks[0].TargetPath != "宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a" {
+		t.Fatalf("track0 target = %q", p.Tracks[0].TargetPath)
+	}
+	if p.Tracks[1].TargetPath != "宋冬野/2026 - 再想想/02 - 與我交談.m4a" {
+		t.Fatalf("track1 target = %q", p.Tracks[1].TargetPath)
+	}
+	tr0 := p.Tracks[0]
+	if tr0.Status != StatusNewCandidate {
+		t.Fatalf("track0 status = %q, want new_candidate", tr0.Status)
+	}
+	if tr0.SourceSHA256 != fakeHash('a') {
+		t.Fatalf("track0 sha = %q", tr0.SourceSHA256)
+	}
+	// Q-C whitelist in fixed order with planned values.
+	wantWrites := []TagWrite{
+		{Field: "Title", PlannedValue: "雨 (Intro)", Present: true},
+		{Field: "Artist", PlannedValue: "宋冬野", Present: true},
+		{Field: "Album", PlannedValue: "再想想", Present: true},
+		{Field: "Track", PlannedValue: "1/11", Present: true},
+		{Field: "Date", PlannedValue: "2026-06-29", Present: true},
+	}
+	if !reflect.DeepEqual(tr0.TagWrites, wantWrites) {
+		t.Fatalf("track0 tag writes = %+v", tr0.TagWrites)
+	}
+	if !reflect.DeepEqual(tr0.PreservedTagKeys, []string{"album_artist", "disc"}) {
+		t.Fatalf("preserved keys = %v", tr0.PreservedTagKeys)
+	}
+	// Sources: 2 audio then 1 cover, deterministic order.
+	if len(p.Sources) != 3 {
+		t.Fatalf("sources = %d, want 3", len(p.Sources))
+	}
+	if p.Sources[0].Kind != "audio" || p.Sources[0].FileName != "01. 雨 (Intro).m4a" ||
+		p.Sources[1].FileName != "02. 與我交談.m4a" || p.Sources[2].Kind != "cover" || p.Sources[2].FileName != "cover.jpg" {
+		t.Fatalf("sources order = %+v", p.Sources)
+	}
+	if p.Sources[2].SHA256 != fakeHash('b') {
+		t.Fatalf("cover sha = %q", p.Sources[2].SHA256)
+	}
+	if p.Sources[2].SizeBytes != 3 {
+		t.Fatalf("cover size = %d, want 3", p.Sources[2].SizeBytes)
+	}
+	if len(p.SkippedFiles) != 1 || p.SkippedFiles[0].FileName != "再想想 歌词文件.zip" {
+		t.Fatalf("skipped = %v", p.SkippedFiles)
+	}
+
+	// Deterministic: a second build yields identical data, hash and ID.
+	p2, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("second BuildProposal: %v", err)
+	}
+	if p.RequestHash == "" || len(p.RequestHash) != 64 || !strings.HasPrefix(p.ProposalID, "prp_") {
+		t.Fatalf("hash/id = %q / %q", p.RequestHash, p.ProposalID)
+	}
+	if p.RequestHash != p2.RequestHash || p.ProposalID != p2.ProposalID {
+		t.Fatalf("non-deterministic hash/id: %q vs %q", p.RequestHash, p2.RequestHash)
+	}
+	j1, _ := json.Marshal(p)
+	j2, _ := json.Marshal(p2)
+	if string(j1) != string(j2) {
+		t.Fatal("proposal JSON not deterministic across identical runs")
+	}
+}
+
+func TestBuildProposalExistingMatchAndDisplayPreference(t *testing.T) {
+	in := baseInput(baseAlbum())
+	cat := &fakeCatalog{
+		artists: map[string]ArtistLookup{
+			"宋冬野": {Matches: []ArtistMatch{{ID: "artist-1", CanonicalName: "宋冬野", DisplayName: "宋冬野（民谣）", MatchedVia: "canonical_name"}}},
+		},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00artist-1": {Matches: []ReleaseMatch{{ID: "rel-1", Title: "再想想", ReleaseYear: 2026, Status: "confirmed"}}},
+		},
+	}
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.Identity.Status != StatusConfirmed || p.Identity.Artist.Status != StatusConfirmed || p.Identity.Release.Status != StatusConfirmed {
+		t.Fatalf("identity = %+v", p.Identity)
+	}
+	if p.Identity.Artist.MatchedID != "artist-1" || p.Identity.Release.MatchedID != "rel-1" {
+		t.Fatalf("matched ids = %q / %q", p.Identity.Artist.MatchedID, p.Identity.Release.MatchedID)
+	}
+	if !p.Identity.Artist.DisplayNameUsed || p.Identity.Artist.EffectiveName != "宋冬野（民谣）" {
+		t.Fatalf("display preference not applied: %+v", p.Identity.Artist)
+	}
+	// Target path uses the display preference; tag write keeps the source tag.
+	if p.Tracks[0].TargetPath != "宋冬野（民谣）/2026 - 再想想/01 - 雨 (Intro).m4a" {
+		t.Fatalf("target with display pref = %q", p.Tracks[0].TargetPath)
+	}
+	if p.Tracks[0].Status != StatusConfirmed {
+		t.Fatalf("track status = %q, want confirmed", p.Tracks[0].Status)
+	}
+	for _, tw := range p.Tracks[0].TagWrites {
+		if tw.Field == "Artist" && tw.PlannedValue != "宋冬野" {
+			t.Fatalf("Artist tag write = %q, want original tag", tw.PlannedValue)
+		}
+	}
+	if p.Status != ProposalReady {
+		t.Fatalf("overall status = %q, want ready_for_approval", p.Status)
+	}
+}
+
+func TestBuildProposalAmbiguousArtistNeedsReview(t *testing.T) {
+	in := baseInput(baseAlbum())
+	cat := &fakeCatalog{artists: map[string]ArtistLookup{
+		"宋冬野": {Matches: []ArtistMatch{
+			{ID: "artist-2", CanonicalName: "宋冬野", MatchedVia: "canonical_name"},
+			{ID: "artist-1", CanonicalName: "宋冬野", MatchedVia: "alias"},
+		}},
+	}}
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.Identity.Artist.Status != StatusNeedsReview || p.Status != ProposalNeedsReview {
+		t.Fatalf("statuses = %+v / %q", p.Identity.Artist, p.Status)
+	}
+	if p.Identity.Release.Status != StatusNewCandidate {
+		t.Fatalf("release status = %q, want new_candidate (lookup skipped)", p.Identity.Release.Status)
+	}
+	if len(p.Identity.Artist.Matches) != 2 || p.Identity.Artist.Matches[0].ID != "artist-1" {
+		t.Fatalf("matches = %+v (should be sorted by id)", p.Identity.Artist.Matches)
+	}
+	for _, tr := range p.Tracks {
+		if tr.Status != StatusNeedsReview {
+			t.Fatalf("track %s status = %q, want needs_review", tr.FileName, tr.Status)
+		}
+	}
+	foundQ := false
+	for _, q := range p.PendingQuestions {
+		if q.TrackFileName == "" && strings.Contains(q.Question, "匹配到 2 个已有歌手") {
+			foundQ = true
+		}
+	}
+	if !foundQ {
+		t.Fatalf("missing ambiguous-artist question: %+v", p.PendingQuestions)
+	}
+}
+
+func TestBuildProposalMissingFieldsAndProbeError(t *testing.T) {
+	dir := "/albums/x"
+	missingAlbum := mkTrack(dir, "01. ok.m4a", ".m4a", "OK", "歌手", "", "2020-01-02", "1", "3")
+	probeFail := TrackCandidate{
+		FileName:      "02. broken.m4a",
+		Path:          filepath.Join(dir, "02. broken.m4a"),
+		Ext:           ".m4a",
+		SizeBytes:     7,
+		Tags:          Tags{},
+		RawTags:       map[string]string{},
+		MissingFields: MissingFirstBatch(Tags{}),
+		ProbeError:    "ffprobe failed: invalid data",
+	}
+	album := AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, Tracks: []TrackCandidate{missingAlbum, probeFail}}
+	in := baseInput(album)
+	in.FileHashes[probeFail.Path] = fakeHash('c')
+	cat := &fakeCatalog{artists: map[string]ArtistLookup{}, releases: map[string]ReleaseLookup{}}
+
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.Status != ProposalNeedsReview {
+		t.Fatalf("overall status = %q, want needs_review", p.Status)
+	}
+	// Album tag derived from the track that has one; year still parsed.
+	if p.Identity.AlbumTag != "" {
+		// Both tracks lack album ("OK" has no album), so album identity is missing.
+		t.Fatalf("album tag = %q, want empty", p.Identity.AlbumTag)
+	}
+	if p.Identity.Release.Status != StatusNeedsReview {
+		t.Fatalf("release status = %q, want needs_review for missing album", p.Identity.Release.Status)
+	}
+	if len(p.Tracks) != 2 {
+		t.Fatalf("tracks = %d", len(p.Tracks))
+	}
+	ok := p.Tracks[0]
+	if ok.Status != StatusNeedsReview {
+		t.Fatalf("missing-album track status = %q", ok.Status)
+	}
+	if !reflect.DeepEqual(ok.MissingFields, []TagField{TagAlbum}) {
+		t.Fatalf("missing fields = %v", ok.MissingFields)
+	}
+	if !strings.Contains(strings.Join(ok.PendingQuestions, " | "), "缺少标签字段（album）") {
+		t.Fatalf("track questions = %v", ok.PendingQuestions)
+	}
+	broken := p.Tracks[1]
+	if broken.Status != StatusNeedsReview || !strings.Contains(strings.Join(broken.PendingQuestions, " | "), "文件探测失败") {
+		t.Fatalf("broken track = %+v", broken)
+	}
+	// Placeholders in target: year from the good track's date, album/title
+	// unknown, track number missing → 00.
+	if broken.TargetPath != "歌手/2020 - Unknown/00 - Unknown.m4a" {
+		t.Fatalf("broken target = %q", broken.TargetPath)
+	}
+	foundAlbumQ := false
+	for _, q := range p.PendingQuestions {
+		if q.TrackFileName == "" && strings.Contains(q.Question, "缺少 Album 标签") {
+			foundAlbumQ = true
+		}
+	}
+	if !foundAlbumQ {
+		t.Fatalf("missing album pending question: %+v", p.PendingQuestions)
+	}
+}
+
+func TestBuildProposalConflictsDoNotOverwrite(t *testing.T) {
+	dir := "/albums/y"
+	a := mkTrack(dir, "01. dup.m4a", ".m4a", "同名", "歌手", "专辑", "2021-05-06", "1", "")
+	b := mkTrack(dir, "01b. dup.m4a", ".m4a", "同名", "歌手", "专辑", "2021-05-06", "1", "")
+	album := AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, Tracks: []TrackCandidate{a, b}}
+	in := baseInput(album)
+	// Pre-existing archive target collides too.
+	in.ExistingTargets = []string{"歌手/2021 - 专辑/01 - 同名.m4a"}
+	cat := &fakeCatalog{artists: map[string]ArtistLookup{}, releases: map[string]ReleaseLookup{}}
+
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.Status != ProposalNeedsReview {
+		t.Fatalf("overall status = %q", p.Status)
+	}
+	target := "歌手/2021 - 专辑/01 - 同名.m4a"
+	// Duplicate within proposal (2) + existing target for each file (2) = 4 conflicts.
+	dupCount, existingCount := 0, 0
+	for _, c := range p.Conflicts {
+		if c.TargetPath != target {
+			t.Fatalf("unexpected conflict target %q", c.TargetPath)
+		}
+		if strings.Contains(c.Reason, "提案内多个文件") {
+			dupCount++
+		}
+		if strings.Contains(c.Reason, "目标已存在") {
+			existingCount++
+		}
+	}
+	if dupCount != 2 || existingCount != 2 {
+		t.Fatalf("delta conflicts dup=%d existing=%d, want 2/2: %+v", dupCount, existingCount, p.Conflicts)
+	}
+	for _, tr := range p.Tracks {
+		if tr.Status != StatusNeedsReview {
+			t.Fatalf("track status = %q, want needs_review", tr.Status)
+		}
+	}
+	if len(p.PendingQuestions) == 0 {
+		t.Fatal("conflicts should add pending questions")
+	}
+}
+
+func TestBuildProposalErrors(t *testing.T) {
+	in := baseInput(baseAlbum())
+	cat := &fakeCatalog{}
+	if _, err := BuildProposal(context.Background(), in, nil); err == nil {
+		t.Fatal("nil catalog accepted")
+	}
+	bad := in
+	bad.Options.Template = "{artist}/{bogus}/{title}.{ext}"
+	if _, err := BuildProposal(context.Background(), bad, cat); err == nil || !strings.Contains(err.Error(), "unknown placeholder") {
+		t.Fatalf("bad template error = %v", err)
+	}
+	bad = in
+	bad.Options.Template = "{artist:02} - {title}.{ext}"
+	if _, err := BuildProposal(context.Background(), bad, cat); err == nil {
+		t.Fatal("width on artist accepted")
+	}
+	missingHash := in
+	delete(missingHash.FileHashes, in.Album.Tracks[0].Path)
+	if _, err := BuildProposal(context.Background(), missingHash, cat); err == nil || !strings.Contains(err.Error(), "missing SHA-256") {
+		t.Fatalf("missing track hash error = %v", err)
+	}
+	missingCover := in
+	delete(missingCover.FileHashes, filepath.Join(in.Album.Dir, "cover.jpg"))
+	if _, err := BuildProposal(context.Background(), missingCover, cat); err == nil || !strings.Contains(err.Error(), "cover") {
+		t.Fatalf("missing cover hash error = %v", err)
+	}
+}
+
+func TestRenderTemplateSanitizesAndRejectsDangerousPaths(t *testing.T) {
+	opts := DefaultNamingOptions()
+	toks := map[string]string{
+		"artist": "A/B", "album": " .. ", "year": "2026",
+		"track": "3", "disc": "", "title": "x:*?\"<>|. ", "ext": "m4a",
+	}
+	got, err := renderTemplate(opts.Template, toks, opts)
+	if err != nil {
+		t.Fatalf("renderTemplate: %v", err)
+	}
+	if got != "A_B/2026 - Unknown/03 - x_______.m4a" {
+		t.Fatalf("sanitized path = %q", got)
+	}
+	// Trailing dots/spaces trimmed; ".." becomes placeholder (never traversal).
+	got, err = renderTemplate("{artist}/{album}/{title}.{ext}", map[string]string{
+		"artist": "歌手", "album": "..", "title": ". .", "ext": "flac",
+	}, opts)
+	if err != nil {
+		t.Fatalf("renderTemplate dots: %v", err)
+	}
+	if got != "歌手/Unknown/Unknown.flac" {
+		t.Fatalf("dots path = %q", got)
+	}
+	// Unmatched brace / empty segment / bad width rejected.
+	for _, tmpl := range []string{"{artist", "artist}/x", "{artist}//{title}", "{track:99} - {title}", "{title:x}", ""} {
+		if _, err := renderTemplate(tmpl, toks, opts); err == nil {
+			t.Fatalf("template %q accepted", tmpl)
+		}
+	}
+	// Width padding and non-numeric fallback.
+	got, err = renderTemplate("{track:03} - {title}", map[string]string{"track": "7", "title": "t"}, opts)
+	if err != nil || got != "007 - t" {
+		t.Fatalf("width pad = %q err=%v", got, err)
+	}
+	got, err = renderTemplate("{track:02} - {title}", map[string]string{"track": "A1", "title": "t"}, opts)
+	if err != nil || got != "A1 - t" {
+		t.Fatalf("non-numeric track = %q err=%v", got, err)
+	}
+	got, err = renderTemplate("{track:02} - {title}", map[string]string{"track": "", "title": "t"}, opts)
+	if err != nil || got != "00 - t" {
+		t.Fatalf("missing track = %q err=%v", got, err)
+	}
+	// Literal backslash / control characters are rejected at template level.
+	for _, tmpl := range []string{`..\{title}`, "{artist}/{title}\x01", `{artist}\{title}`} {
+		if _, err := renderTemplate(tmpl, toks, opts); err == nil {
+			t.Fatalf("forbidden literal template %q accepted", tmpl)
+		}
+	}
+	// canonicalTarget collapses ./ and case for collision checks.
+	if canonicalTarget("./A/B.M4A") != canonicalTarget("a/b.m4a") || canonicalTarget(`a\b.m4a`) != "a/b.m4a" {
+		t.Fatalf("canonicalTarget mismatch: %q / %q", canonicalTarget("./A/B.M4A"), canonicalTarget("a/b.m4a"))
+	}
+}
+
+func TestBuildProposalTrackMismatchNeedsReview(t *testing.T) {
+	dir := "/albums/mix"
+	a := mkTrack(dir, "01.m4a", ".m4a", "A", "宋冬野", "再想想", "2026-06-29", "1", "3")
+	b := mkTrack(dir, "02.m4a", ".m4a", "B", "宋冬野", "再想想", "2026-06-29", "2", "3")
+	c := mkTrack(dir, "03.m4a", ".m4a", "C", "别人", "再想想", "2026-06-29", "3", "3")
+	album := AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []TrackCandidate{a, b, c}}
+	in := baseInput(album)
+	cat := &fakeCatalog{
+		artists: map[string]ArtistLookup{
+			"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野", DisplayName: "宋冬野（民谣）", MatchedVia: "canonical_name"}}},
+		},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "再想想"}}},
+		},
+	}
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if p.Identity.Status != StatusConfirmed {
+		t.Fatalf("identity status = %q, want confirmed (majority is 宋冬野)", p.Identity.Status)
+	}
+	if p.Tracks[0].Status != StatusConfirmed || p.Tracks[1].Status != StatusConfirmed {
+		t.Fatalf("majority tracks = %q/%q, want confirmed", p.Tracks[0].Status, p.Tracks[1].Status)
+	}
+	if p.Tracks[2].Status != StatusNeedsReview {
+		t.Fatalf("mismatching track status = %q, want needs_review", p.Tracks[2].Status)
+	}
+	joinedQ := strings.Join(p.Tracks[2].PendingQuestions, " | ")
+	if !strings.Contains(joinedQ, "不一致") || !strings.Contains(joinedQ, "别人") {
+		t.Fatalf("mismatch questions = %v", p.Tracks[2].PendingQuestions)
+	}
+	if !strings.Contains(strings.Join(p.Tracks[2].Identity.Basis, " | "), "differ from album majority") {
+		t.Fatalf("mismatch basis = %v", p.Tracks[2].Identity.Basis)
+	}
+	if p.Status != ProposalNeedsReview {
+		t.Fatalf("overall status = %q, want needs_review", p.Status)
+	}
+}
+
+func TestBuildProposalMissingArtistKeepsLocalTagNotDisplayName(t *testing.T) {
+	dir := "/albums/missartist"
+	a := mkTrack(dir, "01.m4a", ".m4a", "A", "宋冬野", "再想想", "2026-06-29", "1", "2")
+	b := mkTrack(dir, "02.m4a", ".m4a", "B", "", "再想想", "2026-06-29", "2", "2")
+	album := AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []TrackCandidate{a, b}}
+	in := baseInput(album)
+	cat := &fakeCatalog{
+		artists: map[string]ArtistLookup{
+			"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野", DisplayName: "宋冬野（民谣）", MatchedVia: "canonical_name"}}},
+		},
+		releases: map[string]ReleaseLookup{
+			"再想想\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "再想想"}}},
+		},
+	}
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	tr := p.Tracks[1]
+	if tr.Status != StatusNeedsReview {
+		t.Fatalf("missing-artist track status = %q, want needs_review", tr.Status)
+	}
+	var artistWrite TagWrite
+	for _, tw := range tr.TagWrites {
+		if tw.Field == "Artist" {
+			artistWrite = tw
+		}
+	}
+	if artistWrite.PlannedValue != "宋冬野" {
+		t.Fatalf("Artist tag write = %q, want local tag value 宋冬野 (never display name)", artistWrite.PlannedValue)
+	}
+	if tr.TargetPath != "宋冬野（民谣）/2026 - 再想想/02 - B.m4a" {
+		t.Fatalf("target = %q, want display name in path only", tr.TargetPath)
+	}
+}
+
+func TestBuildProposalEmptyAlbumAndJSONShape(t *testing.T) {
+	in := ProposalInput{Album: AlbumCandidate{Dir: "/empty"}, FileHashes: map[string]string{}, Options: DefaultNamingOptions()}
+	p, err := BuildProposal(context.Background(), in, &fakeCatalog{})
+	if err != nil {
+		t.Fatalf("BuildProposal empty: %v", err)
+	}
+	if p.Tracks == nil || len(p.Tracks) != 0 {
+		t.Fatalf("tracks = %#v, want non-nil empty slice", p.Tracks)
+	}
+	if p.Sources == nil || len(p.Sources) != 0 {
+		t.Fatalf("sources = %#v, want non-nil empty slice", p.Sources)
+	}
+	j, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(j), `"tracks":[]`) || !strings.Contains(string(j), `"sources":[]`) {
+		t.Fatalf("empty slices must render as [] in JSON: %s", string(j))
+	}
+	if p.Status != ProposalNeedsReview {
+		t.Fatalf("empty album status = %q, want needs_review", p.Status)
+	}
+}
+
+func TestBuildProposalLookupErrorsAndInputImmutability(t *testing.T) {
+	in := baseInput(baseAlbum())
+	if _, err := BuildProposal(context.Background(), in, &fakeCatalog{artistErr: errors.New("boom-artist")}); err == nil || !strings.Contains(err.Error(), "lookup artist") {
+		t.Fatalf("artist lookup error = %v", err)
+	}
+	cat := &fakeCatalog{
+		artists:    map[string]ArtistLookup{"宋冬野": {Matches: []ArtistMatch{{ID: "a1", CanonicalName: "宋冬野", MatchedVia: "canonical_name"}}}},
+		releaseErr: errors.New("boom-release"),
+	}
+	if _, err := BuildProposal(context.Background(), in, cat); err == nil || !strings.Contains(err.Error(), "lookup release") {
+		t.Fatalf("release lookup error = %v", err)
+	}
+
+	// Input must not be mutated by proposal building.
+	before := cloneProposalInput(in)
+	if _, err := BuildProposal(context.Background(), in, &fakeCatalog{}); err != nil {
+		t.Fatalf("BuildProposal: %v", err)
+	}
+	if !reflect.DeepEqual(in, before) {
+		t.Fatal("BuildProposal mutated its input")
+	}
+}
+
+func cloneProposalInput(in ProposalInput) ProposalInput {
+	out := ProposalInput{
+		ArchiveRoot: in.ArchiveRoot,
+		Options:     in.Options,
+		FileHashes:  map[string]string{},
+	}
+	for k, v := range in.FileHashes {
+		out.FileHashes[k] = v
+	}
+	out.ExistingTargets = append([]string(nil), in.ExistingTargets...)
+	al := in.Album
+	al.Covers = append([]string(nil), in.Album.Covers...)
+	al.CoverSizes = map[string]int64{}
+	for k, v := range in.Album.CoverSizes {
+		al.CoverSizes[k] = v
+	}
+	al.Skipped = append([]SkippedFile(nil), in.Album.Skipped...)
+	al.Tracks = make([]TrackCandidate, len(in.Album.Tracks))
+	for i, tr := range in.Album.Tracks {
+		cp := tr
+		cp.MissingFields = append([]TagField(nil), tr.MissingFields...)
+		cp.RawTags = map[string]string{}
+		for k, v := range tr.RawTags {
+			cp.RawTags[k] = v
+		}
+		al.Tracks[i] = cp
+	}
+	out.Album = al
+	return out
+}

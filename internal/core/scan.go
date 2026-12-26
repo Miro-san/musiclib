@@ -82,8 +82,8 @@ type TrackCandidate struct {
 // SkippedFile records an entry in the scanned directory that was not treated
 // as an audio track or cover.
 type SkippedFile struct {
-	FileName string
-	Reason   string
+	FileName string `json:"file_name"`
+	Reason   string `json:"reason"`
 }
 
 // AlbumCandidate is the read-only result of scanning one directory.
@@ -93,6 +93,8 @@ type AlbumCandidate struct {
 	// Covers are cover-file base names found in the directory, deterministic
 	// order.
 	Covers []string
+	// CoverSizes maps a cover base name to its size in bytes (read-only scan).
+	CoverSizes map[string]int64 `json:"cover_sizes,omitempty"`
 	// Tracks are audio candidates in deterministic order (by file name).
 	Tracks []TrackCandidate
 	// Skipped lists non-audio, non-cover entries (including subdirectories)

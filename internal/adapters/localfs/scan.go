@@ -86,6 +86,12 @@ func ScanAlbum(ctx context.Context, dir string, prober core.TagProber) (core.Alb
 		}
 		if coverNames[strings.ToLower(name)] {
 			out.Covers = append(out.Covers, name)
+			if fi, ierr := entry.Info(); ierr == nil {
+				if out.CoverSizes == nil {
+					out.CoverSizes = map[string]int64{}
+				}
+				out.CoverSizes[name] = fi.Size()
+			}
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(name))
