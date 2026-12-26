@@ -4,7 +4,8 @@
 - **日期**：2026-12-26
 - **前置**：DEV-005 已合并（PR #1，merge commit `ecbcfc6f00e6e23bf04a5bde2ba623d5e78429e0`）；本任务在分支 `feat/DEV-005a-backup-wiring` 上开发，独立 PR（不合并）
 - **实现 commit**：`a80e879c4dce24133424697b9476c7bf61234409`（`feat(storage): DEV-005a OpenWithBackup default backups/ wiring, fail-closed dir check, same-second retry`）
-- **状态**：实施完成；Leader 复核通过；PR #3 保持 OPEN 等 Miro 复审
+- **文档 commit**：`f94db2735a5f8faf326cfe3edc0996b1eaf7ab2b`（报告/任务卡/README/真实闭环设计草案）
+- **merge commit / 状态**：`4a5d475e71b9e527484596b6bf5fcc05132fb66d`（2026-12-26 PR #3 合并，base `50ba367`）；DEV-005a **Done**
 
 ## 1. 变更文件
 
@@ -82,4 +83,27 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build ./...  → 成功
 
 ## 7. 待复审事项
 
-- 请 Miro 确认可合并；合并前 PR 保持 OPEN 不合并。
+- （已关闭）Miro 13:50 邮件确认收到完整增量 Diff 并完成独立静态复审：核心接线、fail-closed、同秒冲突与测试设计未发现合并阻塞项；Owner 批准合并（要求合并前核对 head = `f94db27`、工作区干净、无新未审代码、无冲突）。合并前核对通过；PR #3 于 2026-12-26 合并，merge commit `4a5d475e71b9e527484596b6bf5fcc05132fb66d`。
+
+## 8. 独立复审结论、安全边界答复与合并记录（2026-12-26）
+
+- **复审结论**：Miro 13:50 邮件——独立静态复审未发现合并阻塞项（范围 `50ba367..f94db27`，13 files；Diff 以纯文本 3 段补交）；要求合并前核对 PR head=`f94db27`、工作区干净、无新未审代码、无冲突并保留测试证据。Leader 合并前核对：`MERGEABLE`/`CLEAN`、head `f94db27`、base `50ba367`、worktree 干净；`gofmt` 空、`go vet` 过、`go test ./... -count=1` 通过；全部满足后合并。
+- **合并**：PR #3 → merge commit `4a5d475e71b9e527484596b6bf5fcc05132fb66d`（main）；`feat/DEV-005a-backup-wiring` 分支保留。
+
+### 8.1 安全边界 1：`backups/` 的 `os.Stat` 跟随符号链接
+
+- **现状**：`open_backup.go:85` 使用 `os.Stat(backupDir)`（跟随符号链接）判断存在且为目录；`backups` 可以是指向其他目录的符号链接（目标非目录则 fail-closed）。这是**有意的部署灵活性**（允许把备份目录放到另一挂载点），非缺陷。
+- **受控单用户部署前提**：数据库目录、`backups` 及符号链接目标由服务用户独占（无组/其他写权限，建议 0700/0750）；不向不可信进程暴露该目录；`backups` 与 DB 目录在同一文件系统（硬链接要求，否则发布阶段 `os.Link` 返回 EXDEV 明确失败）。
+- **覆盖/越界风险评估**：备份名由 `BackupFileName` 生成、目标存在必 `EEXIST`（`backup.go:163` `os.Link`）拒绝，不存在借符号链接覆盖已有文件的路径；私有临时目录固定在 DB 目录内创建，跨文件系统时 `os.Link` 直接失败（不降级复制/覆盖）；除私有临时目录外不写任何其他路径。能替换 `backups` 符号链接者需先有 DB 目录写权限，属部署完整性威胁，非本接口新增。
+- **严重程度与建议**：低（可接受的部署前置条件，不阻塞合并）。最小处理建议：维持现状 + 文档写明前提（本节 + README）；若后续需加固（可选、非本轮）：`os.Lstat(backupDir)` 要求 `ModeDir`（拒绝符号链接），或提供显式配置项允许外部备份目录。本轮不改代码以保持已审范围。
+
+### 8.2 安全边界 2：同秒重试期间另一进程完成迁移
+
+- **代码依据**：`open_backup.go:100` 每轮重试前重读 `readSchemaVersion`；`migrate_backup.go:41` `MigrateWithBackup` 先 `planMigrations`，无待迁移直接返回 nil（不建备份不迁移）；`migrate.go:347/370` `applyPending` 在 `BEGIN IMMEDIATE` 后**锁内重新 `planMigrations`**，锁内 pending 为空 → 回滚返回 nil（no-op）；整批迁移单事务原子提交。
+- **推演**：
+  1. 另一进程在等待窗口完成整批迁移 → 本轮 `readSchemaVersion` 读新版本、`MigrateWithBackup` 计划为空 → 不建备份、不重复迁移，返回成功（库确已处于目标版本，非误报）；`TestMigrateConcurrentAppliesOnce` 证明并发 Migrate 只应用一次。
+  2. 另一进程在 A 的 VACUUM/验证期间迁移 → 快照与源不一致 → `ErrBackupVerificationFailed`（保守失败，fail-closed，不发布未验证备份、不迁移）。
+  3. 另一进程在 A 的备份验证通过后、A 的 `applyPending` 前迁移 → A 的快照是迁移前状态的有效快照（保留，D2 不自动删），A 锁内发现无待迁移 no-op 成功；结果为多一份有效旧快照。
+  4. 不可能出现"迁移一半"：整批单事务原子（`TestB4MultiMigrationBatchAtomic` 证明 002 成功 003 失败整体回滚）。
+- **结论**：不会重复迁移、不会误报成功、不会产生错误命名或覆盖的备份；最坏结果为保守失败或额外保留一份真实快照。记录为已知并发限制，不阻塞合并；本轮不改代码。
+- **测试依据**：`TestMigrateConcurrentAppliesOnce`、`TestB4MultiMigrationBatchAtomic`、`TestOpenWithBackupSameSecondCollisionRetriesNextSecond`、`TestOpenWithBackupMultiStepPendingBacksUpPreVersion`、`TestOpenWithBackupBackupFailureNotRetriedAndFailsClosed`。
