@@ -71,7 +71,9 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
   - [docs/design/REAL-LOOP-SLICE.md](docs/design/REAL-LOOP-SLICE.md)
   - [docs/design/REAL-LOOP-DECISIONS.md](docs/design/REAL-LOOP-DECISIONS.md)
   - [docs/design/R-003-IMPLEMENTATION-PLAN.md](docs/design/R-003-IMPLEMENTATION-PLAN.md)
-  - [docs/design/R-01-R-02-DESIGN-PROPOSAL.md](docs/design/R-01-R-02-DESIGN-PROPOSAL.md)（架构边界：Core vs 外挂/防肿 + R-01 收藏口径 / R-02 版本身份边界合并讨论稿，**未批准**，待 Owner 拍板）
+  - [docs/design/R-01-R-02-DESIGN-PROPOSAL.md](docs/design/R-01-R-02-DESIGN-PROPOSAL.md)（设计讨论稿 v0.3：架构边界 Core vs 外挂/防肿 + R-01 收藏口径/数字副本模型 + R-02 版本身份边界；**未批准**，待 Owner 拍板）
+  - [docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md](docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md)（PRODUCT/ARCHITECTURE 拟更新条款，含**架构技术债 TD-1–TD-4 偿还计划**；**未应用**，待 Owner 批准）
+  - [docs/design/R-003b-IMPLEMENTATION-PLAN.md](docs/design/R-003b-IMPLEMENTATION-PLAN.md)（R-003b 详细方案草案：CLI、pending Release、重复收藏确认/重放、事务幂等、审计表/迁移 002、测试门禁；**未授权实现**）
 - 任务卡（`docs/tasks/`）：R-001 扫描、R-002 提案、R-003 审批（R-003a Done / R-003b 未授权）、R-004 归档复制（未授权）、R-005 标签写入（未授权）、R-006 易用性复核（草案）；以及历史 DEV-003R2/DEV-004/DEV-005/DEV-005a
 - 验收报告（`docs/reports/`）：R-001、R-002、R-003a（最新）、DEV-005a 等
 - 历史架构设计（`docs/design/DEV-003-*.md`）
