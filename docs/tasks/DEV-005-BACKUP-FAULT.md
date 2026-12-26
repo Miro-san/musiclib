@@ -129,4 +129,12 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 
 小瑕疵（非阻塞，DEV-005a 顺手修）：backup.go L52 注释仍写"目录策略待 Owner 批准"，实际 D1 已在 c96f5ef 批准。
 
-结论：**Leader 评审通过**。按 Owner 邮件要求，本卡保持 **Awaiting Owner/Copilot Review**，不标 Done、不进入 DEV-006；等待 Owner 触发外部评审。后续小型补充任务 DEV-005a：D1 已批准的 `backups/` 默认目录自动快照接线（含同秒命名冲突处理）＋上述注释修正。
+结论：**Leader 评审通过**。按 Owner 邮件要求，本卡保持 **Awaiting Owner/Copilot Review**，不标 Done、不进入 DEV-006；等待 Owner 触发外部评审。后续小型任务 DEV-005a：D1 已批准的 `backups/` 默认目录自动快照接线（含同秒命名冲突处理）＋上述注释修正。
+
+## 外部评审交接记录（2026-12-26，依据 Owner 11:08 邮件）
+
+- 交接报告：`docs/reports/DEV-005-HANDOFF.md`（commit `a7663c8`）——完整 commit SHA、Diff 位置、门禁与 47 项关键场景测试实际输出、T1–T5/B1–B3 正反例断言要点、待审问题。
+- GitHub remote：`origin = https://github.com/Miro-san/musiclib.git`（原无 remote，新增未覆盖）；gh 账号 Miro-san 认证正常，`git ls-remote` exit 0；远程 PRIVATE、空仓库、无分支/保护规则、无冲突。
+- 推送前扫描：全部历史 116 个 blob 逐一检查，密钥/token/音乐文件/数据库/二进制 **0 命中**。
+- **尚未 push**（按 Owner 指令待明确授权）；后续按开发分支 + PR 交付，main 不直接日常开发，PR 不自动合并。
+- DEV-005a 按 Owner 指令暂缓，等 Copilot 外部评审后再派 Worker；不开始 DEV-006；Q2/Q4/Q5/Q7 不自行冻结。
