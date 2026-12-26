@@ -1,7 +1,7 @@
-# R-003b 最终实施任务卡：用户显式“加入收藏”最小闭环（v0.2 整改修订·待最终复审·未授权实现）
+# R-003b 最终实施任务卡：用户显式“加入收藏”最小闭环（v0.3 二轮整改·待最终复审·未授权实现）
 
-- **状态**：**v0.2 待最终复审；未授权实现、未授权执行迁移 `002`、未授权合并实现 PR**（Miro 19:54 Approved with Changes；Miro 21:29《ML-A/B/C 复审结论与 R-003b 最后整改项》Changes Requested 的 5 项已在 v0.2 关闭，待最终复审；实现与迁移须另行明确授权）
-- **版本**：v0.2（2026-12-26）——关闭 5 项整改（§5.1 审计一致性、§5.2 未知提交结果、§5.3 `evidence_json` 合同、§5.5 收藏与归档解耦兼 §2.1、§2.1 退出码兼 §5.4 时间）；记录 D1–D5（§9）；T-C01–T-C26 保持原编号，新增 §7.1 T-C27–T-C30。v0.1 内容保留于共同条款内。
+- **状态**：**v0.3 待最终复审；未授权实现、未授权执行迁移 `002`、未授权合并实现 PR**（Miro 19:54 Approved with Changes；Miro 21:29 Changes Requested 的 5 项已在 v0.2 关闭；Miro 21:46《PR #21 v0.2 正式复审》Changes Requested 的 P1/P2/P2 三个收口点已在 v0.3 关闭；实现与迁移须另行明确授权）
+- **版本**：v0.3（2026-12-26）——关闭 21:46 三点（§5.2 COMMIT 未知结果严格判定合同、§5.1 `collection_items.release_id/kind` 不可变边界、新增 §5.6 `new_pending` 事务顺序）；**SQL 无变化**（沿用 v0.2 最小 Diff，未执行）；新增 T-C31，扩展 T-C27/T-C28；v0.2 的 5 项整改与 D1–D5 保持不变。
 - **日期**：2026-12-26
 - **前置/依据**：`docs/PRODUCT.md`（2026-12-26 R-01/R-02 基线增补，§7.1 收藏入库合同）；`docs/ARCHITECTURE.md`（§2 边界、§3 技术债）；Miro 19:25 / 19:30 / 19:39 / 19:54；R-003a（PR #9 已合并，零写入）与 proposal/v1 兼容必须保持
 - **技术债前置**：TD-1（展示/Shell 迁出 Core）+ TD-3（自动依赖边界检查）已由 PR #16 合入（merge `db171e6`，最终 head `dd7ed01`）并标记 Done，前置已满足；R-003b 实现编码仍需另行授权
@@ -163,21 +163,25 @@ END;
 ```
 - **为何用触发器而非复合 FK**：SQLite 复合 FK 需先在既有 `collection_items` 上新增 `UNIQUE(id, release_id, kind)` 索引并改表引用，超出“只新增 002 审计表”的最小范围；触发器只挂在 002 新表上，提供同等库级兜底。落库后结构计数：表 13、索引 14、触发器 **19**（原 16 + 002 的 2 个 append-only + 本一致性触发器）。
 - **负向测试（授权后实现）**：① SQL 直插 `release_id` 错配 / `claim_kind` 错配（item=physical、审计=digital）/ `collection_item_id` 不存在 → 全部 ABORT，审计 0 行；② 应用层注入错配（测试替身令传入审计的 release_id 或 kind 与 item 不同）→ 返回错误、整事务回滚、0 item/0 audit/0 idem/无新建目录行；③ 正方：匹配时 1/1/1。
+- **`collection_items.release_id` / `kind` 不可变（v0.3 存储层合同）**：首版规则——`collection_items.id`、`release_id`、`kind`、`created_at` 在创建后**不可变**；R-003b 及首版存储层对 `collection_items` 只做 `INSERT`，**绝不 `UPDATE`**（无更新 `release_id`/`kind` 的代码路径）；计数、审计一致性与幂等重放均依赖此不变量。测试须断言：claim 写入前后既有 item 行字段（含 `release_id`/`kind`/`updated_at`）不变；实现代码审计确认写入路径无 `UPDATE collection_items`（grep/审查证据 + 行为测试）。**未来边界**：若后续 slice 需要修改 `release_id`/`kind`，必须另行设计“历史审计一致性维护机制”（如 append-only 更正记录/审计重建 + 独立复审），不得直接 UPDATE；本轮不扩大 002 DDL（不加不可变触发器），只写入存储层合同与测试（T-C27）。
 
-### 5.2 未知提交结果合同（`ErrIdempotencyOutcomeUnknown`，v0.2，拟议）
+### 5.2 未知提交结果合同（`ErrIdempotencyOutcomeUnknown`，v0.3 严格判定，拟议）
 
 > **如实声明**：`main` 当前**不存在** `ErrIdempotencyOutcomeUnknown`（只有 `ErrMigrationOutcomeUnknown`）；现有 `RunIdempotent` 对 COMMIT 错误只做回滚+包装（见 `internal/storage/idempotency.go`）。以下为 R-003b **拟议实现合同（未实现）**，不得描述为已有能力。
 
-- **新增哨兵**：`storage.ErrIdempotencyOutcomeUnknown`（`errors.Is` 可匹配；错误可包住 commit 错误与复核错误）。
-- **COMMIT 失败后的结果复核**（镜像 `internal/storage/migrate.go` 的 `resolveCommitOutcome` 语义）：
-  1. `COMMIT` 报错时连接状态不可信：**销毁连接**（不复用可疑事务连接，沿用 `discardConn` 模式），不把 COMMIT 错误当作已回滚。
-  2. 用脱离调用方取消/超时的受限 context（建议 `context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)`）在池上新连接重读：
-     - 幂等键行存在（`scope="r003b.claim"`, `key=claim_id`, 同 `request_hash`）且对应业务行（`collection_items`/`collection_claim_decisions`）存在 → **提交成功**：返回存储结果，不再次写入；
-     - 幂等键行不存在且业务行未变（无新 item/audit）→ **明确未提交**：返回包装原 commit error 的错误（可重试）；
-     - 复核查询失败/连接错误，或观察到既非前态也非目标态（矛盾）→ 返回 `ErrIdempotencyOutcomeUnknown`，**不宣称成功也不宣称失败**。
+- **新增哨兵**：`storage.ErrIdempotencyOutcomeUnknown`（`errors.Is` 可匹配；错误包住 commit 错误与复核错误）。
+- **COMMIT 报错后的连接/事务隔离（必须）**：
+  1. COMMIT 返回错误时该连接对应事务结果未知：**立即销毁该连接**（关闭且不回池、不再复用；沿用 `discardConn` 模式）；不对可疑连接上的 `ROLLBACK` 结果作任何判定依据（它只在 COMMIT 未生效时成功，不能证明状态）；销毁前不得归还连接池。
+  2. 结果复核只能使用**新连接**（连接池新取）上的**只读**查询（`SELECT`）；复核不得开启写事务、不得写入/修正任何行。
+  3. 复核使用脱离调用方取消/超时的受限 context：`context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)`（与 `migrate.go postCommitVerifyTimeout` 同语义）。
+- **判定规则（严格 fail-closed）**：
+  1. **任何**复核查询返回错误——包括超时/`context.DeadlineExceeded`、`SQLITE_BUSY`/`SQLITE_LOCKED`、驱动/连接错误、扫描或 JSON 解析错误——**一律返回 `ErrIdempotencyOutcomeUnknown`**。**绝不允许**仅因“未查到行”或“查询失败/超时”就判为未提交或已提交。
+  2. **完整提交（仅当全部满足，且复核查询全部成功）**：① `idempotency_keys` 中 `(scope="r003b.claim", key=claim_id)` 行存在且 `request_hash` == 提案 hash，`response_json` 可解析出 item id / audit id（或 `entity_id` 即 item id）；② `collection_items` 存在该 item id，且其 `release_id`、`kind` 与 claim 一致；③ `collection_claim_decisions` 恰有 1 行 `collection_item_id` = 该 item id，且 `claim_id`/`proposal_id`/`request_hash`/`release_id`/`claim_kind` 与提案/claim 一致；④ 不存在矛盾迹象（见第 4 项）。→ 判定**完整提交**，返回存储结果，不再次写入。
+  3. **明确未提交（仅当全部满足，且复核查询全部成功、无错误/超时/BUSY）**：① 无 `(scope,key)` 幂等行；② 无 `collection_claim_decisions` 行匹配 `claim_id` 或 `proposal_id`；③ 无 `collection_items` 行对应本次计划 item（按计划 item id 或提案/证据中的预期标识）；④ `new_pending` 路径无本次新建的 Artist / pending Release / `release_artists` 行（按写入前记录的前态快照/预期 ID/唯一标记核对）；⑤ 无任何矛盾迹象。→ 判定**明确未提交**，返回包装原 commit error 的错误（可重试）。
+  4. **矛盾状态（任一项成立即 `ErrIdempotencyOutcomeUnknown`，不修复、不删行）**：幂等行存在但 `request_hash` 不同；幂等行存在但缺 item 或缺 audit；有 audit 行无 item 行；有 item 行无 audit 行；存在多于 1 个相关幂等行/审计行；item 的 `release_id`/`kind` 与 claim 或 audit 不一致；`new_pending` 仅存在半套目录行（如只有 Release 无 item/audit）；行内容与提案快照不符；复核查询返回错误/超时/BUSY/连接失败。
 - **CLI**：`ErrIdempotencyOutcomeUnknown` → **退出 5**；stderr「提交结果未知，请勿更换提案重试；可用同一提案重试或核对备份」；**不自动重试**、**不自动生成新 `claim_id`/新提案**。
-- **同提案重试策略**：用**同一提案文件、同一 `--confirm-hash`** 重跑 `apply --approve`：首次已提交 → 命中幂等键返回 `Replayed` 原 CollectionItem/audit ID、不新增行；首次未提交 → 正常写入一次；最终恒 1 item / 1 audit / 1 idempotency。更换提案（新 claim_id）不是系统行为，也不建议作为“修复”。
-- **测试 seam 与验证（授权后）**：storage 增加未导出 hook（仿 `migrationCommitHook`/`migrationRollbackHook`，仅测试用、串行不并行），如 `idempotencyCommitHook`；故障注入三类：① COMMIT 报错但已落盘（复核见目标态→成功）；② COMMIT 报错且确认未落盘（复核见前态→包装 commit error）；③ COMMIT 报错且复核失败/不可判定（→ `ErrIdempotencyOutcomeUnknown`）。**跨重启验证**：未知结果后关闭并重开 DB，用同一提案重试，断言最终 1 item/1 audit/1 idem、无重复审计。
+- **同提案重试与跨重启**：用**同一提案文件 + 同一 `--confirm-hash`**（`claim_id`、`request_hash` 不变）重跑 `apply --approve`；行为不依赖进程内存：已提交 → 命中幂等键返回 `Replayed` 原 CollectionItem/audit ID、不新增行；未提交 → 正常执行一次；**关闭并重开 DB（跨重启）后重试与进程内一致**；最终恒 1 item / 1 audit / 1 idempotency。更换提案（新 `claim_id`）属新请求，不是系统自动行为，也不是“修复”手段。
+- **测试 seam 与矩阵（授权后）**：storage 增加未导出 hook（仿 `migrationCommitHook`/`migrationRollbackHook`，仅测试用、串行不并行），如 `idempotencyCommitHook` / 复核失败注入；三类故障注入 + 矛盾状态必须全部列入测试（T-C28）：① COMMIT 报错但已提交（完整目标态 → 成功返回）；② COMMIT 报错、复核成功且完整前态（→ 包装 commit error，可重试）；③ COMMIT 报错且复核查询超时/错误/`SQLITE_BUSY`（→ unknown，不得判未提交）；④ 幂等行存在但缺 item（→ unknown）；⑤ 幂等行存在但 `request_hash` 不同（→ unknown）；⑥ 幂等行缺失但存在 audit 行（→ unknown）；⑦ `new_pending` 半套目录行（→ unknown）；⑧ item 的 `release_id`/`kind` 与 audit 不一致（→ unknown）。每类后：同提案同 hash 重试 + 关闭重开 DB 跨重启重试；断言成功类恰 1 item/1 audit/1 idem、已提交重试为 Replayed 原 ID 不新增、unknown 经核对未提交后重试→1/1/1、无重复审计。
 
 ### 5.3 `evidence_json` 审计证据合同（`evidence/v1`，v0.2）
 
@@ -230,6 +234,21 @@ END;
 - **R-003a 兼容（无 `--collect`，proposal/v1）**：行为、摘要、输出、退出码逐字节不变；仍要求 `archive_root` 非空（为空 → 退出 4，同现有 `internal/app/apply.go`）；目标冲突/缺失归档根 → 4；v1 哈希金值回归（T-CX-02/T-C22）不得因 v2 字段追加改变。
 - **退出码小结**：用法/参数（年份确认 flag 缺失/空白/自相矛盾等）→ 2；完整性/源文件/归档冲突/目录状态或证据冲突 → 4；未知提交结果/IO/环境 → 5；缺/错 `--confirm-hash` → 3（既有规则不变）。
 
+### 5.6 `new_pending` 路径事务顺序与回滚（v0.3，按 Miro 21:46 P2）
+
+- **前提**：`--new-release` 的 `release_resolution="new_pending"`；新建 Release 在写入前**没有 ID**，因此在 plan 阶段固定 `existing_count_at_plan=0`、`intent=initial`、`claim_ordinal=1`（plan 语义：新建 Release 后其同类收藏计数必为 0；`--new-release` 不得与 `--another-copy` 组合，若组合 → plan 退出 2）。
+- **同一写事务内的执行顺序（必须）**：
+  1. 校验：提案完整性/状态/确认哈希；claim 字段一致性（`release_resolution=new_pending`、`existing_count_at_plan=0`、`intent=initial`、`claim_ordinal=1`）；`--new-release` 语义。
+  2. 目录重读：确认不合并/不引用任何既有候选或既有 pending Release（既有 Release/Artist 行字段与状态不变）。
+  3. 创建必要目录实体：Artist（本地标签无匹配时，按 R-002 规则）→ 新建 `releases`（`status='pending_confirmation'`、`year_precision='unknown'`、`label/catalog_number/barcode/country/format` 为 NULL、`notes` 标明本地新建来源）→ `release_artists`（`credited_name` 为本地 Artist 标签）；取得新 `release_id`。
+  4. **确认新 Release 的同类收藏计数 == 0**：`SELECT COUNT(*) FROM collection_items WHERE release_id=? AND kind=?` 必须为 0，且 == `existing_count_at_plan`；否则错误回滚。
+  5. 插入 `collection_items`（新 `release_id`、kind、可选 acquisition 字段或 NULL、`version=1`）。
+  6. 按 §5.1 回读校验 item 的 `release_id`/`kind` 与 claim 一致。
+  7. 插入 `collection_claim_decisions`（`release_resolution='new_pending'`、`edition_evidence_level='new_local_pending'`、`evidence_json` 按 §5.3：`selection_mode="new_local"`、`release_snapshot` 为新 Release 快照、`ignored_candidates` 含被忽略候选或 `[]`）。
+  8. 写 `idempotency_keys` 行并 COMMIT（按 §5.2 处理 COMMIT 错误/未知结果）。
+- **失败回滚（硬要求）**：任一步失败 → 整个事务 rollback，**不留下**新建 Artist、pending Release、`release_artists`、item、audit、idempotency 任何半条（含仅创建了 Release 但未插入 item 的情况）；不存在“先建 pending Release 再失败留下孤儿”的路径；同一提案重放不新建第二个 Release；**跨重启未知结果重试同样按 §5.2 判定，禁止重复创建 Release/Artist**。
+- **测试**：新增 T-C31（见 §7.1）——成功路径断言各方计数与关联；在“创建 Release 后、插 item 前”“插 item 后、插 audit 前”等注入失败 → 0 Artist(若新建)/0 新 Release/0 release_artists/0 item/0 audit/0 idem；重放不新增第二个 Release。
+
 ## 6. 迁移 002：拟议 SQL 与验证/恢复方案
 
 ### 6.1 待审 SQL（未执行、未放入 migrations）
@@ -240,6 +259,7 @@ END;
 - 仅 2 处改动（均在 002 文本内）：（a）`evidence_json` 列 CHECK 由 `length(trim(evidence_json)) > 0` 改为 `json_valid(evidence_json) AND json_type(evidence_json) = 'object'`；（b）文件末尾追加 1 个 `BEFORE INSERT` 触发器 `trg_collection_claim_decisions_item_consistency`（见 §5.1）。
 - 不变项：表/字段/其他 CHECK/UNIQUE/FK RESTRICT、2 个索引、2 个 append-only 触发器均不变；**不改 `001_initial.sql`、不改 `collection_items`、不加复合 FK/索引**。
 - 落库后结构计数：表 13、索引 14、触发器 **19**（原 16 + 002 的 2 append-only + 1 一致性）；T-C23/T-CX-07 的断言计数同步为 13/14/19。
+- **v0.3 说明（Miro 21:46 P1/P2/P2 收口）**：本轮**无 SQL 变化**——沿用上述 v0.2 最小 Diff（`evidence_json` CHECK 改 `json_valid/json_type` + 追加一致性触发器）；不扩大 002 DDL；仍**未执行、未放入 `internal/storage/migrations/`**。
 
 ### 6.2 验证计划（授权后实施）
 
@@ -293,10 +313,11 @@ END;
 
 | 编号 | 场景 | 预期结果 |
 | --- | --- | --- |
-| T-C27 | 审计一致性（§5.1）：`collection_claim_decisions.release_id`/`claim_kind` 必须与所引用 `collection_items` 一致 | 存储层同事务回读校验失败即回滚零写入（0 item/0 audit/0 idem/无新建目录行）；SQL 直插 `release_id` 错配、`claim_kind` 错配（item=physical、审计=digital）、item 不存在 → 002 一致性触发器 ABORT、审计 0 行；匹配时 1/1/1 |
-| T-C28 | 未知提交结果合同（§5.2，`ErrIdempotencyOutcomeUnknown`，拟议） | commit hook 三类注入：① 报错但已落盘→复核见目标态→成功返回；② 报错且确认未落盘→包装 commit error（可重试）；③ 复核失败/不可判定→`ErrIdempotencyOutcomeUnknown`；CLI exit 5、不自动重试、不生成新 `claim_id`/提案；同提案同 hash 重试（含关闭重开 DB 跨重启）恒 1 item/1 audit/1 idem、无重复审计 |
+| T-C27 | 审计一致性（§5.1）：`collection_claim_decisions.release_id`/`claim_kind` 必须与所引用 `collection_items` 一致，且 `collection_items.release_id/kind` 创建后不可变 | 存储层同事务回读校验失败即回滚零写入（0 item/0 audit/0 idem/无新建目录行）；SQL 直插 `release_id` 错配、`claim_kind` 错配（item=physical、审计=digital）、item 不存在 → 002 一致性触发器 ABORT、审计 0 行；匹配时 1/1/1；**不可变边界**：claim 写入路径对 `collection_items` 只 INSERT 不 UPDATE，既有 item 行字段（含 release_id/kind/updated_at）写入前后不变，代码审计无 `UPDATE collection_items`；未来若需变更 release_id/kind 须另设历史审计一致性维护机制（本轮不加 DDL） |
+| T-C28 | 未知提交结果严格判定（§5.2，`ErrIdempotencyOutcomeUnknown`，拟议） | **连接隔离**：COMMIT 报错立即销毁连接、不复用、不采信可疑连接上的 ROLLBACK；复核只用**新连接只读 SELECT**（5s `WithoutCancel`）。**判定（fail-closed）**：任何查询错误/超时/`SQLITE_BUSY`/连接失败 → unknown（不得判未提交）；仅当全部查询成功且**完整目标态**（幂等行同 `request_hash` + item 的 `release_id/kind` 一致 + 恰 1 行 audit 一致）→ 成功返回；仅当全部查询成功且**完整前态**（无幂等行/无 audit/无计划 item/`new_pending` 无新建目录行）→ 包装 commit error（可重试）；**矛盾状态**（幂等行缺 item、hash 不同、有 audit 无 item、有 item 无 audit、多行、item 与 audit 不一致、`new_pending` 半套目录行）→ unknown，不修复不删行。测试：commit hook 三类注入 + 矛盾矩阵 ④–⑧（见 §5.2）；CLI exit 5、不自动重试、不换 `claim_id`；同提案同 hash 重试 + 关闭重开 DB 跨重启一致，最终恒 1 item/1 audit/1 idem、无重复审计 |
 | T-C29 | `evidence_json` 合同（§5.3，`evidence/v1`） | 正向：最小必填键齐全、层级映射正确（4 条路径）、`ignored_candidates` 为 `[]`、无绝对路径/home/归档根、`decided_by="owner-cli"`、UTC RFC3339；负向：非法 JSON、非对象、缺键、未知顶层键、非法枚举、`ignored_candidates:null`、`file_name` 含 `/` 或 `..`、含 home 路径 → 写入前校验拒绝或直连 SQL CHECK（`json_valid`/`json_type`）失败 |
 | T-C30 | 收藏与归档解耦（§5.5）+ R-003a v1 兼容 | `plan --collect` 省略 `--archive-root` 成功且不计算归档预览；claim `apply` 始终校验源 SHA-256（改源→exit 4 零写入）；`archive_root` 为空跳过归档根/目标冲突检查并摘要明示“未提供归档根：跳过归档目标冲突检查（仅登记收藏账本，不复制文件）”；`archive_root` 非空且缺失/冲突→exit 4；R-003a v1 无 `--collect` 路径行为/摘要/退出码/哈希逐字节不变（空 `archive_root` 仍 exit 4） |
+| T-C31 | `new_pending` 路径事务顺序与回滚（§5.6，v0.3） | 成功：同一写事务内按顺序创建必要 Artist→pending Release→`release_artists`→确认新 Release 同类计数==0==`existing_count_at_plan`→插入 item→回读校验→插入 audit→幂等行→提交；既有候选/既有 Release/Artist 字段与状态不变；摘要提示“可能存在同名待确认记录”；失败注入（建 Release 后/插 item 后/插 audit 前等）→ 整事务回滚：0 新 Release、0 `release_artists`、0 item、0 audit、0 idem（新建 Artist 也回滚为 0）；同提案重放/跨重启重试不新建第二个 Release/Artist |
 
 ## 8. 验收标准与门禁
 
@@ -304,8 +325,9 @@ END;
 - 重放返回原 CollectionItem ID；有意第二份必须新提案（`--another-copy`）+ 新 `claim_id`/hash + 再次人工批准；不出现未确认重复。
 - 新本地 Release 一律 pending_confirmation；不自动升级 confirmed；pending 关联需显式选择；年份不一致需显式确认+理由并记录。
 - 审计仅 append-only（触发器拒绝 UPDATE/DELETE），与业务行同事务；不复用 `identity_decisions`；失败无半条。
-- **审计一致性（v0.2，§5.1）**：审计行 `release_id`/`claim_kind` 必须与其 `collection_items` 行一致——同事务回读校验 + 002 一致性触发器兜底；负向测试（SQL 直插错配/不存在 item、应用层注入错配回滚）全过。
-- **未知提交结果（v0.2，§5.2，拟议合同）**：`ErrIdempotencyOutcomeUnknown` 三类故障注入与跨重启重试测试通过；CLI exit 5、不自动重试、不换 `claim_id`；同提案重试最终恰 1 item/1 audit/1 idem。
+- **审计一致性（v0.2/v0.3，§5.1）**：审计行 `release_id`/`claim_kind` 必须与其 `collection_items` 行一致——同事务回读校验 + 002 一致性触发器兜底；负向测试（SQL 直插错配/不存在 item、应用层注入错配回滚）全过；**`collection_items.release_id`/`kind` 创建后不可变**（R-003b 只 INSERT 不 UPDATE，既有 item 不变；未来变更须另设历史审计一致性维护机制）。
+- **未知提交结果（v0.3，§5.2，拟议合同）**：连接隔离（COMMIT 报错即销毁连接、不复用）+ 新连接只读复核（5s `WithoutCancel`）；任何查询错误/超时/BUSY/连接失败 → `ErrIdempotencyOutcomeUnknown`，不得仅凭未查到判未提交；完整目标态→成功、完整前态→包装 commit error、矛盾状态→unknown；CLI exit 5、不自动重试、不换 `claim_id`；三类故障注入 + 矛盾矩阵 + 同提案重试 + 跨重启验证全过（T-C28）。
+- **`new_pending` 事务顺序（v0.3，§5.6）**：`existing_count_at_plan=0` 的新建 Release 路径在同一写事务内按“建 Artist→建 pending Release→release_artists→确认新 Release 同类计数==0→item→回读校验→audit→idem→提交”执行；任一步失败整事务回滚，无 Artist/Release/release_artists/item/audit/idem 半条；重放/跨重启不新建第二个 Release（T-C31）。
 - **`evidence_json` 合同（v0.2，§5.3）**：`evidence/v1` 最小必填键、层级映射、`json_valid`/`json_type` CHECK、路径脱敏与负向测试全过；`decided_by="owner-cli"`、时间为 UTC RFC3339。
 - **收藏与归档解耦（v0.2，§5.5）**：claim apply 始终校验源 SHA-256；仅 `archive_root` 非空时检查归档根/目标冲突；为空不阻止登记并摘要明示；R-003a v1 路径/输出/退出码/哈希不变。
 - **年份不一致退出码（v0.2）**：缺/空白/自相矛盾参数 → plan exit 2（零写入不落 `--out`）；apply 阶段状态/证据冲突 → exit 4 零写入。
@@ -324,4 +346,4 @@ END;
   - **D4** R-003b 业务实现与迁移 002 尚未授权；ML-D 继续 blocked；完成 ML-A 修订与最终复审后再决定是否授权实现及仅合成/测试库的迁移演练；真实目录库迁移必须另行批准。
   - **D5** 首版 digital claim 只登记独立拥有事实（≠数字副本/备份）；新建 pending Release 不自动去重合并，但摘要必须提示“可能存在同名待确认记录”。
   - 003 前向补偿迁移仅作为未来需单独审批的恢复选项，不预先承诺可无损撤销。
-- **仍待 Owner/Copilot 最终确认**：v0.2 修订本身（5 项整改关闭）与 D3 的 002 SQL 最小 Diff；以及 D4 的实现/迁移授权决定。除此之外，参数命名、幂等键、退出码 2/4 划分、evidence 结构、归档根策略均已冻结，不再作为未决项。
+- **仍待 Owner/Copilot 最终确认**：v0.3 修订（21:46 三点收口：§5.2 严格判定、§5.1 不可变边界、§5.6 `new_pending` 顺序；SQL 无变化，沿用 v0.2 最小 Diff）与 D3 的 002 SQL 最小 Diff；以及 D4 的实现/迁移授权决定。除此之外，参数命名、幂等键、退出码 2/4 划分、evidence 结构、归档根策略、审计一致性/不可变边界、new_pending 顺序均已冻结，不再作为未决项。
