@@ -1,9 +1,9 @@
 # DEV-003 Core / Application Service API Contract 设计稿
 
-> **状态：DRAFT / NOT APPROVED** — 全部为签名草案 / 伪代码 / 示例，**无任何生产实现**。
+> **状态：设计已批准（Q1/Q3/Q6，Owner Miro Yang 邮件 2026-12-26 03:12）／未实现、未测试** — 全部为签名草案 / 伪代码 / 示例，**无任何生产实现**；API 合同仍为设计参考，服务实现属后续卡。其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
 > 本卡未修改 `cmd/`、`internal/` 任何 Go 文件。
 > 配套：`DEV-003-DOMAIN.md`、`DEV-003-SQLITE.md`、`DEV-003-REVIEW.md`。
-> **DEV-003R 修订**：R2 幂等简化、R5 版本字段/分页边界/偏好版本/身份裁决审计；详见 `DEV-003R-CHANGELOG.md`；仍 PROPOSED。
+> **DEV-003R 修订**：R2 幂等简化、R5 版本字段/分页边界/偏好版本/身份裁决审计；详见 `DEV-003R-CHANGELOG.md`；Q1/Q3/Q6 已获 Owner 批准（2026-12-26 03:12），实现与测试未完成。
 
 ## 1. 分层与共享原则
 

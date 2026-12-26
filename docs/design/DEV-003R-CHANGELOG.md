@@ -1,8 +1,8 @@
 # DEV-003R 修订变更日志（Core 设计稿）
 
-> **状态：PROPOSED / NOT APPROVED** — 按 Copilot 评审意见（Miro Yang 转达，邮件 2026-12-26 02:51「DEV-003R｜Qwen4-Max Core 设计修订指令」）修订。
+> **状态：设计已批准（Q1/Q3/Q6，Owner Miro Yang 邮件 2026-12-26 03:12）／未实现、未测试** — 本文件记录按 Copilot 评审意见（Miro Yang 转达，邮件 2026-12-26 02:51「DEV-003R｜Qwen4-Max Core 设计修订指令」）所做修订；批准 ≠ 已实现或数据库约束已测试通过，其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
 > 本卡只改设计 Markdown，**不写业务代码、不建/改 DB、不加依赖、不访问真实曲库、不推送远程、不分派 DEV-004**。
-> 基线：修订前 HEAD `16d9ce9e4357f904205d4965050c3b4921726196`（DEV-003 四稿）。修订仍为提案，须经 Copilot 复审 + Owner 批准后方可冻结。
+> 基线：修订前 HEAD `16d9ce9e4357f904205d4965050c3b4921726196`（DEV-003 四稿）。历史修订记录保留；Q1/Q3/Q6 后经 Owner 于 2026-12-26 03:12 邮件批准（设计已批准，未实现、未测试）；勘误见文末。
 
 ## 修订范围
 
@@ -76,10 +76,13 @@
 
 **原问题**：原设计 `recordings.work_id` 单 FK 把 Work↔Recording 冻结为 1:N。一条录音可能涉及多个作品/乐章（组曲、medley），同作品可被多次录音；1:N 无法表达且未来重构成本高。
 
-**修订决定**：未来用 N:M 关联表 `recording_works(recording_id, work_id 可空, position, role)`：
-- `work_id` 可空 = 归属待确认（合法 unknown）；一条录音可 0..N 个作品链接。
+**修订决定**：未来用 N:M 关联表 `recording_works(recording_id, work_id 可空, position, role)`（DDL 形状不变，仅精确措辞，Owner 2026-12-26 方案 A）：
+- **无 recording_works 行** ＝ 该录音暂无作品链接信息（默认状态，unknown）；一条录音可 0..N 个作品链接。
+- **work_id 为 NULL 的行** ＝ 占位槽：该 position 确有作品但尚未识别。
+- **"作品归属 unknown" 的查询口径** ＝ 无行，或全部行的 work_id 均为 NULL。
 - `role` ∈ primary/movement_of/medley_part/arrangement_of/other；组曲层级仍由 `works.parent_work_id` 表达，乐章录音可链接乐章作品 + 可选父组曲。
-- `UNIQUE(recording_id, position)` + 部分唯一 `(recording_id, work_id) WHERE work_id NOT NULL`。
+- `UNIQUE(recording_id, position)` 保证同一录音多个占位行 position 必须不同；NULL 行不参与部分唯一索引 `ux_recording_works_active`（`(recording_id, work_id) WHERE work_id NOT NULL`）。
+- 匹配/统计逻辑不得把 NULL 占位当作"确认无作品"。
 - **P0 仍不建这些表**（仅设计预留）。
 
 **备选**：保留 1:N + 未来迁移到 N:M（需数据迁移、风险高）；或 P0 即建（超范围）。
@@ -100,11 +103,11 @@
 - **版本分离**：`meta.schema_version`（int，DB 迁移版本）与 `meta.contract_version`（semver string，如 "1.0.0"，API 合同版本）独立演进；`ServiceInfo` 增 `ContractVersion`；所有 JSON 示例 meta 补 `contract_version`。
 - **分页边界**：keyset cursor 保证稳定排序 + 同一 id 至多出现一次（不重），但**不提供跨页快照隔离**（membership 可变）；完全一致快照只在单只读事务内（如 GetCollectionStats）。
 - **偏好版本**：`SetArtistDisplayPreference` 同事务递增所属 `Artist.version`（使缓存 ArtistDTO 失效）；`ExpectedVersion` 若提供须等于当前 Artist.version，否则 CONFLICT；偏好+history+version 一个事务。
-- **身份裁决审计**：新增 P0 追加式表 `identity_decisions`（external_identity_id FK RESTRICT、action、provider、entity_type、external_id、internal_id、reason 必填、decided_by、decided_at、证据引用、created_at），与映射变更同事务，禁改删。`LinkExternalRequest` 增 `DecidedBy` 必填。**P0 表数 10→11**（Q1 更新）。
+- **身份裁决审计**：新增 P0 追加式表 `identity_decisions`（external_identity_id FK RESTRICT、action、provider、entity_type、external_id、internal_id、reason 必填、decided_by、decided_at、证据引用、created_at），与映射变更同事务，禁改删。`LinkExternalRequest` 增 `DecidedBy` 必填。**P0 表数 11→12**（Q1 更新；R5 前按物理表计 11 张，新增 identity_decisions 后 12 张；计数口径见文末勘误）。
 
 **备选**：审计复用 external_identities 行内字段（无法承载多次裁决历史）；或推迟到 match_decisions（P0 无审计落点，违背 I6）。
 
-**风险**：新增 identity_decisions 使 P0 表集 +1（需 Owner Q1 批准）；contract_version 治理需在实施卡冻结升级规则。
+**风险**：新增 identity_decisions 使 P0 表集 +1（Q1 已于 2026-12-26 03:12 获 Owner 批准；设计已批准，未实现、未测试）；contract_version 治理需在实施卡冻结升级规则。
 
 **测试**：S20（版本独立）、S21（分页并发边界）、S22（偏好递增 version）、S23（身份链接落审计）。
 
@@ -116,4 +119,13 @@
 
 - 仅改 4 份设计 Markdown + 新增本文件；无 Go/go.mod/go.sum 改动；未执行 SQL/未建 DB/未加依赖/未访问真实曲库/未启动服务/未推送远程/未分派 DEV-004。
 - 只读校验：`gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` 通过（见 REVIEW §8）。
-- 状态 **PROPOSED / NOT APPROVED**；"Leader 提交" ≠ "Owner 已批准"。待 Copilot 复审 + Owner 对 Q1（11 表）/Q3（N:M）/Q6（方案 B）等批准后方可冻结。
+- 状态：**Q1（12 表）/Q3（N:M）/Q6（方案 B）已获 Owner（Miro Yang）邮件 2026-12-26 03:12 批准／未实现、未测试**；批准 ≠ 已实现、已测试通过或全部细节已冻结；DDL 由 DEV-004 落地，实现与测试属后续卡；其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
+
+---
+
+## 勘误（2026-12-26，依据 Owner 邮件 2026-12-26 03:12）
+
+- **P0 表数统计修正（11 → 12）**：旧统计把 `display_preferences` 与 `display_preference_history` 合并计为一张（写作 `display_preferences(+history)`），导致少数一张。按统一物理 `CREATE TABLE` 计数口径（含 `schema_migrations`；`display_preference_history` 为独立表，不与 `display_preferences` 合并计数），P0 = **12 张表**：artists, artist_aliases, releases, release_artists, collection_items, display_preferences, display_preference_history, external_identities, source_metadata, identity_decisions(R5), idempotency_keys, schema_migrations。
+- 本文 R5 的旧文 `P0 表数 10→11` 及 Q1 的旧文 `11 表` 已按上述口径修正为 `11→12` / `12 表`；任何历史记录保留原文引用（如 `10→11`、`11 表`）时，须标注为**勘误前口径**（旧口径把 preferences(+history) 合并计为一张，不代表当前统计）。
+- **NULL work_id 语义精确化（方案 A，只改措辞，不改 DDL 形状）**：`recording_works` 的列、可空性、索引、CHECK 均不变；无行 = 该录音暂无作品链接信息（默认状态，unknown）；`work_id` 为 NULL 的行 = 占位槽（该 position 确有作品但尚未识别）；"作品归属 unknown" 查询口径 = 无行，或全部行的 `work_id` 均为 NULL；NULL 行不参与部分唯一索引 `ux_recording_works_active`，允许同一录音多个占位行且 position 必须不同（由 `UNIQUE(recording_id, position)` 保证）；匹配/统计逻辑不得把 NULL 占位当作"确认无作品"。P0 仍不建此表。
+- **批准状态**：Q1/Q3/Q6 已获 Owner（Miro Yang）邮件 2026-12-26 03:12 批准；批准仅指设计获批，**不代表已实现、已测试通过或全部细节已冻结**；API 合同仍为设计参考，服务实现属后续卡。

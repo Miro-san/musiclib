@@ -1,10 +1,10 @@
 # DEV-003 领域模型设计稿
 
-> **状态：DRAFT / NOT APPROVED** — 仅供 Copilot 评审与 Owner（Miro Yang）批准。
-> 本文件不包含任何已实现功能；所有表、关系、规则均为设计提案。
+> **状态：设计已批准（Q1/Q3/Q6，Owner Miro Yang 邮件 2026-12-26 03:12）／未实现、未测试** — 本文件为设计参考；其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
+> 本文件不包含任何已实现功能；所有表、关系、规则均为设计约定，未实现、未测试。
 > 依据：`docs/PRODUCT.md`（v0.5 Markdown 基线，commit `94cd865`）、`docs/ARCHITECTURE.md`、`AGENTS.md`、DEV-003 任务书。
 > 配套文件：`DEV-003-SQLITE.md`（DDL/迁移/驱动）、`DEV-003-API.md`（服务合同）、`DEV-003-REVIEW.md`（不变量追溯/场景矩阵/待批准问题）。
-> **DEV-003R 修订**：已按 Copilot 评审意见修订五项设计风险（R1–R5），详见 `DEV-003R-CHANGELOG.md`；仍为 PROPOSED，未经 Owner 批准。
+> **DEV-003R 修订**：已按 Copilot 评审意见修订五项设计风险（R1–R5），详见 `DEV-003R-CHANGELOG.md`；Q1/Q3/Q6 已获 Owner 批准（Miro Yang 邮件 2026-12-26 03:12），实现与测试未完成。
 
 ## 1. 设计目标与边界
 
@@ -85,7 +85,7 @@
 
 #### Recording（一次具体录音/演绎）
 - 责任：一次录音事件的身份；`title`、`duration_ms?`、`recording_year?` + 精度、`isrc?`（非唯一索引，ISRC 可复用/错配，只作证据）。
-- 关系：Recording ↔ Work **N:M**（经 `recording_works`，`work_id` 可空 = 归属待确认/合法 unknown，一条录音可涉及多个作品/乐章，也可暂不关联作品；R4）；Recording N:M Artist（未来 `recording_artists`，role=performer/conductor/ensemble…）；Recording N:M Release（经 `release_tracks`）。
+- 关系：Recording ↔ Work **N:M**（经 `recording_works`，`work_id` 可空 = 占位槽：该 position 确有作品但尚未识别；无 `recording_works` 行才是暂无作品链接信息（默认 unknown），详见 SQLITE §6；R4）；Recording N:M Artist（未来 `recording_artists`，role=performer/conductor/ensemble…）；Recording N:M Release（经 `release_tracks`）。
 
 #### Track / ReleaseTrack（发行版上的曲目位置）
 - 责任：某 Release 上第几碟第几首；`disc_number`（默认 1）、`position`、`title?`（该发行上的曲目题名，可不同于 Recording 名）、`recording_id?`（**可空 = 录音映射待确认**）、`duration_ms?`。
@@ -141,7 +141,7 @@ erDiagram
 
 ```mermaid
 erDiagram
-    works }o--o{ recordings : "recording_works N:M (work_id nullable=unknown)"
+    works }o--o{ recordings : "recording_works N:M (work_id NULL = placeholder slot)"
     works ||--o{ works : "parent_work_id (optional hierarchy)"
     recordings ||--o{ release_tracks : "1:N (recording_id nullable)"
     releases ||--o{ release_tracks : "1:N CASCADE"
@@ -162,7 +162,7 @@ erDiagram
 | Artist→DisplayPreference | 1:N（多态，触发器校验） | value 必填 | 偏好/历史禁物理删（R1） | P0 |
 | 任意实体→ExternalIdentity | 1:N（多态） | external_id 必填 | 映射 superseded，不物理删 | P0 |
 | 任意实体→SourceMetadata | 1:N（多态） | payload 必填 | 禁止删除（触发器） | P0 |
-| Work↔Recording（recording_works） | N:M | work_id 可空（unknown） | recording CASCADE / work RESTRICT | 设计预留（R4） |
+| Work↔Recording（recording_works） | N:M | work_id 可空（NULL = 占位槽：作品未识别；无行 = 暂无链接信息） | recording CASCADE / work RESTRICT | 设计预留（R4） |
 | Recording↔Release（release_tracks） | N:M | recording_id 可空（unknown） | release CASCADE / recording RESTRICT | 设计预留 |
 | Work→Work（层级） | 自引用 1:N | parent 可空 | SET NULL | 待 Owner 决定 |
 | CollectionItem→File | 1:N | item 必填 | RESTRICT | Slice 3 |
@@ -228,7 +228,7 @@ erDiagram
 | ADR | 决定 | 备选与取舍 |
 | --- | --- | --- |
 | 001 | 内部 PK = UUID v4 TEXT，Go crypto/rand 生成 | ULID（时间有序，需自实现/依赖）；INTEGER（省空间，合并易冲突）→ REVIEW Q2 |
-| 002 | P0 建表 = artists, artist_aliases, releases, release_artists, collection_items, display_preferences(+history), external_identities, source_metadata, identity_decisions(R5), idempotency_keys, schema_migrations（11 表）；Work/Recording/Track/File/Box/Tag/Proposal 只设计不建 | 更激进最小化（连证据/裁决表也推迟）会破坏"来源事实分离/可审计"不变量 → REVIEW Q1 |
+| 002 | P0 建表 = artists, artist_aliases, releases, release_artists, collection_items, display_preferences, display_preference_history, external_identities, source_metadata, identity_decisions(R5), idempotency_keys, schema_migrations（12 表，按物理 CREATE TABLE 计数，含 schema_migrations 与独立的 display_preference_history）；Work/Recording/Track/File/Box/Tag/Proposal 只设计不建 | 更激进最小化（连证据/裁决表也推迟）会破坏"来源事实分离/可审计"不变量 → REVIEW Q1 |
 | 003 | 证据/偏好/映射表用多态 (entity_type, entity_id) + **SQLite 触发器写入时校验**（R3 方案 B）+ 审计查询兜底 | A 每实体专表（FK 最强但表数×3）；C 仅应用层+事后审计（无法阻止孤儿）→ REVIEW Q6 |
 | 004 | 条码是证据不是身份：存 releases.barcode 非唯一 + source_metadata；禁止进 external_identities | 条码当唯一外部 ID 会错误合并不同压制 |
 | 005 | File 单一归属 N:1 Item；跨实例共享留待 file_item_links M:N 扩展 | M:N 现在就建会复杂化计数与删除语义 → REVIEW Q4 |

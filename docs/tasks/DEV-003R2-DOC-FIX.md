@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-003R2
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：Ready
+- **状态**：Review
 - **依据**：Miro Yang 邮件 2026-12-26 03:12《MusicLib｜今日进展总结与明日 DEV-004 决策》§四；Owner 于 2026-12-26 在 Telegram 批准 Q1/Q3/Q6，并选定 NULL work_id 修正方案 A。
 - **前置**：DEV-003R 已提交（4f44de4）。
 
@@ -63,6 +63,6 @@
 
 ## 执行记录（Worker 填写）
 
-- commit hash：
-- 测试命令与结果：
-- 风险与待决事项：
+- commit hash：本次本地提交（不 push；哈希见 Worker 最终回复 / `git log -1`；本报告与任务卡随同该提交写入，写入时无法预知自身哈希）。
+- 测试命令与结果：`gofmt -l .` 无输出（exit 0）；`go vet ./...` 无输出（exit 0）；`go test ./...` → `ok example.com/musiclib/cmd/musiclib (cached)`（exit 0）；`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...` 与 `GOARCH=arm64` 均成功（产物输出到临时目录，未入库）。
+- 风险与待决事项：Q1/Q3/Q6 仅为设计已批准（Owner Miro Yang 邮件 2026-12-26 03:12），未实现、未测试；DDL 由 DEV-004 落地，API 服务实现属后续卡。Q2/Q4/Q5/Q7 仍待 Owner 批准。`recording_works` DDL 形状未改，仅注释/措辞精确化（方案 A）。本卡变更清单中的 `11 表 / 10→11` 字样为勘误前指令原文引用，保留作任务依据；设计文档中旧口径已修正并在 `DEV-003R-CHANGELOG.md` 文末勘误中标注。

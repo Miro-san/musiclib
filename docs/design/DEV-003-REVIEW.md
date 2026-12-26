@@ -1,9 +1,9 @@
 # DEV-003 评审稿：不变量追溯 / 场景矩阵 / 备选与待批准问题
 
-> **状态：DRAFT / NOT APPROVED** — 供 Copilot 评审与 Owner（Miro Yang）批准。
+> **状态：设计已批准（Q1/Q3/Q6，Owner Miro Yang 邮件 2026-12-26 03:12）／未实现、未测试** — 本文档为评审与设计参考；其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
 > **本卡未实现任何业务代码、未加依赖、未建/改真实数据库、未访问真实曲库、未推送远程、未分派 DEV-004。**
 > 配套：`DEV-003-DOMAIN.md`、`DEV-003-SQLITE.md`、`DEV-003-API.md`。
-> **DEV-003R 修订**：已按 Copilot 评审修订 R1–R5（审计不可删/幂等简化/多态触发器/Work-Recording N:M/API 消歧），详见 `DEV-003R-CHANGELOG.md`；仍 PROPOSED，未经 Owner 批准。
+> **DEV-003R 修订**：已按 Copilot 评审修订 R1–R5（审计不可删/幂等简化/多态触发器/Work-Recording N:M/API 消歧），详见 `DEV-003R-CHANGELOG.md`；Q1/Q3/Q6 已获 Owner 批准（Miro Yang 邮件 2026-12-26 03:12），实现与测试未完成。
 
 ## 1. 基线核实记录（只读，实际执行）
 
@@ -65,7 +65,7 @@
 | S21 [P0] | 分页并发边界（R5） | 翻页期间插入/删除行 | keyset 不重；membership 可变（非快照隔离）；统计用单只读事务一致 | — | 不变 | 否 |
 | S22 [P0] | 偏好递增 Artist.version（R5） | SetArtistDisplayPreference | 同事务 Artist.version+1；ExpectedVersion 不匹配→CONFLICT | — | 不变 | 否 |
 | S23 [P0] | 身份链接落审计（R5） | LinkExternalIdentity(reason,decided_by) | 映射+identity_decisions 同事务；审计追加式禁改删 | — | 不变 | 是 |
-| S24 [预留] | 一录音多作品/乐章（R4） | recording_works 多 work_id（medley/组曲） | N:M 关联，work_id 可空=unknown；不冻结 1:N | 否 | 不影响收藏计数 | 是 |
+| S24 [预留] | 一录音多作品/乐章（R4） | recording_works 多 work_id（medley/组曲） | N:M 关联；work_id 为 NULL 的行＝占位槽（该 position 确有作品但尚未识别），无行＝暂无作品链接信息（unknown）；不冻结 1:N | 否 | 不影响收藏计数 | 是 |
 
 **统计口径可区分性验证**（SQLITE §3.3 fixture）：S1+S3 后 `physical=2, distinct_releases=2, digital=1`；S2 后 `audio_files=12` 而前三者不变 → 四个口径互不混淆，满足验收"能算出不同结果"。
 
@@ -82,7 +82,7 @@
 | 主题 | 推荐 | 备选 | 取舍理由 |
 | --- | --- | --- | --- |
 | 内部 ID | UUID v4 TEXT（crypto/rand） | ULID（时间有序）/ INTEGER 自增 | 零依赖、合并安全；个人规模 TEXT 开销可忽略（Q2） |
-| P0 表集 | 11 表（含证据/幂等/身份裁决支撑，R5） | 极简 5 表（推迟证据/裁决表） | 推迟会破坏 I4/I6/I8（Q1） |
+| P0 表集 | 12 表（按物理 CREATE TABLE 计数，含 schema_migrations 与独立的 display_preference_history；含证据/幂等/身份裁决支撑，R5） | 极简 5 表（推迟证据/裁决表） | 推迟会破坏 I4/I6/I8（Q1） |
 | 证据/偏好/映射引用 | 多态 + **SQLite 触发器写入时校验**（R3 方案 B）+ 审计兜底 | A 每实体专表（强 FK）；C 仅应用层+事后审计 | B 在写入时阻止孤儿且不表数×3；C 无法阻止孤儿（Q6） |
 | 条码 | 证据（releases.barcode 非唯一） | 当唯一外部身份 | 条码可跨压制复用，当身份会错误合并（ADR-004） |
 | File 归属 | N:1 单一归属 | M:N file_item_links | 当前场景单归属足够且计数最简；跨实例共享留待扩展（Q4） |
@@ -96,10 +96,10 @@
 
 ## 6. Owner 待批准选择题（推荐值 / 影响 / 风险）
 
-> 以下均为**未决**，需 Owner 明确批准后才可冻结为 Architecture Decision / frozen contract。
+> Q1/Q3/Q6 已获 Owner（Miro Yang）邮件 2026-12-26 03:12 批准；批准 ≠ 已实现或数据库约束已测试通过。其余 Q2/Q4/Q5/Q7 仍为未决，需 Owner 明确批准后才可冻结为 Architecture Decision / frozen contract。
 
-**Q1 — P0 表集范围**
-- 推荐：建 11 表（artists, artist_aliases, releases, release_artists, collection_items, display_preferences+history, external_identities, source_metadata, identity_decisions[R5], idempotency_keys, schema_migrations）。
+**Q1 — P0 表集范围**（已获 Owner 批准，2026-12-26 03:12）
+- 推荐：建 12 表（artists, artist_aliases, releases, release_artists, collection_items, display_preferences, display_preference_history, external_identities, source_metadata, identity_decisions[R5], idempotency_keys, schema_migrations）。计数口径：按物理 `CREATE TABLE` 计数，含 `schema_migrations`；`display_preference_history` 为独立表，不与 `display_preferences` 合并计数。
 - 备选：极简 5 表，证据/幂等/裁决推迟。
 - 影响：推荐方案 P0 即满足"来源事实分离/不静默合并/幂等/身份裁决可审计"。
 - 风险：备选会破坏 I4/I6/I8/I9，后续需补迁移。
@@ -110,8 +110,14 @@
 - 影响：决定所有 PK 与索引形态。
 - 风险：ULID 引依赖或自实现成本；INTEGER 跨库合并冲突。
 
-**Q3 — Work/Recording/Track 与作品层级**
-- 推荐：P0 不建表；Recording↔Work 用 **N:M recording_works**（R4，work_id 可空=unknown，支持一录音多作品/乐章），不冻结 1:N；`parent_work_id` 层级预留，待古典/组曲需求再启用。
+**Q3 — Work/Recording/Track 与作品层级**（已获 Owner 批准，2026-12-26 03:12；NULL work_id 语义按方案 A）
+- 推荐：P0 不建表；Recording↔Work 用 **N:M recording_works**（R4，work_id 可空，支持一录音多作品/乐章），不冻结 1:N；`parent_work_id` 层级预留，待古典/组曲需求再启用。
+- **work_id 语义（方案 A，仅措辞，不改 DDL 形状）**：
+  - **无 `recording_works` 行** ＝ 该录音暂无作品链接信息（默认状态，unknown）；
+  - **`work_id` 为 NULL 的行** ＝ 占位槽：该 position 确有作品但尚未识别；
+  - **"作品归属 unknown" 的查询口径** ＝ 无行，或全部行的 `work_id` 均为 NULL；
+  - NULL 行不参与部分唯一索引 `ux_recording_works_active`；允许同一录音多个占位行，position 必须不同（由 `UNIQUE(recording_id, position)` 保证）；
+  - 匹配/统计逻辑不得把 NULL 占位当作"确认无作品"。
 - 备选：P0 即建全套音乐身份表 / 冻结 Work 1:N Recording。
 - 影响：P0 聚焦收藏账本；Slice 3 再建音乐身份，基数已留扩展。
 - 风险：备选超出产品 Slice 1、诱使抢跑；冻结 1:N 会阻碍 medley/组曲；推荐方案 Slice 3 需加迁移（可控）。
@@ -128,7 +134,7 @@
 - 影响：CGO_ENABLED=0 交叉编译与备份能力。
 - 风险：纯 Go 驱动传递依赖较多、性能需实测；未测试前不得标记已批准。
 
-**Q6 — 证据/偏好/映射的引用方式**
+**Q6 — 证据/偏好/映射的引用方式**（已获 Owner 批准，2026-12-26 03:12）
 - 推荐（R3 方案 B）：多态 (entity_type,entity_id) + **SQLite 触发器写入时校验**（插入/更新校验 entity 存在、父实体删除校验无引用）+ 审计查询兜底。
 - 备选：A 每实体专表（DB 级 FK 最强，表数×3、迁移频繁）；C 仅应用层+事后审计（无法在写入时阻止孤儿）。
 - 影响：B 在写入时即阻止孤儿，单表集合不爆炸；代价是触发器维护与少量写开销。
@@ -199,7 +205,7 @@ ok  	example.com/musiclib/cmd/musiclib	(cached)
 - 未访问真实音乐收藏、未启动服务、未创建/推送远程仓库。
 - 未自动分派 DEV-004 / 未让 DeepSeek 开始实现。
 - 未擅自重写 `docs/ARCHITECTURE.md` / `docs/PRODUCT.md`（同步建议见 DOMAIN §8，待批准）。
-- 本稿状态 **DRAFT / NOT APPROVED**；"Leader 提交" ≠ "Owner 已批准"。
+- 本稿设计状态：**Q1/Q3/Q6 已获 Owner 批准（Miro Yang 邮件 2026-12-26 03:12）／未实现、未测试**；"设计已批准" ≠ "已实现 / 已测试通过 / 全部细节已冻结"；其余待决项（Q2/Q4/Q5/Q7）仍待 Owner 批准。
 
 ## 10. 给评审的同步建议（不在本卡执行）
 
