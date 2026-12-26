@@ -400,3 +400,55 @@ func TestClaimBuildProposalCollectRules(t *testing.T) {
 		t.Fatal("collection count reader was never called")
 	}
 }
+
+func TestClaimProposalDBPathBindingAndHash(t *testing.T) {
+	// proposal/v2 db_path is part of the canonical request_hash: changing the
+	// bound catalog database changes request_hash/proposal_id and tampering
+	// with db_path after plan fails verification. proposal/v1 has no db_path
+	// (locked by TestClaimProposalV2ShapeAndV1GoldenHash).
+	album := baseAlbum()
+	mk := func(db string) Proposal {
+		t.Helper()
+		in := baseInput(album)
+		in.ChooseReleaseID = "r2"
+		in.Claim = &ClaimOptions{Kind: ClaimKindPhysical, ClaimID: "clm_0123456789abcdef", DBPath: db,
+			CollectionCount: func(context.Context, string, string) (int, error) { return 0, nil }}
+		p, err := BuildProposal(context.Background(), in, twoVersionCatalog())
+		if err != nil {
+			t.Fatalf("BuildProposal(db=%q): %v", db, err)
+		}
+		return p
+	}
+	pa := mk("/data/catalog-a.db")
+	pb := mk("/data/catalog-b.db")
+	if pa.RequestHash == pb.RequestHash || pa.ProposalID == pb.ProposalID {
+		t.Fatal("changing db_path did not change request_hash/proposal_id")
+	}
+	if pa.DBPath != "/data/catalog-a.db" {
+		t.Fatalf("db_path = %q", pa.DBPath)
+	}
+	raw, err := json.Marshal(pa)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(raw), `"db_path":"/data/catalog-a.db"`) {
+		t.Fatalf("v2 JSON missing db_path: %s", raw)
+	}
+	if err := VerifyProposalHash(pa); err != nil {
+		t.Fatalf("VerifyProposalHash: %v", err)
+	}
+	// Tamper only db_path (point the proposal at another catalog): rejected.
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	m["db_path"] = "/data/catalog-b.db"
+	tamperedRaw, _ := json.Marshal(m)
+	var tampered Proposal
+	if err := json.Unmarshal(tamperedRaw, &tampered); err != nil {
+		t.Fatalf("unmarshal tampered: %v", err)
+	}
+	if err := VerifyProposalHash(tampered); err == nil {
+		t.Fatal("tampered db_path passed request_hash verification")
+	}
+}

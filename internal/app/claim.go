@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -169,23 +170,81 @@ func buildClaimWriteRequest(p core.Proposal) (storage.ClaimWriteRequest, error) 
 	return req, nil
 }
 
+// canonicalClaimDBPath resolves a catalog database path to its canonical real
+// path (absolute, cleaned, symlinks evaluated) and verifies it is an existing
+// regular file. It fails closed for missing paths, broken symlinks and
+// non-regular files; it never creates a file or implicitly migrates anything.
+func canonicalClaimDBPath(path string) (string, error) {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return "", errors.New("目录库路径为空")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("解析目录库路径 %q: %w", path, err)
+	}
+	abs = filepath.Clean(abs)
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("解析目录库真实路径 %q: %w", path, err)
+	}
+	real = filepath.Clean(real)
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", fmt.Errorf("检查目录库 %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("目录库 %q 不是普通文件", path)
+	}
+	return real, nil
+}
+
+// resolveClaimDBPath determines the catalog database for an R-003b claim
+// apply and enforces the path-binding rules:
+//
+//   - proposal/v2 embeds db_path, written by `plan --collect` as the canonical
+//     real path (absolute, symlinks resolved) and bound into request_hash;
+//   - the embedded db_path must still be that canonical real path: if the
+//     approved path is now a symlink or was replaced/moved, apply fails closed
+//     instead of following it to another database;
+//   - an optional `apply --db` override must resolve to the same canonical
+//     real path as the embedded db_path (symlink aliases to the same file are
+//     accepted; a different file is rejected with a mismatch error).
+//
+// No implicit migration happens here; callers open the returned path with
+// storage.OpenVerifiedCurrent, which fails closed on pending migrations.
 func resolveClaimDBPath(opts ApplyOptions, p core.Proposal) (string, error) {
 	embedded := strings.TrimSpace(p.DBPath)
 	provided := strings.TrimSpace(opts.DBPath)
 	if embedded == "" && provided == "" {
 		return "", errors.New("提案缺少目录库路径（db_path）且未提供 --db")
 	}
-	if embedded != "" && provided != "" {
-		absE, err1 := filepath.Abs(embedded)
-		absP, err2 := filepath.Abs(provided)
-		if err1 == nil && err2 == nil && filepath.Clean(absE) != filepath.Clean(absP) {
-			return "", fmt.Errorf("--db %q 与提案 db_path %q 不一致", provided, embedded)
+	var embeddedReal string
+	if embedded != "" {
+		abs, err := filepath.Abs(embedded)
+		if err != nil {
+			return "", fmt.Errorf("提案 db_path %q 无效: %w", embedded, err)
 		}
+		real, err := canonicalClaimDBPath(embedded)
+		if err != nil {
+			return "", fmt.Errorf("提案 db_path %q 无法解析: %w", embedded, err)
+		}
+		if filepath.Clean(abs) != real {
+			return "", fmt.Errorf("提案 db_path %q 不是规范真实路径（可能被符号链接/路径替换）；拒绝写入以防写错库", embedded)
+		}
+		embeddedReal = real
 	}
 	if provided != "" {
-		return provided, nil
+		providedReal, err := canonicalClaimDBPath(provided)
+		if err != nil {
+			return "", fmt.Errorf("--db %q 无法解析: %w", provided, err)
+		}
+		if embeddedReal != "" && providedReal != embeddedReal {
+			return "", fmt.Errorf("--db %q 与提案 db_path %q 指向不同的目录库（真实路径不一致）", provided, embedded)
+		}
+		return providedReal, nil
 	}
-	return embedded, nil
+	return embeddedReal, nil
 }
 
 func runClaimApply(opts ApplyOptions, p core.Proposal, stdout, stderr io.Writer) int {

@@ -1857,3 +1857,160 @@ func TestClaimPlanCollectCatalogReadOnly(t *testing.T) {
 		t.Fatal("plan created missing catalog db")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// PR #22 closure (Miro 23:10 item 3): db_path / apply --db binding matrix
+// ---------------------------------------------------------------------------
+
+func TestClaimDBPathBindingHashMismatchSymlinkAndMigrationBoundary(t *testing.T) {
+	withStubProber(t)
+	dir := syntheticAlbumDir(t)
+	spec := claimReleaseSpec{ID: "r1", Title: "测试专辑", Year: 2026}
+
+	// 1) plan --collect through a symlink stores the canonical real path.
+	dbA := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	linkDir := t.TempDir()
+	linkA := filepath.Join(linkDir, "alias-a.db")
+	if err := os.Symlink(dbA, linkA); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	code, _, errOut, p, planPath := claimPlan(t, "--dir", dir, "--db", linkA,
+		"--collect", "physical", "--choose-release", "r1")
+	if code != ExitOK {
+		t.Fatalf("plan via symlink exit=%d stderr=%s", code, errOut)
+	}
+	if p.DBPath != dbA {
+		t.Fatalf("proposal db_path = %q, want canonical real path %q (symlink must not be stored)", p.DBPath, dbA)
+	}
+
+	// 2) tampered db_path (hash mismatch) -> exit 4, zero writes to either DB.
+	dbB := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	beforeA := readDBBytes(t, dbA)
+	beforeB := readDBBytes(t, dbB)
+	raw, err := os.ReadFile(planPath)
+	if err != nil {
+		t.Fatalf("read proposal: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal proposal: %v", err)
+	}
+	m["db_path"] = dbB
+	tamperedRaw, _ := json.MarshalIndent(m, "", "  ")
+	tamperedPath := filepath.Join(t.TempDir(), "tampered-dbpath.json")
+	if err := os.WriteFile(tamperedPath, tamperedRaw, 0o644); err != nil {
+		t.Fatalf("write tampered: %v", err)
+	}
+	code, _, errOut = runApply(t, "--plan", tamperedPath)
+	if code != ExitValidation || !strings.Contains(errOut, "request_hash mismatch") {
+		t.Fatalf("tampered db_path exit=%d stderr=%s", code, errOut)
+	}
+	if !bytes.Equal(beforeA, readDBBytes(t, dbA)) || !bytes.Equal(beforeB, readDBBytes(t, dbB)) {
+		t.Fatal("tampered db_path wrote a database")
+	}
+
+	// 3) apply --db pointing at another catalog -> exit 4, zero writes.
+	beforeA, beforeB = readDBBytes(t, dbA), readDBBytes(t, dbB)
+	code, _, errOut = runApply(t, "--plan", planPath, "--approve", "--confirm-hash", p.RequestHash, "--db", dbB)
+	if code != ExitValidation || !strings.Contains(errOut, "指向不同的目录库") {
+		t.Fatalf("--db mismatch exit=%d stderr=%s", code, errOut)
+	}
+	if !bytes.Equal(beforeA, readDBBytes(t, dbA)) || !bytes.Equal(beforeB, readDBBytes(t, dbB)) {
+		t.Fatal("--db mismatch wrote a database")
+	}
+
+	// 4) apply --db via a symlink alias resolving to the same catalog -> OK;
+	// only the bound catalog is written, the other one stays byte-identical.
+	linkA2 := filepath.Join(linkDir, "alias-a2.db")
+	if err := os.Symlink(dbA, linkA2); err != nil {
+		t.Fatalf("symlink alias: %v", err)
+	}
+	beforeB = readDBBytes(t, dbB)
+	code, out, errOut := runApply(t, "--plan", planPath, "--approve", "--confirm-hash", p.RequestHash, "--db", linkA2)
+	if code != ExitOK {
+		t.Fatalf("--db symlink alias exit=%d stderr=%s", code, errOut)
+	}
+	if !strings.Contains(out, "审批通过（R-003b）") {
+		t.Fatalf("alias apply output:\n%s", out)
+	}
+	if got := countClaimRows(t, dbA, `SELECT COUNT(*) FROM collection_items`); got != 1 {
+		t.Fatalf("bound db items = %d, want 1", got)
+	}
+	if !bytes.Equal(beforeB, readDBBytes(t, dbB)) {
+		t.Fatal("apply wrote the unbound catalog db")
+	}
+
+	// 5) symlink swap after approval (approved real path replaced by a symlink
+	// to another DB) -> fail closed, the other DB is untouched.
+	dbD := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	dbE := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	_, _, _, pD, planD := claimPlan(t, "--dir", dir, "--db", dbD,
+		"--collect", "physical", "--choose-release", "r1")
+	realD := dbD + ".real"
+	if err := os.Rename(dbD, realD); err != nil {
+		t.Fatalf("rename D: %v", err)
+	}
+	if err := os.Symlink(dbE, dbD); err != nil {
+		t.Fatalf("swap symlink: %v", err)
+	}
+	beforeE := readDBBytes(t, dbE)
+	beforeRealD := readDBBytes(t, realD)
+	code, _, errOut = approveClaim(t, planD, pD.RequestHash)
+	if code != ExitValidation || !strings.Contains(errOut, "不是规范真实路径") {
+		t.Fatalf("symlink swap exit=%d stderr=%s", code, errOut)
+	}
+	if !bytes.Equal(beforeE, readDBBytes(t, dbE)) || !bytes.Equal(beforeRealD, readDBBytes(t, realD)) {
+		t.Fatal("symlink swap wrote a database")
+	}
+
+	// 6) path changed (moved away) after approval -> fail closed; missing path
+	// is never recreated and the moved DB is untouched.
+	dbF := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	_, _, _, pF, planF := claimPlan(t, "--dir", dir, "--db", dbF,
+		"--collect", "physical", "--choose-release", "r1")
+	movedF := dbF + ".moved"
+	if err := os.Rename(dbF, movedF); err != nil {
+		t.Fatalf("rename F: %v", err)
+	}
+	beforeMoved := readDBBytes(t, movedF)
+	code, _, errOut = approveClaim(t, planF, pF.RequestHash)
+	if code != ExitValidation || !strings.Contains(errOut, "无法解析") {
+		t.Fatalf("moved db exit=%d stderr=%s", code, errOut)
+	}
+	if _, err := os.Stat(dbF); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("apply recreated missing db path: err=%v", err)
+	}
+	if !bytes.Equal(beforeMoved, readDBBytes(t, movedF)) {
+		t.Fatal("moved db was modified")
+	}
+
+	// 7) no implicit migration: on a v1-only (002 pending) catalog bound to
+	// the proposal, apply fails closed without migrating or writing.
+	dbG := seedClaimCatalog(t, "a1", "歌手甲", spec)
+	_, _, _, pG, planG := claimPlan(t, "--dir", dir, "--db", dbG,
+		"--collect", "physical", "--choose-release", "r1")
+	db, err := storage.Open(context.Background(), dbG)
+	if err != nil {
+		t.Fatalf("open G: %v", err)
+	}
+	for _, q := range []string{
+		`DROP TRIGGER trg_collection_claim_decisions_item_consistency`,
+		`DROP TRIGGER trg_collection_claim_decisions_no_update`,
+		`DROP TRIGGER trg_collection_claim_decisions_no_delete`,
+		`DROP TABLE collection_claim_decisions`,
+		`DELETE FROM schema_migrations WHERE version = 2`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("downgrade %q: %v", q, err)
+		}
+	}
+	_ = db.Close()
+	beforeG := readDBBytes(t, dbG)
+	code, _, errOut = approveClaim(t, planG, pG.RequestHash)
+	if code != ExitRuntime || !(strings.Contains(errOut, "migration") || strings.Contains(errOut, "pending")) {
+		t.Fatalf("v1-only apply exit=%d stderr=%s", code, errOut)
+	}
+	if !bytes.Equal(beforeG, readDBBytes(t, dbG)) {
+		t.Fatal("v1-only apply modified or migrated the database")
+	}
+}

@@ -351,9 +351,15 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	if opts.CollectSet {
 		dbPathForClaim := opts.DBPath
 		if dbPathForClaim != "" {
-			if abs, err := filepath.Abs(dbPathForClaim); err == nil {
-				dbPathForClaim = abs
+			// Bind the proposal to the canonical real path (absolute, symlinks
+			// resolved) so apply can reject a symlink swap/path change instead
+			// of writing into a different catalog database.
+			canonical, err := canonicalClaimDBPath(dbPathForClaim)
+			if err != nil {
+				fmt.Fprintf(stderr, "环境错误: %v\n", err)
+				return ExitRuntime
 			}
+			dbPathForClaim = canonical
 		}
 		in.Claim = &core.ClaimOptions{
 			Kind:                opts.Collect,
