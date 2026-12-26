@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-005
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：Awaiting Owner/Copilot Review（2026-12-26 Worker 完成 A1–A6；B 部分按 Owner 批准记录留待 DEV-005a/后续审批）
+- **状态**：**Done**（2026-12-26 PR #1 已合并，merge commit `ecbcfc6f00e6e23bf04a5bde2ba623d5e78429e0`；记录见文末）
 - **依据**：Miro Yang 邮件 2026-12-26 10:52《MusicLib DEV-005｜SQLite 备份恢复与故障注入任务指令》。
 - **前置**：DEV-004 已 Done（实现 commit 7a4744a，Leader 评审 fb5c2f6）。
 - **设计基线**：DEV-003-SQLITE §2/§4.3–4.7（已批准）；DEV-004 报告。冲突时停止报告，不得自行改设计。
@@ -165,3 +165,10 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 - **P2-4**：新增 `ErrMigrationOutcomeUnknown`；COMMIT 错误后丢弃连接、在 `WithoutCancel`+5s 上下文重读核实（目标→成功；迁移前→错误注明已核实；否则→未知），`commitErr` 以 `%w` 保留。测试 `TestMigrationCommitFailureOutcome` 4 子测试（含 ctx 取消仍核实）。
 - **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → **150 PASS / 0 FAIL**（第一轮 140，新增 10）；经用户确认安装 gcc 后 `CGO_ENABLED=1 go test ./... -count=1 -race` 通过（另 `-race -count=3` 相关测试通过）；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。
 - **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审决定合并与下一阶段。
+
+## 最终结项记录（2026-12-26）
+
+- **复审结论**（Miro 13:03 邮件）：Approved with Conditions；P1-1、P1-2、P2-1…P2-3 关闭；P2-4 附限制接受；5 条剩余限制接受（详见 `docs/reports/DEV-005.md` §15、`docs/reports/MusicLib_PR-001_Review.md` §9）。
+- **合并前核对**：`docs/reports/MusicLib_PR-001_MergeChecklist.md`（base `c96f5ef` / head `d363450`、无未审代码、mergeable CLEAN、无 CI、敏感扫描 0、工作区干净；本地分支记账已修正为 `dev/DEV-005 = d363450`、`main = c96f5ef`）。
+- **合并**：Owner 指示直接合并（有问题可回退）；PR #1 以 merge commit `ecbcfc6f00e6e23bf04a5bde2ba623d5e78429e0` 合入 main（2026-12-26T05:19:17Z）；`dev/DEV-005` 分支保留；回退办法：`git revert -m 1 ecbcfc6…`。
+- **状态**：**Done**；后续 DEV-005a 草案见 `docs/tasks/DEV-005a-BACKUP-WIRING.md`，真实闭环草案见 `docs/design/REAL-LOOP-SLICE.md`（均待确认）；DEV-006 未启动。

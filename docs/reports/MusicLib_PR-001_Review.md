@@ -336,3 +336,12 @@ ok  	example.com/musiclib/internal/storage	0.532s
 
 1. `MigrateWithBackup` 在"备份已验证但临时产物清理失败"时采取 **fail-closed（不迁移并报错，备份保留）** 是否接受；备选是返回成功并在扩展返回信息里报告（会改变 MigrateWithBackup 返回签名，故本轮未采用）。
 2. 本轮增量 Diff 已按你的要求以纯文本分段同行发送（Part 1/2、2/2）；若仍需单份 Markdown 内嵌全部源码，请告知排版偏好。
+
+## 9. 最终复审结论与合并状态（2026-12-26，Miro 13:03 邮件）
+
+- **复审结论**：Approved with Conditions。P1-1、P1-2、P2-1…P2-3 可以关闭；P2-4 COMMIT 异常核实机制附限制接受；无阻塞问题，建议 PR #1 进入合并准备。复审基于两份增量 Diff 静态审查；150 PASS / 0 FAIL、`-race`、跨架构构建属 Leader 运行证据，非 Copilot 独立复跑。
+- **接受的剩余限制**：① COMMIT 异常核实 preApplied 在写锁前读取，极端并发可能保守归为 `ErrMigrationOutcomeUnknown`，遇到未知必须人工核实、不自动重试；② 备份已验证但临时目录清理失败时 `MigrateWithBackup` fail-closed 已批准；③ `os.Link` 需目标文件系统支持硬链接，NAS/SMB/NFS 部署前必须实测、不静默退化覆盖；④ `kill -9` 可能遗留私有临时目录、不保证断电持久性、D4 防篡改未解决；⑤ 锁外备份可能非并发迁移者执行前严格快照（按已披露合同边界接受）。
+- **合并前核对**：base `main = c96f5ef19d48e541372f518322eae6b109df12d8`（与远端一致）；head `dev/DEV-005 = d363450e87885309dfd901fdfdd55f3d399a85dd`（本地/远端一致）；`mergeable: MERGEABLE`、`mergeStateStatus: CLEAN`；`git diff f08a123..d363450 -- '*.go' '*.sql' 'go.mod' 'go.sum'` = 0 行（无未审代码）；无 CI 配置（无 `.github` 工作流）；敏感信息扫描 0 命中；工作区干净。完整清单见 `docs/reports/MusicLib_PR-001_MergeChecklist.md`。
+- **合并**：按 Owner 指示（直接合并，有问题可回退），PR #1 已于 2026-12-26T05:19:17Z 以 merge commit 合入 `main`：`ecbcfc6f00e6e23bf04a5bde2ba623d5e78429e0`；`dev/DEV-005` 分支保留。
+- **回退方案**：`git revert -m 1 ecbcfc6…` 走新 PR；`001_initial.sql` 未改、无 DDL 变更，回退无需数据库恢复；已有备份文件不自动删除（D2）。
+- **后续**：DEV-005 标 **Done**；DEV-005a 草案 `docs/tasks/DEV-005a-BACKUP-WIRING.md`；真实闭环草案 `docs/design/REAL-LOOP-SLICE.md`；DEV-006 暂不启动。
