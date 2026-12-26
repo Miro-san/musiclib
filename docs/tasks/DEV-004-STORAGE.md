@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-004
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：Ready（前置：DEV-003R2 完成并通过 Leader 评审）
+- **状态**：In Progress（2026-12-26 派发 Worker；前置 DEV-003R2 已 Done，commit 33b57d0）
 - **依据**：Miro Yang 邮件 2026-12-26 03:12 §六；Owner 2026-12-26 Telegram 批准驱动选型 modernc.org/sqlite。
 - **设计基线**：`docs/design/DEV-003-SQLITE.md`（Q1/Q3/Q6 已批准）；冲突时停止并报告，不得自行改设计。
 

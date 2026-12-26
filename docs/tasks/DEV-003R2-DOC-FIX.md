@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-003R2
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：Review
+- **状态**：Done（Leader 评审通过 2026-12-26）
 - **依据**：Miro Yang 邮件 2026-12-26 03:12《MusicLib｜今日进展总结与明日 DEV-004 决策》§四；Owner 于 2026-12-26 在 Telegram 批准 Q1/Q3/Q6，并选定 NULL work_id 修正方案 A。
 - **前置**：DEV-003R 已提交（4f44de4）。
 
@@ -63,6 +63,12 @@
 
 ## 执行记录（Worker 填写）
 
-- commit hash：本次本地提交（不 push；哈希见 Worker 最终回复 / `git log -1`；本报告与任务卡随同该提交写入，写入时无法预知自身哈希）。
+- commit hash：`33b57d09e887a94b0a0fbe2951f7840291f1d5b8`（Leader 评审时补记）。
 - 测试命令与结果：`gofmt -l .` 无输出（exit 0）；`go vet ./...` 无输出（exit 0）；`go test ./...` → `ok example.com/musiclib/cmd/musiclib (cached)`（exit 0）；`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...` 与 `GOARCH=arm64` 均成功（产物输出到临时目录，未入库）。
 - 风险与待决事项：Q1/Q3/Q6 仅为设计已批准（Owner Miro Yang 邮件 2026-12-26 03:12），未实现、未测试；DDL 由 DEV-004 落地，API 服务实现属后续卡。Q2/Q4/Q5/Q7 仍待 Owner 批准。`recording_works` DDL 形状未改，仅注释/措辞精确化（方案 A）。本卡变更清单中的 `11 表 / 10→11` 字样为勘误前指令原文引用，保留作任务依据；设计文档中旧口径已修正并在 `DEV-003R-CHANGELOG.md` 文末勘误中标注。
+
+## Leader 评审记录（2026-12-26）
+
+- 逐段审阅 `33b57d0` 全部 diff：表数 12 口径三处修正＋勘误条目合格；方案 A 五点语义在 SQLITE §6 / CHANGELOG R4 / REVIEW Q3+S24 / DOMAIN 一致；DDL 结构零改动（仅注释）；状态行正确区分"设计已批准／未实现未测试"，Q2/Q4/Q5/Q7 保留未决。
+- Leader 亲自复跑门禁：`gofmt -l .` 空、`go vet ./...` 通过、`go test ./...` ok；提交仅 7 个 md 文件，无 Go/go.mod/go.sum/.db 改动。
+- 结论：**通过，标记 Done**。DEV-004 前置满足，准予派发。
