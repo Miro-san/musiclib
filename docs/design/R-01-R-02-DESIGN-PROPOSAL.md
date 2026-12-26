@@ -1,14 +1,15 @@
-# 架构边界（Core vs 外挂、Core 防肿）& R-01 收藏口径 & R-02 版本身份边界｜合并设计讨论稿
+# 架构边界（Core vs 外挂、Core 防肿）& R-01 收藏口径/数字副本模型 & R-02 版本身份边界｜合并设计讨论稿
 
-- **状态**：**讨论稿 v0.2（未批准）**——只做设计提案，**不是产品规则**；待 Owner 与 Copilot 讨论后由 Owner 拍板
+- **状态**：**讨论稿 v0.3（未批准）**——设计提案，**不是产品规则**；已纳入 Miro 19:25 / 19:30 关于 R-01 数字副本与收藏口径的已确认原则、R-003b 最小范围评估；**仍未授权**编码、数据库迁移、文件复制/移动或标签修改；未改 `PRODUCT.md` / `ARCHITECTURE.md` / 风险登记
 - **日期**：2026-12-26
 - **作者**：Leader（Hermes）
-- **范围**：合并三类问题供一次讨论——①架构边界：R-01/R-02 属核心还是外挂、Core 会不会太肿；②未决风险 R-01（收藏口径）；③未决风险 R-02（版本身份边界）及 R-003b 前置决策。**不改** `docs/PRODUCT.md`、**不改** `docs/ARCHITECTURE.md`、**不改** `docs/design/REAL-LOOP-DECISIONS.md` 风险登记、不写代码/DDL/迁移、不启动 R-003b/R-004/R-005/DEV-006
-- **依据**：`docs/PRODUCT.md` v0.5 §1.1、§1.2、§3.1–3.2、§5、§6.1–6.2、§7；`docs/ARCHITECTURE.md`；`001_initial.sql` 当前 schema；R-001/R-002/R-003a 已合并实现与限制；当前 `main` 代码规模；Miro 15:14 / 15:50 / 16:27 邮件
+- **范围**：①架构边界（R-01/R-02 核心 vs 外挂、Core 防肿）；②R-01 收藏口径与数字副本模型（已确认原则、最小关系示意、典型场景、状态推导、对 R-003b 影响）；③R-02 版本身份边界（本地证据匹配 vs 人工选择 vs 正式确认版次、审计）；④R-003b 最小范围对比评估（仅写目录 vs 增加用户显式“加入收藏”闭环）与后续影响
+- **依据**：`docs/PRODUCT.md` v0.5 §1.1、§1.2、§3.1–3.2、§5、§6.1–6.2、§7；`docs/ARCHITECTURE.md`；`001_initial.sql`；当前 `main` 代码规模；Miro 15:14 / 15:50 / 16:27 / 16:31 / 19:25 / 19:30 邮件
 - **一句话结论**：
-  - **架构**：R-01/R-02 是**核心领域规则**（账本语义），不是外挂；外挂只做无状态工具与候选/证据来源。当前 core 并不肿（非测试 1,641 行、无 storage/adapters 依赖），但 `summary.go`/`ShellQuote` 这类展示代码不应再往 core 加；建议模块化单体 + 四层职责 + 三条防肿规则，R-003b 前先定边界，代码整理另开小卡。
-  - **R-01**：阶段采用“**归档流程不自动创建收藏件**”；独立取得的数字收藏必须人工显式认领后才建 `collection_items(kind=digital)`；实体抓轨只作为实体件的衍生文件组；目标模型采用双轨显式关联（Slice 3）。
-  - **R-02**：**本地证据匹配只产生候选与人工选择入口**；版次关联/新建必须经人工批准并写入追加式审计；本地新建 Release 一律 `pending_confirmation`；选择候选 ≠ 确认压片版次。
+  - **架构**：R-01/R-02 是**核心领域规则**，不是外挂；外挂只做无状态工具与候选/证据来源。当前 core 不肿（非测试约 1,641 行、无 storage/adapters 依赖），但 `summary.go`/`ShellQuote` 属展示代码不应再往 core 加；建议模块化单体 + 四层职责 + 防肿硬规则，R-003b 前先定边界，代码整理另开小卡。
+  - **R-01（已确认原则）**：收藏按独立取得/拥有的资产计数；CD + 其抓轨 = 1 份收藏，另购数字版 = 新增独立收藏，复制文件/备份不增加收藏；区分 Collection Item / Digital Copy / Provenance / File Set / Storage Location；数字化与备份状态尽量由记录推导，未扫描不能断言未抓轨、仅有 FLAC ≠ 已备份；数字化/备份状态与版次确认解耦；首阶段实际管理本地 + NAS，预留多位置。
+  - **R-02**：本地证据匹配只产生候选；人工选择候选 ≠ 正式确认具体版次；版次确认需带证据/理由的人工动作并留 append-only 审计；本地新建 Release 默认 `pending_confirmation`；可先建立 CollectionItem 并关联 pending Release，后续用条码/目录号补证据。
+  - **R-003b 推荐**：采用**“目录实体 + 用户显式‘加入收藏’最小闭环”**（新建/关联 Artist/Release + 人工确认后创建 `collection_items`（physical/digital）+ 1 张 append-only 审计表 + 幂等事务），**不纳入** DigitalCopy/FileSet/StorageLocation 全套表、不做文件复制/标签/架构重构；所有写入仍需单独 R-003b 授权。
 
 ---
 
@@ -101,70 +102,81 @@
 
 ---
 
-## 3. R-01 收藏口径设计（数字文件 / 实体抓轨 / 实体收藏件）
+## 3. R-01 收藏口径与数字副本模型（纳入 Miro 19:25 / 19:30 已确认原则）
 
-### 3.1 核心不变量（建议先确立，再谈表结构）
+### 3.1 已确认原则（Owner/Copilot 讨论确认；待 Owner 批准后同步产品基线，本稿不改 PRODUCT.md）
 
-1. **收藏件（CollectionItem）只由“一次独立拥有/取得”产生**：实体购买/获赠一件 = 一条 physical；独立购买/取得数字版 = 一条 digital（须人工显式认领）；**文件出现、复制、归档、备份都不会自动产生收藏件**。
-2. **实体抓轨/扫描是实体件的衍生资产**：不创建 digital 收藏件，不计入数字收藏数；文件组必须可追溯到具体实体收藏件（或先标为“未认领归档”）。
-3. **文件 ≠ 唱片**：文件单独计数（音频用途 File 数），不作为任何收藏计数的依据；封面/歌词/其他附件单列。
-4. **未认领的本地归档不计入收藏**：可以归档、校验、后续认领，但在认领前 `physical_count/digital_count/release_count` 都不增加。
-5. **同一 Release 可同时有实体件与独立数字件**：各自计数；`release_count` 按不同 Release 去重后只算 1。
+1. **收藏按独立取得/拥有的资产计数**：实体 CD + 其抓轨 = 1 份收藏；另行购买同专辑的数字版本 = 新增一份独立收藏；复制文件或备份不增加收藏数量。
+2. **五个概念严格区分**：`Collection Item`（独立拥有/取得的资产）、`Digital Copy`（数字文件的一套来源）、`Provenance`（`cd_rip` / `digital_purchase` 等来源）、`File Set`（一套逻辑文件）、`Storage Location`（文件存放位置）。概念边界明确，但不要求现在立即建立同名数据库表。
+3. **关联关系**：允许一份实体收藏关联抓轨数字副本，也允许独立购买的数字收藏关联其文件；同一套文件可有多个存储位置（本地、NAS、其他设备、云端预留）；首阶段实际管理范围为本地与 NAS。数字化与备份状态尽量从记录推导，避免重复手填状态。
+4. **状态不等同**：明确区分“已抓轨 / 已购买数字版 / 未发现数字副本”与“已备份 / 未验证备份”。未扫描到文件不能断言“未抓轨”；仅有 FLAC 文件不等于有备份；备份完整性以独立副本及校验结果为依据。
+5. **允许人工登记未扫描文件**：可手工登记暂未扫描/未导入的数字副本，但必须标记为“未验证”，不能显示为已校验或已备份。
+6. **收藏事实与版次确认解耦**：允许先确认“我拥有这张 CD”并建立收藏记录，具体 Release 版次保持 `pending_confirmation`，后续用条码、唱片编号等证据补齐；候选匹配、用户选择 Release、正式版次确认是不同层次。
 
-### 3.2 方案选项
+### 3.2 核心不变量（v0.3 修订版）
 
-| 方面 | **方案 A：双轨显式关联**（实体件 ↔ 衍生文件组；数字件 ↔ 独立数字文件组） | **方案 B：归档不建收藏件（阶段最保守）** | **方案 C：归档即建 digital 收藏件** |
-| --- | --- | --- | --- |
-| 实体抓轨 | 衍生文件组 `origin=physical_derivative` 关联具体 physical CollectionItem；不建新件 | 同 A 的关系模型后续再做；当前归档只标 `unclaimed`，不建件 | 不建件或需额外 derivative 种类（需改 schema/语义） |
-| 独立数字取得 | 人工显式“认领数字收藏” → 建 digital CollectionItem + 独立数字文件组 | 先只做未认领归档；认领入口后续提供（需要时再建 digital 件） | 归档即自动建 digital 件（**违反“独立取得”与人工裁决原则**） |
-| 重复下载/备份/多副本 | 归属同一 digital 件或同一文件组，不加件；文件可多副本 | 不加件 | 可能按每次归档重复建件，计数失真 |
-| 归档与收藏耦合 | 归档动作**不**自动建件，但可携带 `collection_item_id`（人工选的实体件/已认领数字件） | 归档与收藏完全解耦；认领是独立动作 | 强耦合、自动认领 |
-| 风险 | 需在 Slice 3 加文件组/关联表；认领 UI/交互需设计 | 独立数字购买者暂时无法计入数字收藏（可后补） | 直接违反 §3.1/§3.2，不建议 |
-| 适合阶段 | Slice 3 正式模型 | **当前 R-003b/R-004 可先落地的最小口径** | 不采用 |
+1. `CollectionItem` 只由**人工显式“加入收藏/认领”动作**创建：`physical` = 一件实体；`digital` = 一次独立数字购买/取得；**扫描、文件出现、归档、复制、备份永不自动创建收藏件**。
+2. 实体抓轨 = 给该 physical CollectionItem 关联 `DigitalCopy(provenance=cd_rip)`；**不新建 CollectionItem、不计入数字收藏数**；抓轨产生文件 ≠ 已备份。
+3. 独立购买数字版 = 新建 digital CollectionItem，并可关联 `DigitalCopy(provenance=digital_purchase)`；与同 Release 的 physical 是两份独立资产（各自计数，Release 去重为 1）。
+4. 同一 File Set 复制到另一硬盘/NAS = 增加 `StorageLocation`，**不新增 CollectionItem、不新增 Digital Copy/数字版本**。
+5. 不作无证据推断：无 Digital Copy 记录 → 显示“未发现数字副本（未登记/未扫描）”，不写“从未抓轨”；已手工登记但无文件/校验 → “已登记，未验证/未扫描”。
+6. 计数口径：实体件 = `physical` CollectionItem 数；数字收藏 = `digital` CollectionItem 数；发行版本数 = 已关联 CollectionItem 的不同 Release ID 数（是否含 pending Release 待拍板）；文件数 = 账本登记的音频用途 File 数；数字化/备份/待归档状态单列、不混入收藏计数。
 
-### 3.3 推荐：阶段用 B（不自动建件），目标模型采用 A 的双轨关系
+### 3.3 最小概念关系示意（非最终 ERD，不建表）
 
-**R-01 推荐决策（供 Owner 选择/修订）**
-- **现在（R-003b/R-004/R-005 阶段）采用 B + A 的语义预留**：
-  - `apply --approve` / 归档流程**永不创建 `collection_items`**（无论 physical 还是 digital）。
-  - R-003b 的最小写入集合仅限“人工批准后写入目录实体”：`artists` / `releases` / `release_artists`（具体是否写、写哪些仍待 R-003b 单独授权）。
-  - 归档生成的文件集只记录为“未认领本地归档”（`origin=unclaimed`，不绑定收藏件）；文件记录可以随 R-004 设计引入，但不得触发任何收藏计数。
-  - “认领数字收藏/绑定实体收藏件”作为后续显式动作（Slice 3 或 P1 扫码/认领流程），一次认领才建一条 `collection_items`。
-- **目标模型（Slice 3 设计草案，现在不做 DDL）**：
-  - `collection_items` 表结构不变（`kind` physical/digital 创建后不可变）。
-  - 新增 `file_sets`（文件组）：`id, origin IN ('independent_digital','physical_derivative','unclaimed'), collection_item_id NULL, derived_from_item_id NULL, release_id NULL, archive_root, created_at, ...`；约束：`physical_derivative` 必须有 `derived_from_item_id` 且指向 `kind=physical`；`independent_digital` 必须有 `collection_item_id` 且指向 `kind=digital`；`unclaimed` 两者皆 NULL。
-  - 新增 `files`/`file_assets`：`id, file_set_id, storage_root, relative_path, sha256, size_bytes, media_kind IN ('audio','cover','other'), ...`；文件数只计 `media_kind='audio'`（备份副本/排除文件另标，不混入）。
-  - 认领不自动发生：独立数字取得必须由人工通过显式动作完成（并记录幂等键、来源/渠道可选填 `acquisition_channel`/`acquired_on`）；系统只提供候选与警告（同一 Release 已有 digital 件时提示，不自动禁止，二次确认可建多件）。
+```
+Artist ──< Release (status: confirmed | pending_confirmation)
+                  │
+                  │ release_id (NOT NULL)
+                  ▼
+        CollectionItem (kind: physical | digital)
+            │ 1:n                              │ 1:n
+            ▼                                  ▼
+  DigitalCopy(provenance=cd_rip)   DigitalCopy(provenance=digital_purchase)
+            └──────────────┬──────────────────┘
+                           ▼ 1:n（最小可为 1；允许同一 Digital Copy 多格式/重建 File Set）
+                      FileSet（一套逻辑文件；可暂缺 = 尚未扫描/未登记）
+                           │ 1:n
+                           ▼
+                  StorageLocation（本地 / NAS / 其他设备 / 云端预留；含校验记录）
+```
 
-### 3.4 计数规则（建议写清，供测试数据验收）
+- 术语：CollectionItem = 拥有的资产；DigitalCopy = 数字来源副本（每条属于一个 CollectionItem；来源 cd_rip / digital_purchase，未来可扩展）；FileSet = 一套逻辑文件（曲目/封面/清单）；StorageLocation = 某 FileSet 的实际存放位置（含校验状态/验证时间/独立性）。
+- 预期约束（未来 DDL 提案，非本轮）：`DigitalCopy(provenance=cd_rip)` 所属 CollectionItem 必须 `kind=physical`；`digital_purchase` 必须 `kind=digital`；FileSet 必须属于某个 DigitalCopy；StorageLocation 必须属于 FileSet。
+- **R-003b 阶段不建立** DigitalCopy / FileSet / StorageLocation 表；它们留到 Slice 3 设计与迁移（additive）。
 
-| 指标 | 规则（基于 B + A 预留） |
-| --- | --- |
-| 实体件数 | `COUNT(collection_items WHERE kind='physical')`；同版两张各算 1 |
-| 数字收藏数 | `COUNT(collection_items WHERE kind='digital')`；只有显式认领才产生；实体抓轨、备份、重复下载不增加 |
-| 发行版本数 | 已关联收藏（任一 kind 的 `collection_items.release_id`）的不同 Release ID 数；**未认领归档不计**；是否把关联到 `pending_confirmation` Release 的收藏件计入，待 Owner 定（见 R-01-Q3） |
-| 文件数 | 已登记 `files` 中 `media_kind='audio'` 的条目数；不等于专辑数/收藏数 |
-| 待归档数 | 单列为归档任务/未完成文件组状态，不与文件数/收藏件混算 |
+### 3.4 典型场景（Miro 19:25 要求）
 
-### 3.5 边界案例（每个都应成为未来测试数据）
-
-| 场景 | 实体件 | 数字收藏件 | 文件组 | 计数变化 |
+| 场景 | CollectionItem | DigitalCopy / Provenance | FileSet / StorageLocation | 推导展示（收藏计数；数字化；备份） |
 | --- | --- | --- | --- | --- |
-| 只有一张实体碟 + 抓轨归档 | +1 physical | 0 | 1 个 physical_derivative（关联该实体件）或 unclaimed | 实体+1；数字+0；文件数按音频文件数；发行版本数 1 |
-| 实体碟 + 独立购买 Bandcamp FLAC（人工认领） | +1 physical | +1 digital | physical_derivative + independent_digital 两组 | 实体 1、数字 1、Release 去重 1 |
-| 同一实体版买两张 | +2 physical | 0 | 可分别衍生或共享 | 实体 2；Release 去重 1 |
-| 同一数字专辑重复下载/多备份 | +1 digital（一次认领） | （不分次） | 同一独立文件组或多副本文件 | 数字仍 1；文件数按音频文件条数（备份可按策略不计/另标） |
-| 未认领本地归档（只有文件） | 0 | 0 | unclaimed | 全部收藏计数 0；文件数计入档案文件（如启用文件计数） |
-| 仅购买数字版未归档 | +1 digital（认领后） | — | 可有 0 个文件组 | 数字 1、Release 1、文件 0 |
-| 同一 Release 的 physical rip 又出现独立数字线索 | 不自动加数字 | 需人工显式认领才 +1 digital | — | 未认领前数字不变 |
+| CD 未抓轨 | 1 physical | 无 | 无 | 收藏=1；数字化=“未发现数字副本（未登记/未扫描）”（**不能断言从未抓轨**）；备份=未验证 |
+| CD 已抓轨，仅本地一份 | 1 physical | 1 个 `cd_rip` | 1 FileSet；1 个本地位置 | 收藏=1（数字 0）；数字化=已抓轨（有文件+校验）；备份=未验证（**FLAC 存在≠已备份**） |
+| CD 已抓轨 + 本地与 NAS 各一份，NAS 校验通过 | 1 physical | 1 个 `cd_rip` | 同一 FileSet；2 个独立位置；NAS 有校验记录 | 收藏=1；数字化=已抓轨；备份=已备份（独立副本+校验通过） |
+| CD + 另行购买数字版 | 1 physical + 1 digital | 1 `cd_rip` + 1 `digital_purchase` | 两个 FileSet，可各自多位置 | 收藏=2（实体 1/数字 1）；Release 去重 1；数字化=已抓轨；数字版=已购买 |
+| 已购买数字版，文件未扫描/未导入 | 1 digital | 手工登记 1 个 `digital_purchase`（未验证） | 无 / 占位未验证 | 收藏=1（数字 1）；数字化=已购买；备份=未验证；无文件数 |
+| 手工登记暂未扫描的数字副本 | physical 或 digital | 已登记但无文件/校验（标记未验证） | 无 FileSet | 显示“已登记，未验证/未扫描”；不计文件数；扫描校验后再升级 |
+| 同一套文件复制到另一硬盘（未校验） | 不变 | 不变 | 增加 StorageLocation，无校验结果 | 备份仍“未验证”（不因多一份就显示已备份） |
 
-### 3.6 R-01 待 Owner/Copilot 拍板问题
+### 3.5 状态推导规则（建议，避免用户重复手填）
 
-- **R-01-Q1（模型选择）**：是否同意“归档流程不自动创建任何 `collection_items`”（方案 B），并采用双轨显式认领作为 Slice 3 目标模型（方案 A）？还是希望 R-003b/R-004 阶段就能显式认领数字收藏（会明显扩大范围）？
-- **R-01-Q2（同一 Release 多个 digital 件）**：同一 Release 允许多个 digital CollectionItem 吗？（建议：允许，但必须人工二次确认；系统永不自动建件；幂等键防重试重复）
-- **R-01-Q3（计数是否含待确认 Release）**：`发行版本数`/`数字收藏数` 是否包含关联到 `pending_confirmation` Release 的收藏件？建议：发行版本数按全部已关联（含待确认）并在 UI/统计另列“待确认版次”；或仅计 confirmed。需拍板。
-- **R-01-Q4（实体抓轨关联时机）**：归档时是否必须（或允许稍后）指定关联的实体收藏件？建议：认领/归档时可选关联，未指定则 `unclaimed`；关联必须人工显式选择，不按标签自动猜。
-- **R-01-Q5（文件计数范围）**：备份副本、专辑目录外文件、封面/歌词是否计入“文件数”？建议：仅音频用途且被账本登记的文件；备份/其他附件另计或不计。
+- **数字化状态（按 CollectionItem 推导）**：
+  - `physical` 且无任何 DigitalCopy → “未发现数字副本（未登记/未扫描）”；
+  - 有 `cd_rip` DigitalCopy 但无文件/无校验 → “已登记抓轨副本，未验证/未扫描”；
+  - 有 `cd_rip` DigitalCopy 且至少一个 FileSet 的校验通过 → “已抓轨（已校验）”；
+  - `digital` 且无 DigitalCopy/文件 → “已购买数字版，未发现/未扫描文件”；
+  - 有 `digital_purchase` DigitalCopy 且有校验通过文件 → “已购买数字版，已发现文件”。
+- **备份状态（按 FileSet/DigitalCopy 推导）**：
+  - 无 FileSet 或未登记 → “未验证备份”；
+  - 仅 1 个 StorageLocation → “仅单份文件，未验证备份”；
+  - ≥2 个独立 StorageLocation 但无校验结果 → “存在多份位置，未验证备份”；
+  - ≥2 个独立 StorageLocation 且至少一个独立位置有校验通过记录 → “已备份（已校验）”。
+  - “独立位置”指不同卷/设备/存储根（同目录硬链接/复制不算独立，后续在存储位置模型定义）；仅有 FLAC 文件不算已备份；“未扫描到”不等于“从未抓轨”。
+- 状态优先由关联记录计算；不把“已备份=是/否”做成孤立布尔字段让用户重复维护；允许人工修正来源/位置，但保留最近校验结果与时间。
+
+### 3.6 对 R-003b 范围的影响（摘要；完整对比见 §5）
+
+- 归档/扫描流程仍然**永不自动建收藏件**；但按 Miro 19:30 要求，需评估把**用户显式“加入收藏”最小闭环**纳入 R-003b：用户确认“我拥有这张 CD / 我购买了这个数字版”后，在账本创建 `CollectionItem` 并关联已选择或新建（pending）的 Release，而不是仅写 Artist/Release 目录数据。详见 §5 对比与推荐。
+- DigitalCopy / FileSet / StorageLocation 全套表**不进入** R-003b；R-003b 只保留概念与推导规则，不为它们建表或触发架构重构。
 
 ---
 
@@ -181,6 +193,7 @@
 2. **人工选择候选（Edition selected by human, evidence shown）**：用户在候选中显式选择一条（`--choose-release <id>` 或未来认领界面）；记录选择依据（候选 ID、标题、年份、状态、本地年份差异等）；**仍不声称已核实全部版次细节**，除非同时提供强证据（条码/目录号等）。
 3. **人工确认版次（Edition confirmed by human with evidence）**：人工明确声明“这批文件/这件收藏属于该 Release”，可附理由/条码/目录号等；仅此状态可在账本中视为该具体版次；发生争议保留独立记录（PRODUCT §6.2）。
 4. **新建本地 Release（pending_confirmation）**：无候选或用户判定现有候选都不匹配时，经人工批准可新建 Release；**本地标签不足以确认版次 → 创建为 `pending_confirmation`**（title=Album；release_year=本地年若可解析；year_precision 建议 `unknown`；label/catalog/barcode/country/format 留空）；后续有更强证据再人工确认/补充，升级需审计，不覆盖历史。
+   - **与 R-01 已确认原则的衔接（Miro 19:30）**：收藏事实与版次确认解耦——允许先把“我拥有的这张 CD / 已购买数字版”建立为 `CollectionItem` 并关联 pending_confirmation Release（若 Owner 批准 R-003b 选项 2），后续用条码/目录号等证据补齐版次；不得把标题/年份匹配直接当成具体版次的人工确认。
 5. **未知/无匹配**：`unknown`/`no_match` 合法；保留独立记录；不因同名自动合并。
 
 ### 4.3 证据字段与展示（建议）
@@ -218,40 +231,78 @@
 
 ---
 
-## 5. 两风险交互与 R-003b 范围建议
+## 5. R-003b 最小范围评估：仅写 Artist/Release vs 增加用户显式“加入收藏”闭环
 
-- **交互点**：数字认领（R-01）最终也要引用一个 Release；若该 Release 是本地新建 `pending_confirmation`，允许收藏件关联到“待确认版次”属于 PRODUCT“版次不明可暂存待确认”的延伸——**但需要 Owner 明确**是否允许 CollectionItem 引用 pending Release，以及是否计入发行版本数（R-01-Q3 / R-02-Q6）。
-- **R-003b 范围建议（仅建议，未授权）**：首版只做“人工批准后写目录实体”（artist/release/release_artists）+ 版次裁决审计（若 Owner 批准新增表/迁移），**不写 `collection_items`、不写文件表、不碰文件复制/标签**；写入前在事务内复核目录库；幂等/回滚用 DEV-005 `RunIdempotent`；本地新建 Release = `pending_confirmation`；人工选择既有 Release 需在摘要展示证据与差异并经 `--approve --confirm-hash`。
-- **不改基线**：本稿不修改 `PRODUCT.md` §3/§6 或 `ARCHITECTURE.md`；若 Owner 选择与现行文字冲突的规则（例如允许自动建 digital 件或改变架构边界），需由 Owner 明确变更基线文档，不能由实现代劳。
+> 当前 R-003b **未授权、未编码、未迁移**。以下仅比较两种范围供 Owner/Copilot 选择；Miro 19:30 要求评估最小“加入收藏”闭环是否进入 R-003b。
+
+### 5.1 方案对比
+
+| 维度 | **选项 1：仅写目录实体（Artist / Release / Release_Artists）** | **选项 2（推荐）：目录实体 + 用户显式“加入收藏”最小闭环** |
+| --- | --- | --- |
+| 用户价值 | 只能把识别/新建的 Artist、Release 落账本；用户无法确认“我拥有这张 CD / 已购买数字版”；收藏账本仍为空 | 用户确认收藏事实后真正建立 `CollectionItem`（physical/digital）并关联 Release，账本开始承载收藏事实，符合“私人收藏账本”核心定位 |
+| 可演示旅程（《再想想》） | plan→选择 r2→approve 只新增 Release 目录行；收藏数为 0，用户会问“我的收藏在哪” | plan→确认“我将加入一张实体 CD”→选择 r2（或新建 pending Release）→approve→账本出现 1 条 physical CollectionItem；收藏数=1；后续 Slice 3 再补数字化/备份状态 |
+| 数据模型 / 迁移 | 写 `artists`、`releases`、`release_artists`，复用现有 `001` 表；可选 1 张审计表；无 CollectionItem 写入 | 写上述目录表 + 现有 `collection_items`（**不改现有列**）；**新增 1 张 append-only 审计表**（`claim_decisions`/暂名 `collection_claim_decisions`，记录人工加入收藏/版次选择/依据/提案哈希/操作者/时间）+ `idempotency_keys`；**不建** DigitalCopy/FileSet/StorageLocation 表 |
+| 事务/幂等 | 单一 `RunIdempotent` 事务 | 同一事务内：重查目录库复核候选/Release 状态与冲突 → 按需新建/确认 Artist、Release、Release_Artists → 创建 CollectionItem（kind=physical/digital，关联 release_id）→ 插入审计行 → 插入幂等行；全有或全无；未知提交结果不自动重试（沿用 DEV-005 语义） |
+| 成本/风险 | 成本最低；但下一期还要再做 CollectionItem 闭环与 CLI/摘要/审批；R-02 版次选择也无落账本载体；用户误以为已入库风险高 | 成本中等（多 1 张审计表迁移 + CollectionItem 写入 + 摘要/选择 kind/重复确认 UX + 测试）；风险：选错 kind、重复点击重复建件（幂等键防重试；同版多实体件合法，多 digital 件需二次确认）、pending Release 关联需清晰标识；不触文件/标签，无文件风险 |
+| 迁移路径 | 后续再新增“加入收藏”需要新提案/改 CLI/迁移 | 后续 Slice 3 只需 additive 新增 DigitalCopy/FileSet/StorageLocation/File 表并关联既有 CollectionItem，无需重做 R-003b 数据；R-004/R-005 也不被 DigitalCopy 表阻塞 |
+| 依赖 Owner 决策 | R-01/R-02 仅少量被依赖；但用户旅程断裂 | R-01（收藏计数、同 Release 多 digital 件、pending Release 是否计数）、R-02（selection≠确认版次、pending Release 可被 CollectionItem 引用、审计表 DDL）、R-003b 授权与迁移批准 |
+| 推荐 | 仅当 Owner 希望把 R-003b 压缩成“纯目录写入”时 | ✅ **推荐**：最小但闭环，仍全人工确认、零文件操作、零架构重构 |
+
+### 5.2 选项 2 的最小范围与交互草案（非实现）
+
+- **人工显式动作**：不清扫/不归档自动建件；由用户在提案中显式选择“加入收藏”（kind=physical 或 digital）并核阅摘要；R-003a 的 `plan`/`apply` 零写入行为保持不变，不把现有提案悄悄变成写入。
+  - 交互草案（名称待 R-003b 方案定）：扩展 `plan` 增加显式 `--collect physical|digital`（或新增 `claim` 子命令读取提案后重新生成带 claim 的提案）；`collection_claim` 段进入提案 JSON 与 `request_hash`，任何变化必须重新确认。
+  - 摘要新增独立段落：“将写入账本：新建 CollectionItem(kind=…，关联 Release …，版次状态 pending/已选证据…) + 审批/裁决审计行；不改源文件、不复制文件、不写标签”；dry-run/approve 输出明确区分“仅验证（R-003a）”与“本次将写入账本（R-003b）”。
+- **写入行（最小）**：`collection_items`（现有列：kind、release_id、可选 acquisition_channel/acquired_on/notes；**不新增列**）、必要时的 `artists`/`releases`/`release_artists`、新增 append-only `collection_claim_decisions` 审计行、`idempotency_keys` 行。
+- **暂不需要**：DigitalCopy、FileSet、StorageLocation、File、标签、复制计划、备份校验表；不修改 `001_initial.sql` 既有表/约束；新审计表以新的 additive 迁移（如 `002_...sql`）引入，须先获 Owner 批准 DDL。
+- **事务/失败语义**：`RunIdempotent` 单事务；事务内**重新读取目录库**复核（候选存在、Release 状态/字段未被改、无冲突；Miro 16:27 要求）；失败/校验不符/回滚 → 零写入；未知提交结果 → 不自动重试，报告可诊断错误，以相同 scope/key/request_hash 重试返回既有结果；重复批准不重复建件（同 key+hash Replayed）。
+- **版次联动**：已选候选须为提案证据展示与人工确认的结果；本地新建 Release 一律 `pending_confirmation`；CollectionItem 可引用 `pending_confirmation` Release（先记录拥有事实，版次后补）——此点需 Owner 确认（R-02-Q7/R-01-Q3）；正式“确认版次/升级 confirmed”不在 R-003b 首版自动发生。
+- **计数**：实体 CD + 加入收藏 → physical+1；另购数字版 → digital+1；仅抓轨/复制/备份不新增 CollectionItem；pending Release 是否计入发行版本数待拍板（建议单列待确认版次）。
+- **审计**：每次成功写入的 claim 决策与 CollectionItem、幂等行同事务写入；append-only（禁止 UPDATE/DELETE 触发器）；失败不留审计半条；不复用仅面向 external_identities 的 `identity_decisions`。
+
+### 5.3 风险与建议验收标准（选项 2）
+
+- 风险：①用户误把 R-003a 当已入库 → 文案/输出明确区分“仅验证/零写入”与“将写入账本”；②选错 kind 或重复建收藏件 → 摘要明确 kind/Release/重复提示；同版多 physical 合法，多 digital 需额外显式确认；幂等键防重试重复；③pending Release 被当 confirmed → 始终显示 pending_confirmation 与证据，不自动升级；④审计表 DDL 未批 → 不进入实现；⑤事务外目录库变化 → 事务内重查复核。
+- 建议验收标准（未来 R-003b 实现时）：仅显式“加入收藏”且 `--approve --confirm-hash` 才写；拒绝/取消/校验失败/事务失败零写入；重复批准/重放同提案只写一次（Replayed 同 ID）；事务内目录库重查能拦截候选被删/改状态；新建本地 Release 为 pending_confirmation；审计行 append-only 且与业务行同事务；源文件、目录库、归档根快照前后一致（除预期 DB 行）；计数符合 R-01 公式并有合成数据测试；易用性走查用《再想想》副本演示且明确区分 R-003a 零写入与 R-003b 写入。
+
+### 5.4 对现有 PR、任务依赖与后续实施顺序的影响
+
+- **现有 PR**：PR #9（R-003a 实现）、#10（R-003a closeout）、#11（README）、#12/#13（设计稿）均已合并，不受影响、无需重开；R-003a CLI 零写入行为不变。
+- **任务/文档**：`docs/tasks/R-003-APPROVE-IDEMPOTENT.md` 的 R-003b 仍为未授权；本稿 v0.3 作为其前置设计讨论材料。获批后需另行补 R-003b 实施细则/任务卡（写入集合、迁移 `002`、CLI 草案、测试）。
+- **顺序建议**：Owner/Copilot 对 ①R-01 收藏口径（含同 Release 多 digital 件、pending Release 计数、数字化/备份推导规则）②R-02 版次确认与审计表 ③R-003b 是否选选项 2 及迁移批准 ④架构边界规则 → 逐项拍板 → 如需更新 `PRODUCT.md`/`ARCHITECTURE.md` 基线后再实施 → R-003b（目录 + 显式加入收藏 + 审计 + 幂等） → R-004 复制归档（仍按已批准提案，不自动建 CollectionItem/DigitalCopy） → Slice 3 DigitalCopy/FileSet/StorageLocation/File/备份校验设计 → R-005 标签写副本 → DEV-006。
+- **需要 Owner 再批准**：R-01 已确认原则是否写入 `PRODUCT.md`（基线变更）；R-02 审计表 DDL 与 pending/confirmed 升级规则；R-003b 范围与实现授权；新增迁移 `002`；架构防肿规则是否写入 `ARCHITECTURE.md`；CLI 新增“加入收藏”交互（改变 R-003a 仅零写入的既有命令面）。
+
+### 5.5 易用性验收：真实专辑《再想想》用户旅程（区分 R-003a 与未来 R-003b）
+
+1. **现在（R-003a，已合并，零写入）**：`plan --dir <再想想副本> --db catalog.db --archive-root archive-out --out proposal.json` → 摘要列出候选 r1/r2 → `--choose-release r2` 重新 plan 显示“人工选择 release_id=r2”与证据 → `apply --plan proposal.json` 默认 dry-run → `apply --approve --confirm-hash <hash>` 输出“审批验证通过（R-003a）… 不执行数据库写入、文件复制或标签修改（零写入）”。**此时账本没有任何 CollectionItem，用户看到的是“仅验证”**；界面/邮件需保持明确“未写入收藏”。
+2. **未来 R-003b（若批准选项 2）**：用户在提案中显式选择“加入收藏：实体 CD（physical）”→ 摘要明确“将写入账本：新建 CollectionItem(kind=physical) → Release r2（人工选择；压片版次未确认）”→ `--approve --confirm-hash` 后单事务写入并输出新 CollectionItem ID 与 Release r2；若候选都不对则摘要显示“将新建 Release(pending_confirmation)（title/year 来自本地标签，year_precision=unknown）并让 CollectionItem 关联它”；重复执行返回 Replayed 相同 ID。
+3. **未做/仍只展示**：R-003b 首版不建 DigitalCopy/FileSet/StorageLocation；收藏详情页显示“数字化：未发现数字副本（未登记/未扫描）；备份：未验证备份”（不把“未扫描”说成“未抓轨”，不把“有抓取文件”说成“已备份”）；后续 Slice 3 补数字化/备份推导。
+4. **必须避免误导**：R-003a 输出必须明确“零写入、未加入收藏”；R-003b 输出必须明确“已写入账本（仅账本行，未复制文件/未改标签）”，两步用词与退出结果可区分。
 
 ---
 
-## 6. 建议的讨论问题总表（架构 + R-01 + R-02，可直接发 Copilot）
+## 6. 建议的讨论问题总表（架构 + R-01 + R-02 + R-003b 范围，可直接发 Copilot）
 
-**架构边界**
-1. Arch-Q1：是否同意 R-01/R-02 属核心领域规则（core 规则 + app 编排 + storage 账本/DDL + adapters 外挂），不把 R-01 归档/文件关联做成外挂插件？
-2. Arch-Q2：是否同意防肿三条硬规则（core 禁 storage/adapters 与 IO 依赖并设门禁；core 单包 2,000–3,000 行阈值拆子包；摘要/Shell/CLI 文案归 app），以及是否同意经 Owner 批准后补进 `docs/ARCHITECTURE.md`？
-3. Arch-Q3：选架构-1（先定边界，展示代码迁移/拆包另开小卡）还是架构-2（R-003b 前先拆）？
-4. Arch-Q4：未来外部元数据/AI/扫码/播放器适配器是否统一只读合同——只返回候选/证据/工具结果，不写账本、不自动确认版次/建收藏件？
+**已确认（Miro 19:25/19:30，待 Owner 正式写入基线）**：收藏按独立取得资产计数；CD+抓轨=1 收藏、另购数字=+1、复制/备份不增加；区分 Collection Item / Digital Copy / Provenance / File Set / Storage Location；状态由记录推导，未扫描≠未抓轨、FLAC≠已备份；允许手工登记未验证副本；收藏事实与版次确认解耦（先建 CollectionItem，版次可 pending）；首阶段本地+NAS、预留多位置。
 
-**R-01 收藏口径**
-5. 是否同意“归档/审批流程永不自动创建 `collection_items`；数字收藏只经人工显式认领；实体抓轨作为实体件的衍生文件组不计入数字收藏”（阶段 B → 目标 A）？同一 Release 是否允许多个 digital 件（需二次确认）？
-6. 未认领归档、备份副本、封面/歌词是否计入文件数？发行版本数是否把关联 pending_confirmation Release 的收藏计入，还是单列？
-
-**R-02 版本身份边界**
-7. 是否接受“选择候选 ≠ 确认版次”；年份不一致是否必须额外显式确认标记？`pending_confirmation` 候选是否保持不可选，直到带证据的人工确认动作？
-8. 本地新建 Release 是否一律 `pending_confirmation`（year_precision=unknown，字段只来自本地标签）？是否同意 R-003b 前新增 append-only `release_identity_decisions` 审计表（不复用 `identity_decisions`）？
-
-**范围与决策权**
-9. R-003b 首版写入范围是否收敛为“仅经批准写 artists/releases/release_artists + 版次裁决审计；不写 collection_items / 文件表”，且事务内重新复核目录库？
-10. 上述各点中哪些必须 Owner 亲自拍板，哪些可在 Copilot 复核后按推荐默认执行？哪些需要先更新 `PRODUCT.md`/`ARCHITECTURE.md` 基线再实施？
+**仍待 Owner/Copilot 决定**
+1. R-01-Q1：同一 Release 是否允许多个 digital CollectionItem（建议允许但需人工二次确认，幂等防重试重复）？
+2. R-01-Q2：`发行版本数`/`数字收藏数` 是否包含关联到 `pending_confirmation` Release 的收藏件，还是单列待确认版次？建议：发行版本数=全部已关联并单列待确认；数字收藏数按 digital 件计（含 pending 并标注）。
+3. R-01-Q3：文件数范围（仅账本登记的音频文件；备份副本/封面/歌词另计或不计）？备份“独立位置”的判定（不同卷/设备/存储根；校验记录字段与有效期）？
+4. R-01-Q4：手工登记未扫描数字副本的最小字段（文件名/来源/预计位置/未验证标记）与后续扫描升级规则（暂不需要建表，仅确认语义）？
+5. R-02-Q1：人工“确认版次”动作是否进入 R-003b，还是留到 P1 扫码/认领界面？确认需要哪些证据字段（理由/条码/目录号/地区/介质等）并如何审计？
+6. R-02-Q2：本地年份 ≠ 候选年份时是否要求额外显式覆盖参数（如 `--confirm-year-mismatch`，推荐）？`pending_confirmation` 候选是否保持不可选直到带证据确认？
+7. R-02-Q3：是否同意新增 append-only 审计表（`collection_claim_decisions` 或 `release_identity_decisions`，名称/字段可合并为一张 claim 决策表），不复用 `identity_decisions`？DDL 迁移待 Owner 批准。
+8. R-003b 范围：选**选项 1（仅写 Artist/Release）**还是**选项 2（推荐：目录 + 用户显式“加入收藏”最小闭环 + 审计 + 幂等，不建 DigitalCopy/FileSet/StorageLocation）**？R-003b 是否批准新增 1 张审计表迁移？
+9. 架构 Arch-Q1–Q4：R-01/R-02 属核心领域规则非外挂；防肿硬规则（core 禁 storage/adapters/IO 门禁、单包 2,000–3,000 行拆子包、摘要/Shell 归 app）；架构-1（先定边界、展示代码迁移另开小卡）vs 架构-2（R-003b 前先拆）；外部适配器统一只读候选/证据合同？
+10. 哪些需要 Owner 亲自拍板/更新 `PRODUCT.md`/`ARCHITECTURE.md` 基线后再实施（本稿不改任何基线文档，不标记任何未决方案为已批准）？
 
 ---
 
 ## 7. 明确未做
 
-- 未写代码、未新增/修改 DDL 或迁移、未实现 R-003b/R-004/R-005/DEV-006
-- 未修改 `docs/PRODUCT.md`、`docs/ARCHITECTURE.md`、`docs/design/REAL-LOOP-DECISIONS.md` 或 R-01/R-02 风险登记（两风险仍为**未解决**）
-- 未迁移 `summary.go`/`ShellQuote`、未拆分 `internal/core` 子包（仅提出建议，需另开任务卡）
+- 未写业务代码、未新增/修改 DDL 或迁移、未实现 R-003b/R-004/R-005/DEV-006；未启动任何数据库写入功能
+- 未修改 `docs/PRODUCT.md`、`docs/ARCHITECTURE.md`、`docs/design/REAL-LOOP-DECISIONS.md` 或 R-01/R-02 风险登记（两风险仍为**未解决**；已确认原则待 Owner 正式确认后同步基线）
+- 未迁移 `summary.go`/`ShellQuote`、未拆分 `internal/core` 子包
 - 未联网查询外部源（MusicBrainz/Discogs 等）
 - 本稿所有“建议/推荐”均为讨论默认值，最终以 Owner 决定为准

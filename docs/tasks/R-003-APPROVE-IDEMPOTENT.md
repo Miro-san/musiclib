@@ -25,7 +25,8 @@
 
 ## 0.2 R-003b（业务数据库写入）——未授权，另行提案
 
-- 首版写入范围、collection_items 口径、批准记录持久化、幂等写入（`RunIdempotent` scope/key/hash）、失败零写入/未知结果不重试等见 `docs/design/R-003-IMPLEMENTATION-PLAN.md` §5–§6；**在 Owner 批准前不实现**。
+- 首版写入范围、collection_items 口径、批准记录持久化、幂等写入（`RunIdempotent` scope/key/hash）、失败零写入/未知结果不重试等见 `docs/design/R-003-IMPLEMENTATION-PLAN.md` §5–§6 与 `docs/design/R-01-R-02-DESIGN-PROPOSAL.md` v0.3 §5；**在 Owner 批准前不实现**。
+- **待 Owner/Copilot 评估（2026-12-26 Miro 19:25/19:30）**：R-003b 范围选项 1（仅写 Artist/Release 目录）vs 选项 2（推荐：目录 + 用户显式“加入收藏”最小闭环：人工确认后创建 `collection_items` physical/digital + 1 张 append-only 审计表 + 幂等事务；不建 DigitalCopy/FileSet/StorageLocation 表、不复制/不改标签）；尚未批准，任务卡与实现均不因讨论稿变更授权状态。
 - 不得提前用 Artist/Release 写入方案固化不完整的收藏关系。
 
 ## 0.3 产品风险登记（未解决；Miro 15:14 要求正式记录）
