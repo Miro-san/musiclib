@@ -102,6 +102,45 @@ type AlbumCandidate struct {
 	Skipped []SkippedFile
 }
 
+// tagFieldAliases maps each normalized tag field to its accepted raw aliases
+// in priority order. It is the single source of truth shared by NormalizeTags
+// and proposal's preserved-tag filtering, so an alias consumed for a first
+// batch field is never also reported as a preserved key (PR #6 review P2).
+var tagFieldAliases = map[string][]string{
+	"title":        {"title", "nam"},
+	"artist":       {"artist", "art"},
+	"album":        {"album", "alb"},
+	"album_artist": {"album_artist", "albumartist", "aart"},
+	"date":         {"date", "year"},
+	"track":        {"track", "tracknumber", "track_number", "tracknum"},
+	"disc":         {"disc", "disk", "discnumber", "disc_number"},
+}
+
+// tagAliasToField maps every raw alias (lowercase) to its normalized field.
+var tagAliasToField = func() map[string]string {
+	out := map[string]string{}
+	for field, aliases := range tagFieldAliases {
+		for _, a := range aliases {
+			out[a] = field
+		}
+	}
+	return out
+}()
+
+// firstBatchFields is the Q-C first-batch whitelist written to archive copies.
+var firstBatchFields = map[string]bool{
+	"title": true, "artist": true, "album": true, "track": true, "date": true,
+}
+
+func first(folded map[string]string, field string) string {
+	for _, n := range tagFieldAliases[field] {
+		if v := folded[n]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // NormalizeTags maps raw tag keys (case-insensitive, common aliases) to the
 // normalized Tags struct. Unknown keys are ignored here but remain available
 // in RawTags. "1/11" style values are split into value and total.
@@ -133,25 +172,14 @@ func NormalizeTags(raw map[string]string) Tags {
 		folded[fk] = strings.TrimSpace(raw[k])
 		exact[fk] = k == fk
 	}
-	first := func(names ...string) string {
-		for _, n := range names {
-			if v := folded[n]; v != "" {
-				return v
-			}
-		}
-		return ""
-	}
 	var t Tags
-	t.Title = first("title", "nam")
-	t.Artist = first("artist", "art")
-	t.Album = first("album", "alb")
-	t.AlbumArtist = first("album_artist", "albumartist", "aart")
-	t.Date = first("date", "year")
-	// ffprobe reports the track number as "track" for MP4/M4A and FLAC, but
-	// as "tracknumber" in some MP3/ID3 containers; cover common spellings so
-	// an existing number is not misread as a missing tag (PR #5 review P1).
-	t.Track, t.TrackTotal = splitNumberTotal(first("track", "tracknumber", "track_number", "tracknum"))
-	t.Disc, t.DiscTotal = splitNumberTotal(first("disc", "disk", "discnumber", "disc_number"))
+	t.Title = first(folded, "title")
+	t.Artist = first(folded, "artist")
+	t.Album = first(folded, "album")
+	t.AlbumArtist = first(folded, "album_artist")
+	t.Date = first(folded, "date")
+	t.Track, t.TrackTotal = splitNumberTotal(first(folded, "track"))
+	t.Disc, t.DiscTotal = splitNumberTotal(first(folded, "disc"))
 	return t
 }
 

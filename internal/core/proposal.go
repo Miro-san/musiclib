@@ -129,7 +129,11 @@ type ArtistIdentity struct {
 	Basis           []string       `json:"basis"`
 }
 
-// ReleaseIdentity describes how the album release was resolved.
+// ReleaseIdentity describes how the album release was resolved. Matches
+// always lists album-level title+artist candidates; Status is confirmed only
+// when a single candidate also has consistent version evidence (local year
+// equals its release_year and it is not pending confirmation). Otherwise the
+// status stays needs_review with candidates and reasons kept for a human.
 type ReleaseIdentity struct {
 	Status    ProposalStatus `json:"status"`
 	Title     string         `json:"title"`
@@ -208,15 +212,9 @@ type Proposal struct {
 	PendingQuestions []PendingQuestion `json:"pending_questions"`
 }
 
-// whitelistKeys are the raw tag keys that map into the Q-C first-batch
-// whitelist; every other raw tag is "preserved" untouched on the copy.
-var whitelistKeys = map[string]bool{
-	"title": true, "nam": true,
-	"artist": true, "art": true,
-	"album": true, "alb": true,
-	"track": true,
-	"date":  true, "year": true,
-}
+// whitelistKeys are no longer defined here: alias coverage now lives in
+// scan.go's tagFieldAliases so NormalizeTags and preserved-tag filtering share
+// one source of truth (PR #6 review P2).
 
 // BuildProposal builds a deterministic review proposal from a scan result.
 // It never writes to the catalog, never touches files. An error is returned
@@ -343,15 +341,28 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		switch len(matches) {
 		case 0:
 			relID.Status = StatusNewCandidate
-			relID.Basis = append(relID.Basis, "album tag "+albumTag+" with matched artist: no existing release → 待新建候选（不自动确认）")
+			relID.Basis = append(relID.Basis, "album-level title+artist: no existing release → 待新建候选（不自动确认）")
 		case 1:
-			relID.Status = StatusConfirmed
-			relID.MatchedID = matches[0].ID
-			relID.Basis = append(relID.Basis, "album tag matched existing release "+matches[0].ID)
+			m := matches[0]
+			// Title+artist equality alone only matches at album level; a single
+			// row does not confirm a specific release version. Require
+			// consistent year evidence and a confirmed row (PR #6 review P1).
+			if year != "" && m.ReleaseYear > 0 && strconv.Itoa(m.ReleaseYear) == year && m.Status != "pending_confirmation" {
+				relID.Status = StatusConfirmed
+				relID.MatchedID = m.ID
+				relID.Basis = append(relID.Basis, "album-level title+artist matched existing release "+m.ID+"; local year "+year+" equals release_year → version evidence consistent")
+			} else {
+				relID.Status = StatusNeedsReview
+				relID.Basis = append(relID.Basis,
+					fmt.Sprintf("album-level title+artist matched one existing release %s, but version evidence is insufficient (local year=%q, release_year=%d, status=%q); not auto-confirmed",
+						m.ID, year, m.ReleaseYear, m.Status))
+				albumQuestions = append(albumQuestions,
+					fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但缺少足够的版本证据（年份/版次/介质，本地年份=%q）；请人工确认具体发行版本，或仅关联专辑层级", m.ID, year))
+			}
 		default:
 			relID.Status = StatusNeedsReview
-			relID.Basis = append(relID.Basis, fmt.Sprintf("album tag matched %d existing releases for this artist; ambiguous", len(matches)))
-			albumQuestions = append(albumQuestions, fmt.Sprintf("Album %q 匹配到 %d 个已有发行物；请人工确认", albumTag, len(matches)))
+			relID.Basis = append(relID.Basis, fmt.Sprintf("album-level title+artist matched %d existing releases (same title, different versions); ambiguous", len(matches)))
+			albumQuestions = append(albumQuestions, fmt.Sprintf("Album 标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；请人工确认具体发行版本", len(matches)))
 		}
 	}
 
@@ -417,7 +428,10 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	}
 
 	// Track-level proposals.
-	seenTargets := map[string][]string{}
+	// seenTargets groups targets by canonicalTarget (cleaned, case-folded), so
+	// two files whose target paths differ only by case still collide on
+	// case-insensitive filesystems (PR #6 review P1).
+	seenTargets := map[string]map[string]string{} // canonical -> fileName -> original target
 	for _, tr := range sortedTracks {
 		h, _ := trackHash(tr) // already validated above
 		tp := TrackProposal{
@@ -532,8 +546,12 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		}
 		tp.TargetPath = target
 		if target != "" {
-			seenTargets[target] = append(seenTargets[target], tr.FileName)
-			if existingTargets[canonicalTarget(target)] {
+			canon := canonicalTarget(target)
+			if seenTargets[canon] == nil {
+				seenTargets[canon] = map[string]string{}
+			}
+			seenTargets[canon][tr.FileName] = target
+			if existingTargets[canon] {
 				reason := "目标已存在（不会覆盖）"
 				p.Conflicts = append(p.Conflicts, Conflict{TrackFileName: tr.FileName, TargetPath: target, Reason: reason})
 				qs = append(qs, "目标路径已存在："+target+"；请改名或确认如何处理（不会自动覆盖）")
@@ -551,15 +569,24 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		p.Tracks = append(p.Tracks, tp)
 	}
 
-	// Duplicate targets within the proposal.
-	for target, files := range seenTargets {
-		if len(files) > 1 {
-			sort.Strings(files)
-			q := "与其它文件目标路径冲突：" + target + "；请调整模板、命名或标签后重新 plan"
-			for _, f := range files {
-				p.Conflicts = append(p.Conflicts, Conflict{TrackFileName: f, TargetPath: target, Reason: "提案内多个文件生成同一目标路径（不会覆盖）"})
-				p.PendingQuestions = append(p.PendingQuestions, PendingQuestion{TrackFileName: f, Question: q})
+	// Duplicate targets within the proposal (canonical/case-folded compare).
+	for _, fileTargets := range seenTargets {
+		if len(fileTargets) <= 1 {
+			continue
+		}
+		files := make([]string, 0, len(fileTargets))
+		display := ""
+		for f, t := range fileTargets {
+			files = append(files, f)
+			if display == "" || t < display {
+				display = t
 			}
+		}
+		sort.Strings(files)
+		q := "与其它文件目标路径冲突（规范化后相同，可能仅大小写不同）：" + display + "；请调整模板、命名或标签后重新 plan"
+		for _, f := range files {
+			p.Conflicts = append(p.Conflicts, Conflict{TrackFileName: f, TargetPath: display, Reason: "提案内多个文件生成同一目标路径（规范化后相同，不区分大小写；不会覆盖）"})
+			p.PendingQuestions = append(p.PendingQuestions, PendingQuestion{TrackFileName: f, Question: q})
 		}
 	}
 	for i := range p.Tracks {
@@ -762,7 +789,11 @@ func containsString(list []string, want string) bool {
 func preservedTagKeys(raw map[string]string) []string {
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
-		if whitelistKeys[strings.ToLower(strings.TrimSpace(k))] {
+		canon := tagAliasToField[strings.ToLower(strings.TrimSpace(k))]
+		if firstBatchFields[canon] {
+			// This raw key was consumed by normalization into a first-batch
+			// whitelist field (e.g. tracknumber → Track); it is written via
+			// tag_writes and must not also be reported as a preserved key.
 			continue
 		}
 		if strings.TrimSpace(k) == "" {
