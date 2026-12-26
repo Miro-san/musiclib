@@ -2,7 +2,7 @@
 
 个人音乐收藏管理系统。底层 Core 用 Go 自研，SQLite 作为唯一收藏账本，原始音乐文件只读、绝不修改或删除；目标是部署到 Linux NAS（linux/arm64 与 linux/amd64）。
 
-当前状态（2026-12-26）：**R-003a 已合并**（只读 `plan` + `apply` 审批验证，**零写入**）。已完成 DEV-003/004/005/005a、R-001（只读扫描与 SHA-256）、R-002（身份识别与提案）、R-003a（CLI 中文审阅摘要、人工选择发行版本、审批校验）。产品基线 `docs/PRODUCT.md` 已按 Owner/Copilot 批准纳入 **R-01 收藏口径/数字副本模型、R-02 版本身份边界与收藏入库合同**（2026-12-26；原未决风险已解决）；`docs/ARCHITECTURE.md` 已更新职责边界与**架构技术债 TD-1–TD-4 偿还计划**。**R-003b 方案已 Approved with Changes，最终任务卡/CLI/测试矩阵/拟议 SQL 待复核；R-003b 实现、迁移 002 执行及 R-004（复制）、R-005（标签写入）、DEV-006 仍未授权**。TD-1/TD-3 小重构 PR #16 保持 OPEN 待独立复审，不自动合并。
+当前状态（2026-12-26）：**R-003a 已合并**（只读 `plan` + `apply` 审批验证，**零写入**）；**TD-1/TD-3 架构技术债已完成并合入**（PR #16，merge `db171e6`：展示/Shell 迁出 `internal/core` → `internal/app`；新增 `internal/architecture/architecture_test.go` 递归依赖门禁 + fail-closed 自测）。已完成 DEV-003/004/005/005a、R-001（只读扫描与 SHA-256）、R-002（身份识别与提案）、R-003a（CLI 中文审阅摘要、人工选择发行版本、审批校验）、TD-1/TD-3。产品基线 `docs/PRODUCT.md` 已按 Owner/Copilot 批准纳入 **R-01 收藏口径/数字副本模型、R-02 版本身份边界与收藏入库合同**（2026-12-26；原未决风险已解决）；`docs/ARCHITECTURE.md` 已更新职责边界与技术债计划（TD-1/TD-3 Done，TD-2 待 Slice 3 前评估，TD-4 持续）。**已实现能力 vs 用户可用完整闭环**：当前可用的用户流程止于「扫描 → 提案 → 中文审阅（人工选择发行版本）→ `apply` 审批验证/拒绝/取消」（全程零写入）；**尚不能把专辑写入收藏账本**，也没有归档复制、标签写入、播放与备份校验，因此「收藏入库 → 归档 → 播放」的完整闭环尚未打通。**R-003b 最终任务卡/CLI/测试矩阵/拟议 002 SQL 待复核；R-003b 实现、迁移 002 执行及 R-004（复制）、R-005（标签写入）、DEV-006 仍未授权**。
 
 ## 模块路径说明
 
@@ -60,7 +60,7 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
 5. 最新任务与验收：[docs/tasks/R-003-APPROVE-IDEMPOTENT.md](docs/tasks/R-003-APPROVE-IDEMPOTENT.md)、[docs/reports/R-003a.md](docs/reports/R-003a.md)
 6. [AGENTS.md](AGENTS.md)：开发规则、安全边界与交付要求
 
-审阅时请注意边界：R-003a 仅审批验证、**零业务写入**；R-003b 方案已获批准但实现/迁移 002 执行未授权，R-004/R-005/DEV-006 未授权；原始音乐文件只读；技术债 TD-1/TD-3 在 PR #16 待独立复审。
+审阅时请注意边界：R-003a 仅审批验证、**零业务写入**；R-003b 任务卡与拟议 SQL 待复核，实现与迁移 002 执行未授权，R-004/R-005/DEV-006 未授权；原始音乐文件只读；TD-1/TD-3 已随 PR #16 合入并标记 Done（见 `docs/ARCHITECTURE.md` §3 与 `docs/reports/TD-1-TD-3.md`）。
 
 ### 全部文档索引
 
@@ -76,5 +76,5 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
   - [docs/design/R-003b-IMPLEMENTATION-PLAN.md](docs/design/R-003b-IMPLEMENTATION-PLAN.md)（R-003b 设计草案 v0.2，含 Miro 19:54 修订说明；最终以任务卡为准）
 - 任务卡（`docs/tasks/`）：R-001 扫描、R-002 提案、R-003 审批（R-003a Done / R-003b 方案获批但未授权实现）、[R-003b 最终任务卡](docs/tasks/R-003b-ADD-TO-COLLECTION.md)（CLI 示例、claim 幂等/第二份收藏测试矩阵、待审 SQL 与迁移验证/恢复方案；待复核未授权）、R-004 归档复制（未授权）、R-005 标签写入（未授权）、R-006 易用性复核（草案）；以及历史 DEV-003R2/DEV-004/DEV-005/DEV-005a
 - 待审 SQL（未放入 `internal/storage/migrations`、未执行）：[docs/design/proposed-sql/002_collection_claim_decisions.sql](docs/design/proposed-sql/002_collection_claim_decisions.sql)
-- 验收报告（`docs/reports/`）：R-001、R-002、R-003a（最新）、DEV-005a 等
+- 验收报告（`docs/reports/`）：R-001、R-002、R-003a（最新）、TD-1/TD-3（架构技术债收口，PR #16）、DEV-005a 等
 - 历史架构设计（`docs/design/DEV-003-*.md`）
