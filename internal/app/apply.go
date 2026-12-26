@@ -153,7 +153,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 	// parses, they succeed even if the proposal hash/status is otherwise
 	// invalid (unparseable files still fail with exit 4, as above).
 	if opts.Reject {
-		fmt.Fprintf(stdout, "已拒绝提案 %s（request_hash %s）：未写入任何内容（数据库/文件/标签均未改动）。\n", core.CleanText(p.ProposalID), core.CleanText(p.RequestHash))
+		fmt.Fprintf(stdout, "已拒绝提案 %s（request_hash %s）：未写入任何内容（数据库/文件/标签均未改动）。\n", CleanText(p.ProposalID), CleanText(p.RequestHash))
 		return ExitOK
 	}
 	if opts.Cancel {
@@ -166,7 +166,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 		return ExitValidation
 	}
 
-	fmt.Fprint(stdout, core.RenderPlanSummaryFor(p, opts.PlanPath))
+	fmt.Fprint(stdout, RenderPlanSummaryFor(p, opts.PlanPath))
 
 	// Eligibility: only ready_for_approval proposals without open items may be applied.
 	if blockers := applicationBlockers(p); len(blockers) > 0 {
@@ -184,7 +184,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 	var targets []string
 	for _, tr := range p.Tracks {
 		if err := core.ValidateRelativeTarget(tr.TargetPath); err != nil {
-			problems = append(problems, fmt.Sprintf("曲目 %s 的目标路径不安全（%s）: %q", core.CleanText(tr.FileName), err.Error(), core.CleanText(tr.TargetPath)))
+			problems = append(problems, fmt.Sprintf("曲目 %s 的目标路径不安全（%s）: %q", CleanText(tr.FileName), err.Error(), CleanText(tr.TargetPath)))
 			continue
 		}
 		targets = append(targets, tr.TargetPath)
@@ -215,14 +215,14 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 
 	if !opts.Approve {
 		fmt.Fprintf(stdout, "\n[dry-run] 校验通过，但尚未批准：未写入任何内容（数据库/文件/标签均未改动）。\n")
-		fmt.Fprintf(stdout, "确认请运行: musiclib apply --plan %s --approve --confirm-hash %s\n", core.ShellQuote(opts.PlanPath), core.ShellQuote(p.RequestHash))
+		fmt.Fprintf(stdout, "确认请运行: musiclib apply --plan %s --approve --confirm-hash %s\n", ShellQuote(opts.PlanPath), ShellQuote(p.RequestHash))
 		return ExitOK
 	}
 
 	// Approval is bound to the reviewed digest: the user must echo the exact
 	// request_hash; any proposal change earlier would also have failed above.
 	if opts.ConfirmHash == "" {
-		fmt.Fprintf(stderr, "\n需要重新确认（退出码 3）：缺少 --confirm-hash。\n请核对上方摘要后运行: musiclib apply --plan %s --approve --confirm-hash %s\n未写入任何内容。\n", core.ShellQuote(opts.PlanPath), core.ShellQuote(p.RequestHash))
+		fmt.Fprintf(stderr, "\n需要重新确认（退出码 3）：缺少 --confirm-hash。\n请核对上方摘要后运行: musiclib apply --plan %s --approve --confirm-hash %s\n未写入任何内容。\n", ShellQuote(opts.PlanPath), ShellQuote(p.RequestHash))
 		return ExitNeedsReview
 	}
 	if opts.ConfirmHash != p.RequestHash {

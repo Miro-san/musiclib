@@ -337,7 +337,7 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	if opts.JSON {
 		_, _ = stdout.Write(data)
 	} else {
-		fmt.Fprint(stdout, core.RenderPlanSummaryFor(p, opts.OutPath))
+		fmt.Fprint(stdout, RenderPlanSummaryFor(p, opts.OutPath))
 		if rootMissing {
 			fmt.Fprintf(stdout, "\n注意: 归档根目录不存在或不是目录：%s（不会自动创建；apply 前需先创建该目录）\n", opts.ArchiveRoot)
 		}
