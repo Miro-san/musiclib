@@ -1,6 +1,6 @@
 # DEV-005a 任务卡草案：默认 `backups/` 目录与迁移前自动快照接线
 
-- **状态**：**草案 / 待 Owner+Copilot 确认**（确认前不派 Worker、不实现）
+- **状态**：**实施完成·待 Miro 复审**（2026-12-26 Miro 13:32 邮件批准 Q1–Q4 并授权实施；Worker 实现 + Leader 复核记录见文末；PR 保持 OPEN 待复审）
 - **日期**：2026-12-26
 - **来源**：Owner 批准记录 D1（`c96f5ef`：DB 同级 `backups/` 子目录）+ Miro 13:03 邮件《复审结论、合并建议及后续任务安排》
 - **前置**：DEV-005 已合并（PR #1，merge commit `ecbcfc6f00e6e23bf04a5bde2ba623d5e78429e0`）
@@ -35,6 +35,12 @@
 
 ## 3. 待确认（先由 Owner/Copilot 决定，再开工）
 
+> **2026-12-26 Miro 13:32 邮件已正式批准（按 Leader 建议）**：
+> - **Q1**：`backups/` 不存在 → 拒绝并明确报错，不自动创建（fail-closed）；使用说明写明部署前需预先创建该目录。
+> - **Q2**：采用显式入口 `OpenWithBackup`，保留现有 `Open` 语义；迁移前自动快照必须验证成功，失败不得迁移。
+> - **Q3**：同秒文件名冲突时等待下一秒重新生成名称，不覆盖既有备份；尊重 context 取消并设有限等待/重试边界。
+> - **Q4**：本轮不新增 CLI 恢复命令，以 `Restore` 测试与操作文档验证可恢复性。
+
 - **Q1（目录不存在时）**：`backups/` 不存在 → **拒绝并报错（Leader 建议；Owner 已口头同意）**，还是自动创建（仅一次，0700）？请 Copilot 确认。
 - **Q2（接线点）**：让现有 `Open` 默认走"自动备份 + 迁移"（会改变所有调用方行为、包括测试 `openFixtureDB` 需要适配），还是新增显式入口 `OpenWithBackup` 并在 `cmd/` 使用？Leader 建议后者（最小影响、行为显式）。
 - **Q3（同秒冲突）**：冲突时 (a) 循环等待至下一秒（最多 2s），或 (b) 允许固定后缀 `-2`/`-3`（超出已批准命名格式）？Leader 建议 (a)，不改名格式。
@@ -51,3 +57,12 @@
 ## 5. 门禁
 
 不访问真实曲库/真实音乐文件 / 不推送 main（走分支+PR） / 不自动合并 / 不引入 CGo 或未批准依赖 / 不改 DDL / 不实现自动清理 / 不实现原地覆盖恢复 / 不扩大为通用备份平台。
+
+## 实施记录（Worker，2026-12-26）
+
+- **实现 commit**：`a80e879c4dce24133424697b9476c7bf61234409`（`feat(storage): DEV-005a OpenWithBackup default backups/ wiring, fail-closed dir check, same-second retry`）
+- **文件**：新增 `internal/storage/open_backup.go`（`DefaultBackupDir`、`OpenWithBackup`、内部 `openWithBackupFS`、测试缝 `defaultBackupNow`）与 `internal/storage/open_backup_test.go`（11 个测试）；文档另提交（`docs/reports/DEV-005a.md`、`internal/storage/README.md`、本卡）。
+- **行为**：无 pending → no-op（不检查/创建 backups/）；有 pending → `backups/` 必须已存在且为目录（缺失/非目录 fail-closed，不自动创建）；备份名 `BackupFileName(迁移前版本, now)`；复用 `MigrateWithBackup`（私有临时目录→验证→link 原子发布→整批迁移；备份/验证/清理失败均不迁移）；同秒冲突等下一秒重试（最多 3 次、尊重 ctx 取消、失败包装 `ErrBackupTargetExists`）；不覆盖既有备份；不新增 CLI 恢复命令。
+- **门禁复跑**：`gofmt -l .` 空；`go vet ./...` 过；`go test ./... -count=1 -v` → **161 PASS / 0 FAIL**（DEV-005 合并后 150，新增 11）；`TestOpenWithBackup*` 11 PASS；稳定性 `-count=100` 通过；`CGO_ENABLED=1 go test ./... -count=1 -race` 通过；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。
+- **独立审查与自审**（无 Blocker）：修复取消用例 flake（远未来冻结时钟+严格耗时断言，`-count=100` 过）；硬编码日期改明显过去时间；补多步 pending、非冲突失败不重试、CleanupError fail-closed 测试；`preVersion` 每轮重读；`DefaultBackupDirName` 未导出化。
+- **PR / 状态**：独立 PR #3（分支 `feat/DEV-005a-backup-wiring`）保持 **OPEN 未合并**，待 Miro 复审；DEV-006 未启动。

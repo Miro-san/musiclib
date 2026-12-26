@@ -30,6 +30,13 @@ MusicLib 的持久化层：SQLite 作为未来唯一收藏账本。
     任一步失败返回明确错误且不宣称目标可用。
   - `RunIdempotent`：§4.7 幂等事务助手（scope/key/request_hash＋写入回调，
     初查重放/CONFLICT、`BEGIN IMMEDIATE` 锁内复查、业务行与幂等行同事务）。
-- 未实现（待 Owner 批准 D1–D4）：默认备份目录、保留/清理/自动删除、原地
-  覆盖恢复、SHA-256 sidecar 落盘。业务服务、CLI、adapters 不在本层当前
-  实现范围内。
+- DEV-005a（默认目录接线）新增：
+  - `OpenWithBackup(ctx, dbPath)`：有 pending 时先在 `<db目录>/backups/`
+    生成 `BackupFileName(迁移前版本, UTC 时间)` 快照并验证成功后才迁移
+    （复用 `MigrateWithBackup`）；无 pending 为 no-op 不建备份。
+  - `DefaultBackupDir(dbPath)`：默认备份目录 `<db目录>/backups`；**不自动
+    创建**（缺失/非目录 fail-closed 报错），部署前需预先创建。同秒文件名
+    冲突等待下一秒重试（最多 3 次、尊重 ctx 取消），已有备份永不覆盖。
+  - 保留 `Open` 原有语义不变；不新增 CLI 恢复命令（恢复验证见 `Restore` 测试）。
+- 未实现（待 Owner 批准）：备份保留/清理/自动删除、原地覆盖恢复、
+  SHA-256 sidecar 落盘。业务服务、CLI、adapters 不在本层当前实现范围内。

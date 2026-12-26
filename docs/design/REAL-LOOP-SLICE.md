@@ -1,59 +1,59 @@
-# 真实音乐整理闭环：最小纵向切片设计草案（待 Owner/Copilot 确认）
+# 真实音乐整理闭环：最小纵向切片设计（Q-A–Q-G 第一版基线，2026-12-26）
 
-- **状态**：**草案 / 待 Owner 决定与 Miro 确认**（不派 Worker、不开始实现）
-- **日期**：2026-12-26
-- **依据**：Miro 13:03 邮件"真实业务闭环：扫描一张真实专辑 → 识别身份 → 应用个人规则 → 生成提案 → 人工批准 → 安全复制归档与标签写入"；现有代码仅 `internal/storage` + `cmd/musiclib`（`internal/core`、`internal/adapters` 目前只有 README，需要新建）。
-- **目标**：以最小切片尽快跑通真实整理流程，保持 AGENTS.md 红线（原始文件只读、未批准不访问真实曲库目录、未批准不引入第三方依赖、不自动覆盖/删除）。
+- **状态**：设计基线已获 Miro 13:30 批准（Q-A–Q-G 第一版）；**实现未启动**（R-001–R-006 任务卡见 `docs/tasks/`，写入型阶段须另行确认与授权；13:32 明确：涉及命名、标签字段、运行依赖、批准交互的细节整理为一页决策清单，暂不擅自冻结）
+- **依据**：Miro 13:30《…Q-A–Q-G 设计批准及下一轮易用性验收》、13:32《批准 DEV-005a 设计决定并启动实施》
+- **现有代码**：仅 `internal/storage` + `cmd/musiclib`（`internal/core`、`internal/adapters` 目前只有 README，需要新建）
+- **红线**：原始音乐文件始终只读；未批准不访问真实曲库；不自动写库/复制/改标签；不覆盖已存在目标；无未批准第三方依赖；不联网（第一阶段）
 
 ## 0. 测试样本（已就绪）
 
-- 来源：OpenList（`openlist:/baidu-netdisk/Music/宋冬野 - 再想想 (2026-06-29)ALAC 16bit 44khz) AM JP 内嵌歌词`），通过 rclone WebDAV copy 下载，**源端未修改**。
-- 本地：`/home/superbrick/music-samples/songdongye-zaixiangxiang/`（13 files，350.6 MiB）：11 首 `.m4a`（01–11）+ `cover.jpg` + `再想想 歌词文件.zip`。
-- 用途：真实专辑目录作为只读输入夹具；所有实验写入独立输出目录，**不触碰** `/home/superbrick/music`（root 所有）或其他真实曲库。
+- 源：OpenList `openlist:/baidu-netdisk/Music/宋冬野 - 再想想 (2026-06-29)ALAC 16bit 44khz) AM JP 内嵌歌词`（rclone WebDAV 只读 copy，源端未改）
+- 本地：`/home/superbrick/music-samples/songdongye-zaixiangxiang/`（13 files，350.6 MiB：11 首 m4a + cover.jpg + 歌词 zip）；SHA-256 清单 `/home/superbrick/music-samples/songdongye-zaixiangxiang.sha256`
+- 测试输出目录（隔离、可配置）：默认 `~/music-samples/archive-out/`；不触碰 `/home/superbrick/music`
+- `ffprobe` 实测可读内嵌标签（title/album/artist/track/date）
 
-## 1. 最小纵向流程（本次切片必须端到端打通的 7 步）
+## 1. 已批准的 Q-A–Q-G 第一版基线（按 Miro 13:30 编号）
 
-| 步骤 | 输入 → 输出 | 说明（最小实现） |
+| 项 | 决定 |
+| --- | --- |
+| Q-A 归档根目录 | 测试默认 `~/music-samples/archive-out/`，与源隔离；**路径可配置，不硬编码** |
+| Q-B 命名布局 | 默认 `<Artist>/<Year> - <Album>/<NN> - <Title>.<ext>`；**可配置模板**；处理非法字符与缺失字段；**重名不得覆盖**，冲突进提案/待确认 |
+| Q-C 标签写入 | 首批仅 `Title`/`Artist`/`Album`/`Track`/`Date` 五项、**可配置白名单**；保留其他原始标签；**只写归档副本，不改源文件** |
+| Q-D 工具 | 第一阶段用 `ffprobe` **只读**探测；依赖检查与可理解报错；写标签副本的实现方案须单独说明并测试，**不把 ffprobe 当写工具** |
+| Q-E 外部识别 | 第一阶段**不联网 MusicBrainz**，只用本地标签/local_tags；不确定身份不得自动猜测确认 |
+| Q-F 人工批准 | CLI `plan` + `apply --approve`；默认 dry-run；plan 展示源文件、识别依据与置信/待确认状态、目标路径、拟写标签、冲突、实际写入清单；未批准不得写库/复制/改标签；**apply 绑定提案版本/摘要** |
+| Q-G 范围 | 按 S1–S7 分阶段实施、独立验收；先跑通这一张测试专辑，不扩成通用媒体管理平台 |
+
+**配置原则（Miro 特别强调）**：Q-A/B/C 为第一版默认配置而非永久规则，日后可改；**配置变更不得自动重排历史文件**；首版不做完整设置界面，但必须写清配置入口、默认值、校验规则与变更影响（细则见 `docs/design/REAL-LOOP-DECISIONS.md` 一页决策清单）。
+
+## 2. 最小纵向切片
+
+| 步骤 | 输入 → 输出 | 对应任务卡 |
 | --- | --- | --- |
-| S1 扫描 | 专辑目录 → 候选曲目清单（路径、格式、时长、内嵌标签原始值） | 只读；只扫描显式传入的一个目录（不递归大片库）；不依赖外部 API |
-| S2 身份识别 | 候选 → 规范化 artist / release / tracks + 身份决策候选 | 先用内嵌标签建立候选；与库中现有记录比对；未命中产出"新建候选"而非自动写库；Provider 先仅 `local_tags`（MusicBrainz 联网见 Q-D） |
-| S3 个人规则 | 读取已批准 `display_preferences` / `identity_decisions` → 修正显示名/命名/合并选择 | 只读已批准规则，不新增规则类型、不自动冻结未批准规则（Q2/Q4/Q5/Q7 仍未决） |
-| S4 生成提案 | 上述结果 → 单一 JSON 提案（含将写入的实体/关系/命名/复制计划/标签修改清单 + 幂等 key + request_hash） | **不写 SQLite、不复制、不写标签**；提案可读、可拒绝 |
-| S5 人工批准 | 提案 → 批准记录（CLI 或批准文件） | 批准是唯一写库入口；用 `RunIdempotent` 幂等落库（同一提案重复批准结果一致） |
-| S6 安全复制归档 | 批准后的复制计划 → 新路径副本 + 校验记录 | 源只读；目标必须不存在（`O_CREATE|O_EXCL` / 不覆盖）；逐文件 SHA-256 校验；来源/时间/哈希记录在库或清单；失败不删除源 |
-| S7 标签写入（副本） | 副本文件 → 按提案写入规范化标签 | **只写归档副本，原始文件永不修改**；写入前后可校验；首批字段见 Q-C；本步可开关（先 dry-run 展示） |
+| S1 扫描 | 单目录只读 → TrackCandidate/AlbumCandidate | R-001 |
+| S2 身份识别 | 本地标签 → 候选身份与识别依据 | R-002 |
+| S3 个人规则 | 读已批准 display_preferences/identity_decisions | R-002 |
+| S4 生成提案 | JSON 提案（含幂等 key/request_hash、目标路径、拟写标签、冲突、待确认）不写库 | R-002 |
+| S5 人工批准 | `plan` 展示 → `apply --approve` 唯一写库入口（`RunIdempotent`） | R-003（写入型，待授权） |
+| S6 安全复制归档 | 新路径 O_EXCL 不覆盖 + SHA-256 校验 + 可重试 | R-004（写入型，待授权） |
+| S7 标签写入副本 | 白名单字段、保留其他标签、只写副本 | R-005（写入型，待授权） |
+| 验收 | 样本端到端演示 + 技术/易用性分栏材料 | R-006 |
 
-## 2. 建议的最小技术边界
+任务卡：`docs/tasks/R-001-SCAN-ADAPTER.md`、`R-002-IDENTITY-PROPOSAL.md`、`R-003-APPROVE-IDEMPOTENT.md`、`R-004-SAFE-COPY-ARCHIVE.md`、`R-005-TAG-WRITE-COPY.md`、`R-006-E2E-USABILITY-REVIEW.md`（均草案；R-003/R-004/R-005 为写入型，须单独批准）。
 
-- **命名与归档布局（草案，Q-B）**：`<archive_root>/<Artist>/<Year> - <Album>/<NN> - <Title>.<ext>`；封面 `cover.jpg` 随目录复制；未知字段用 `Unknown` 占位并在提案标注。
-- **数据库**：使用现有 `internal/storage`（SQLite）；不新增表结构（沿用 DEV-003 已批准的 12 表）；提案与批准记录先放内存/JSON 文件，落库只写已批准实体（artist/release/collection_item/identity_decisions/external_identities/source_metadata）。
-- **读标签**：不新增第三方依赖优先方案——调用本机已有 `ffprobe`（`~/.hermes/tools/ffmpeg-9.0.1-.../bin/ffprobe`）作为只读探测（Q-E：是否允许运行时依赖外部 `ffprobe`，或改为批准一个 Go 标签库）。
-- **输出与工作区**：测试归档根目录建议 `/home/superbrick/music-samples/archive-out/`（与源夹具分离）；数据库位置 `~/.hermes/profiles/leader/cache/scratch/musiclib-e2e/` 或 `~/music-samples/db/`（不提交仓库）。
-- **CLI 最小面**：`musiclib` 增加两个动作（草案）：`plan --dir <album>`（输出提案 JSON）与 `apply --plan <json> --approve`（写库 + 复制 + 可选标签写入）。不先做插件系统/配置中心。
+## 3. 易用性验收（Miro 13:30，下一轮评审必须提供）
 
-## 3. 任务拆分（后续小卡，逐卡交付与复核）
+交付真实专辑端到端演示材料（命令、关键输出、提案示例），从用户视角检查：
 
-1. **R-001 扫描夹具与只读探测**：新建 `internal/adapters/localfs`（只读列目录＋读标签，经 `ffprobe` 或批准库）＋对样本专辑的测试（11 曲、cover、中文/特殊字符文件名），Core 类型（TrackCandidate/AlbumCandidate）。
-2. **R-002 身份识别与提案生成**：Core 匹配规则（标签规范化 → 已有实体比对 → 新建候选），输入样本专辑生成 JSON 提案；不写库；幂等 key/request_hash 规则。
-3. **R-003 人工批准 + 幂等落库**：CLI 批准入口 + `RunIdempotent` 写库；重复批准/崩溃重试验证（复用 T1–T5 思路）；拒绝提案不留数据。
-4. **R-004 安全复制归档**：新路径非覆盖复制、逐文件 SHA-256 校验、失败清理并保留源、归档清单记录；复制前后不得修改源文件（测试断言源哈希不变）。
-5. **R-005 标签写入副本**：对副本写标准标签（先 dry-run 展示差异，再写入），写入后校验源哈希未变；可选字段见 Q-C。
-6. **R-006 端到端验收**：在 `music-samples` 副本上跑完 S1–S7，产出运行记录、提案、校验清单与恢复说明；复核后决定是否接近真实曲库（需另批）。
+1. 初次使用能否清楚设置路径、模板、标签字段，并得到依赖/目录检查反馈；
+2. `plan` 是否易懂：文件会去哪、为何这样识别、哪些字段变化、哪里需确认；
+3. 人工批准是否明确不易误操作；拒绝/取消后零写入；
+4. 冲突、缺失标签、非法路径、`ffprobe` 缺失、复制/标签失败时提示可理解、有下一步；
+5. 能否安全重试并核对副本 SHA-256，源文件前后哈希不变；
+6. 默认配置足够简单且保留自定义能力。
 
-## 4. 需要 Owner 决定（也会写入给 Miro 的汇总）
+**报告方式**：技术正确性（测试/构建/故障注入）与易用性（演示走查）分开报告，问题分阻塞/非阻塞并给建议调整；不做 GUI，先把 CLI `plan`/`apply` 流程做清晰。
 
-- **Q-A 归档目标根目录**：建议先用 `/home/superbrick/music-samples/archive-out/`（不碰真实音乐库）；确认可接受。
-- **Q-B 命名/目录布局**：是否采用 `<Artist>/<Year> - <Album>/<NN> - <Title>.<ext>`；多碟、合辑、未知年份的占位规则。
-- **Q-C 标签写入字段**：首批写入 `title / artist / album / album_artist / track / disc / year`（UTF-8），不写歌词/封面内嵌？是否需要同时保留原标签备份副本？
-- **Q-D 外部识别来源**：首批是否仅本地标签＋个人规则（不联网）；MusicBrainz 等外部 API 是否需要且允许联网（需另批 Adapter 范围与速率限制）。
-- **Q-E 标签读取实现**：使用本机 `ffprobe`（无新依赖但不保证每台机器都有）还是批准引入一个 Go 标签解析库（需要批准新依赖）；Leader 倾向：适配器封装，首版用 `ffprobe` 并在 README 标注运行前提，后续可替换实现。
-- **Q-F 批准交互**：CLI 命令（`plan` + `apply --approve`）还是 JSON 批准文件经命令消费？Leader 倾向前者，便于二次确认与展示差异。
-- **Q-G 范围确认**：首批是否只做"扫描 + 提案 + 批准 + 复制归档 + 写副本标签"，不做歌词/封面整理、不去重、不做自动命名历史回滚。
+## 4. 待确认细节（一页决策清单：`docs/design/REAL-LOOP-DECISIONS.md`）
 
-## 5. 验收标准（本次闭环）
-
-1. 样本专辑（只读）→ 提案 JSON 含 11 首曲目、身份候选、命名计划、复制计划、标签差异；源文件哈希不变。
-2. 批准后业务行经幂等落库；重复批准/崩溃重放不产生重复数据。
-3. 复制归档到新路径，逐文件 SHA-256 校验通过，失败不覆盖不删除源。
-4. 副本标签写入成功且源文件未改；可提供"不带标签写入"开关。
-5. 全流程在临时/样本目录运行；`go test ./...` 全过（新增测试在 `t.TempDir()` 或样本只读夹具副本上）；无未批准依赖。
+命名模板语法与缺失字段/非法字符规则、标签白名单精确字段名与写入实现方案、`ffprobe` 依赖声明方式、批准交互细节、首批范围确认等。Owner/Copilot 确认前不冻结、不启动写入型实现。
