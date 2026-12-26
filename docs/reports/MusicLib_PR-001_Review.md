@@ -1,17 +1,18 @@
-# MusicLib PR #1（DEV-005）复审修复交接材料
+# MusicLib PR #1（DEV-005）复审修复交接材料（含第二轮 P2-1…P2-4 整改）
 
-- **任务**：MusicLib DEV-005 PR #1，复审修复（P1-1 备份原子发布 / P1-2 迁移整批原子提交）
+- **任务**：MusicLib DEV-005 PR #1 复审修复（第一轮 P1-1/P1-2；第二轮 P2-1…P2-4，见 §8）
 - **日期**：2026-12-26
-- **依据**：Miro Yang 11:43 邮件《MusicLib PR #1｜DEV-005 代码评审修改意见与后续交付格式》（Changes Requested）与 12:02 邮件《MusicLib PR #1｜DEV-005 修复批准及 Markdown 交接要求》（批准两项修复方案）
+- **依据**：Miro Yang 11:43《…代码评审修改意见与后续交付格式》、12:02《…修复批准及 Markdown 交接要求》、**12:32《…独立复审结论与合并前整改要求》（Approved with Conditions，P2-1…P2-4）**
 - **仓库 / 分支**：`github.com/Miro-san/musiclib`（private），分支 `dev/DEV-005`
 - **PR**：#1 — https://github.com/Miro-san/musiclib/pull/1 （OPEN，未合并，不自动合并）
 - **提交**：
   - 评审基线（`main`）：`c96f5ef19d48e541372f518322eae6b109df12d8`
-  - 修复前 `dev/DEV-005` 头：`03e078a628018b377af5fc390ca30c29e6d5cc3a`
-  - **本次修复 commit**：`6286a3d72c609efa3c479d35acb938d07e5a65e6`
-  - **交接文档 commit / 分支新头**：本文件所在提交（见回复邮件与 PR 最新提交）
+  - 第一轮修复前头：`03e078a628018b377af5fc390ca30c29e6d5cc3a`；第一轮修复 commit：`6286a3d72c609efa3c479d35acb938d07e5a65e6`；第一轮文档 commit：`d7b25a6f3c0604729024e0bdd20759b057f045fc`
+  - **第二轮（P2-1…P2-4）修复 commit**：`f08a1238f6c711b10a91aefbe4267692755a9ad3`
+  - **第二轮文档 commit / 分支新头**：本文件所在提交（见回复邮件与 PR 最新提交）
 - **Diff 范围**：
-  - 本次修复增量（代码+测试）：`git diff 03e078a628018b377af5fc390ca30c29e6d5cc3a..6286a3d72c609efa3c479d35acb938d07e5a65e6`（6 files，+662/−73）
+  - 第一轮修复增量：`git diff 03e078a..6286a3d`（6 files，+662/−73）
+  - **第二轮修复增量（代码+测试）**：`git diff d7b25a6..f08a123`（7 files，+722/−81，含新增 `backup_unix_test.go`）
   - 完整 PR 范围（自评审基线）：`git diff c96f5ef..dev/DEV-005`
 - **状态**：DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a、DEV-006 未启动；PR #1 未合并
 
@@ -193,4 +194,145 @@ ok  	example.com/musiclib/internal/storage	0.965s
 
 - 本文件：`docs/reports/MusicLib_PR-001_Review.md`（Markdown 交接主材料）
 - PR #1 已更新到 `dev/DEV-005` 新头；`docs/reports/DEV-005.md` §13、`docs/tasks/DEV-005-BACKUP-FAULT.md`、`internal/storage/README.md` 同步更新
-- 发送方式：回复 Miro 12:02 邮件，正文给出摘要与风险/待确认事项，本文件全文随附（纯文本/Markdown）；如需完整增量 Diff 可再按分段提供
+- 发送方式：回复 Miro 12:02 邮件，正文给出摘要与上述风险/待确认事项，本文件全文随附（纯文本/Markdown）；如需完整增量 Diff 可再按分段提供
+
+## 8. 第二轮整改（P2-1…P2-4，2026-12-26，回应 12:32 独立复审 Approved with Conditions）
+
+- **第二轮修复 commit**：`f08a1238f6c711b10a91aefbe4267692755a9ad3`
+  （`fix(storage): PR #1 round-2 P2-1..P2-4 - private temp dir ownership, CleanupError, connection discard, commit outcome verification`）
+- **第二轮修复前头**：`d7b25a6f3c0604729024e0bdd20759b057f045fc`
+- **第二轮增量 Diff**：`git diff d7b25a6..f08a123` —— 7 files，+722/−81（新增 `internal/storage/backup_unix_test.go`）；本轮以 2 封纯文本分段同行发送（Part 1/2、2/2）
+- **第二轮文档 commit / 分支新头**：本文件所在提交
+
+### 8.1 P2-1 原子所有权（不再依赖随机名概率）
+
+- 删除"随机临时名 + `os.Lstat` 预检 + `removeBackupArtifacts`"。改为 `os.MkdirTemp(filepath.Dir(destPath), ".musiclib-backup-*")` 创建私有 0700 临时目录：`mkdir` 的原子 `EEXIST` 语义保证目录归属本次调用（重名由标准库重试）；快照只写该目录内 `snapshot.db`。`removeBackupTempDir` 只删除该目录内已知文件名（`snapshot.db`、`-journal`、`-wal`、`-shm`）再 `os.Remove(tempDir)`。归属由结构保证，不再以碰撞概率作为安全论证，也不会删除任何非本次创建的文件。
+- 测试 `TestBackupPrivateTempDirOwnership`：预置 `keep.tmp-0123456789abcdef` 与 `.musiclib-backup-keep/`（含 inner.bin）旁文件/目录；关闭数据库强制 VACUUM 失败后二者字节/结构毫发无损且无新残留；发布钩子内断言临时路径位于 dest 父目录下的 0700 `.musiclib-backup-*` 目录内且快照存在；停止后该私有目录被清理。
+
+### 8.2 P2-2 清理失败的返回语义与可观测性
+
+- `BackupInfo` 新增 `CleanupError error`：发布成功后清理失败返回 `nil` 错误 + 带 `"storage: clean backup temp directory <dir>"` 上下文的 `CleanupError`（备份本身有效，残留仅在私有临时目录，需人工处置）；失败路径的清理错误 `errors.Join` 进返回错误（不吞、不掩盖原哨兵）。
+- `MigrateWithBackup` 对 `Backup` 的 `CleanupError` 采取 fail-closed：不应用任何迁移、返回含 "no migrations were applied" 的错误（已验证备份仍留在 backupPath），避免迁移链路静默丢掉清理残留。此为语义选择，见 §8.12 待确认。
+- 测试 `TestBackupCleanupFailureIsReported`（注入 `backupRemoveFile` 失败：err=nil、CleanupError 非空、目标 SHA/大小匹配且可只读校验、残留仅私有目录、恢复 remove 后新备份成功）；`TestMigrateWithBackupCleanupFailureBlocksMigration`（库仍 v1、备份 v1 完好、恢复后新备份路径迁移成功）。
+
+### 8.3 非 EEXIST 的 `os.Link` 失败与硬链接部署前提
+
+- 新增 unix-only 测试 `TestBackupLinkFailureDoesNotPublish`：发布钩子将父目录 chmod 0555 使 `os.Link` 返回 EACCES → 错误含 `"publish backup"`、非 `ErrBackupTargetExists`、并入清理失败上下文、不产生 dest；恢复权限后同目标备份成功（明确不降级复制/覆盖）。
+- 硬链接支持列为部署前置条件（`docs/reports/DEV-005.md` §10、`internal/storage/README.md`）：exFAT/FAT、部分 FUSE/SMB/NFS 上备份会明确失败（publish 错误），不静默退化。
+
+### 8.4 P2-3 ROLLBACK 失败：丢弃连接
+
+- 新增 `discardConn(conn)`：`conn.Raw` 返回 `driver.ErrBadConn`，`database/sql` 在 release 时关闭并丢弃该连接（已核对 stdlib `Conn.Raw`/`putConn` 语义与驱动 `IsValid`）；`rollback` 失败与 defer 兜底失败均调用；错误写明 `"rollback migration transaction failed; connection discarded"` 并 `errors.Join` 两原因。
+- 测试 `TestMigrationRollbackFailureDiscardsConnection`：注入 rollback 失败 → 错误含回滚失败、丢弃说明与迁移失败原因；连接被关闭后 SQLite 回滚未提交事务（无表残留）；同一 `*sql.DB` 随后干净迁移成功。
+
+### 8.5 P2-4 COMMIT 错误：结果核实，不再承诺必回滚
+
+- 新增哨兵 `ErrMigrationOutcomeUnknown` 与 `resolveCommitOutcome`：COMMIT 出错 → `inTx=false`、尝试 `doRollback`（不信任其结果）、`discardConn`，随后在**脱离调用方 ctx 的带超时上下文**（`context.WithoutCancel` + 5s）重读 `schema_migrations`：
+  - 与目标集合一致 → 返回 `nil`（提交已生效，视为成功）；
+  - 与迁移前集合一致 → 返回包装 `commitErr` 的错误，注明 `"verified database remains at its pre-migration state"`；
+  - 其他/核实失败 → `ErrMigrationOutcomeUnknown`（提示重开核对或从迁移前备份恢复）。
+- 错误链：`commitErr` 以 `%w` 保留（Go 多 `%w`），`errors.Is` 对 `context.Canceled` 与注入错误均成立。
+- `Migrate`/`applyPending`/`migrate_backup.go` 公开文档已同步修改；不再宣称"任何失败都严格回到迁移前"（COMMIT 错误按上述核实结果报告）。
+- 测试 `TestMigrationCommitFailureOutcome` 4 子测试：①核实为迁移前（含 `errors.Is(commitSentinel)` 断言）；②调用方 ctx 取消仍能完成核实（`errors.Is(context.Canceled)`）；③提交已生效但报错→按成功返回；④核实失败/库已关闭→`ErrMigrationOutcomeUnknown`。
+
+### 8.6 锁外备份（MigrateWithBackup）合同答复
+
+- 本调用实际执行迁移时，备份必已在迁移前完成并完整验证（备份失败/清理失败不迁移）。
+- 若在 plan 与加锁之间另一迁移者已应用迁移：本调用在 `BEGIN IMMEDIATE` 锁内重读发现无待迁移 → no-op 返回、不执行任何迁移，因此不违反"执行迁移前有已验证快照"合同；但该备份不是他人迁移前的严格快照。列为已知限制；如需严格快照，后续提案在持写锁期间备份（VACUUM INTO 不能在事务内执行，需独立连接并权衡持锁时长），本轮不擅自改架构。
+
+### 8.7 运行与部署验证
+
+- **`-race` 已实际补跑**：本机原无 C 编译器，经用户确认后安装 `gcc libc6-dev`，实测：
+  - `CGO_ENABLED=1 go test ./... -count=1 -race` → `ok cmd/musiclib 1.008s`、`ok internal/storage 9.317s`
+  - `CGO_ENABLED=1 go test ./internal/storage -count=3 -race -run 'TestBackup|TestMigrate|TestMigration'` → ok
+- `go test ./... -count=1 -v` → **150 PASS / 0 FAIL**（第一轮 140，新增 10）；`gofmt -l .` 无输出；`go vet ./...` 通过
+- `CGO_ENABLED=0 GOOS=linux GOARCH=amd64/arm64 go build ./...` → 均成功；仓库无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 0 行改动
+- NAS/SMB/NFS 未实测：已将硬链接支持列为部署前置条件；不静默退化覆盖。
+
+### 8.8 第二轮新增 / 修改测试
+
+- `backup_restore_test.go`：`TestBackupPrivateTempDirOwnership`（新）、`TestBackupCleanupFailureIsReported`（新）；`TestBackupRefusesExistingTarget` 等残留检查改为 `.musiclib-backup-*`
+- `backup_unix_test.go`（新，`//go:build unix`）：`TestBackupLinkFailureDoesNotPublish`
+- `migrate_test.go`：`TestMigrationRollbackFailureDiscardsConnection`（新）、`TestMigrationCommitFailureOutcome`（新，4 子测试）
+- `migrate_backup_test.go`：`TestMigrateWithBackupCleanupFailureBlocksMigration`（新）
+
+### 8.9 第二轮原始测试输出（focused，26 PASS / 0 FAIL）
+
+```
+=== RUN   TestBackupRefusesExistingTarget
+--- PASS: TestBackupRefusesExistingTarget (0.03s)
+=== RUN   TestBackupConcurrentSameTarget
+--- PASS: TestBackupConcurrentSameTarget (0.05s)
+=== RUN   TestBackupPublishFailureCleansUp
+--- PASS: TestBackupPublishFailureCleansUp (0.03s)
+=== RUN   TestBackupVerificationFailureCleansUp
+--- PASS: TestBackupVerificationFailureCleansUp (0.03s)
+=== RUN   TestBackupPrivateTempDirOwnership
+--- PASS: TestBackupPrivateTempDirOwnership (0.04s)
+=== RUN   TestBackupCleanupFailureIsReported
+--- PASS: TestBackupCleanupFailureIsReported (0.04s)
+=== RUN   TestBackupLinkFailureDoesNotPublish
+--- PASS: TestBackupLinkFailureDoesNotPublish (0.03s)
+=== RUN   TestB4MultiMigrationBatchAtomic
+=== RUN   TestB4MultiMigrationBatchAtomic/002_succeeds_then_003_fails:_database_stays_at_v1
+=== RUN   TestB4MultiMigrationBatchAtomic/positive:_pending_002_and_003_commit_together
+--- PASS: TestB4MultiMigrationBatchAtomic (0.06s)
+    --- PASS: TestB4MultiMigrationBatchAtomic/002_succeeds_then_003_fails:_database_stays_at_v1 (0.04s)
+    --- PASS: TestB4MultiMigrationBatchAtomic/positive:_pending_002_and_003_commit_together (0.02s)
+=== RUN   TestMigrateWithBackupCleanupFailureBlocksMigration
+--- PASS: TestMigrateWithBackupCleanupFailureBlocksMigration (0.04s)
+=== RUN   TestMigrationLifecycle
+=== RUN   TestMigrationLifecycle/fresh_database_applies_001_with_12_tables_and_checksum_row
+=== RUN   TestMigrationLifecycle/reopen_is_idempotent_and_does_not_reapply
+=== RUN   TestMigrationLifecycle/tampered_checksum_refuses_to_start
+=== RUN   TestMigrationLifecycle/failing_first_migration_rolls_back_completely_with_no_schema_migrations_table
+=== RUN   TestMigrationLifecycle/failing_later_migration_rolls_back_the_whole_pending_batch
+=== RUN   TestMigrationLifecycle/multiple_pending_migrations_roll_back_as_one_batch_on_later_failure
+=== RUN   TestMigrationLifecycle/database_newer_than_application_refuses_to_start
+--- PASS: TestMigrationLifecycle (0.09s)
+    --- PASS: TestMigrationLifecycle/fresh_database_applies_001_with_12_tables_and_checksum_row (0.02s)
+    --- PASS: TestMigrationLifecycle/reopen_is_idempotent_and_does_not_reapply (0.02s)
+    --- PASS: TestMigrationLifecycle/tampered_checksum_refuses_to_start (0.01s)
+    --- PASS: TestMigrationLifecycle/failing_first_migration_rolls_back_completely_with_no_schema_migrations_table (0.01s)
+    --- PASS: TestMigrationLifecycle/failing_later_migration_rolls_back_the_whole_pending_batch (0.01s)
+    --- PASS: TestMigrationLifecycle/multiple_pending_migrations_roll_back_as_one_batch_on_later_failure (0.02s)
+    --- PASS: TestMigrationLifecycle/database_newer_than_application_refuses_to_start (0.01s)
+=== RUN   TestMigrateConcurrentAppliesOnce
+--- PASS: TestMigrateConcurrentAppliesOnce (0.02s)
+=== RUN   TestMigrationRollbackFailureDiscardsConnection
+--- PASS: TestMigrationRollbackFailureDiscardsConnection (0.02s)
+=== RUN   TestMigrationCommitFailureOutcome
+=== RUN   TestMigrationCommitFailureOutcome/commit_error_with_verified_pre-migration_state
+=== RUN   TestMigrationCommitFailureOutcome/cancelled_caller_context_does_not_hide_the_commit_outcome
+=== RUN   TestMigrationCommitFailureOutcome/commit_applied_but_reported_as_error_is_verified_as_applied
+=== RUN   TestMigrationCommitFailureOutcome/post-commit_verification_failure_yields_ErrMigrationOutcomeUnknown
+--- PASS: TestMigrationCommitFailureOutcome (0.07s)
+    --- PASS: TestMigrationCommitFailureOutcome/commit_error_with_verified_pre-migration_state (0.02s)
+    --- PASS: TestMigrationCommitFailureOutcome/cancelled_caller_context_does_not_hide_the_commit_outcome (0.01s)
+    --- PASS: TestMigrationCommitFailureOutcome/commit_applied_but_reported_as_error_is_verified_as_applied (0.01s)
+    --- PASS: TestMigrationCommitFailureOutcome/post-commit_verification_failure_yields_ErrMigrationOutcomeUnknown (0.01s)
+PASS
+ok  	example.com/musiclib/internal/storage	0.532s
+```
+
+### 8.10 剩余风险（第二轮更新，对照 12:32 第三项）
+
+- **kill -9 / 断电**：备份在 VACUUM INTO 与发布之间被强杀可能留下空的或含 `snapshot.db` 的 `.musiclib-backup-*` 私有目录（不会被误认为备份，不阻止后续备份，D2 不自动清理）；未对临时目录或目标文件做目录 fsync/父目录同步，**不宣称断电持久性保证**。
+- **硬链接前置条件**：`os.Link` 需同文件系统支持硬链接；不支持时明确失败（publish 错误），不静默退化覆盖；部署 NAS/SMB/NFS 前需实测。
+- **锁外备份竞态**：见 §8.6（不违反合同时点，但非严格他人迁移前快照）。
+- **MigrateWithBackup 清理失败 fail-closed**：见 §8.2/§8.12。
+- **D4 残余风险不变**：无 sidecar 时不能检测"语义合法"的外部篡改，不宣称防篡改已解决。
+- **并发写者下备份验证**：VACUUM INTO 与源库比对期间若有并发写者改源库，可能 fail-closed 报错（安全方向，原有限制）。
+- **非 Unix 平台**未验证符号链接/只读目录行为（`backup_unix_test.go` 仅 unix 构建）；目标部署 Linux NAS。
+- 测试缝（`backupPublishHook`、`verifyBackupAgainstSourceFunc`、`backupRemoveFile`、`migrationCommitHook`、`migrationRollbackHook`）仅包内测试使用、要求串行；生产为 nil 或 os 原函数。
+
+### 8.11 建议的合并条件（供 Miro 决定）
+
+1. 独立复审接受本轮 P2-1…P2-4 整改代码 / 测试与本材料；
+2. 接受 §8.10 的剩余限制（含硬链接部署前置条件、断电不保证、锁外备份语义、`-race` 已实跑）；
+3. 合并方式与是否启动 DEV-005a 由 Owner/Miro 明确决定；本轮不合并、不向 `main` 推送新内容。
+
+### 8.12 待确认（Miro / Owner）
+
+1. `MigrateWithBackup` 在"备份已验证但临时产物清理失败"时采取 **fail-closed（不迁移并报错，备份保留）** 是否接受；备选是返回成功并在扩展返回信息里报告（会改变 MigrateWithBackup 返回签名，故本轮未采用）。
+2. 本轮增量 Diff 已按你的要求以纯文本分段同行发送（Part 1/2、2/2）；若仍需单份 Markdown 内嵌全部源码，请告知排版偏好。

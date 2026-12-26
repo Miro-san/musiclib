@@ -152,3 +152,16 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 - **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → 140 PASS / 0 FAIL；并发测试 `-count=5`/`-count=10` 通过；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。限制：本机无 C 编译器，`-race` 不可用。
 - **门禁例外说明**：原"不实现自动删除文件的代码"与 D2 表述经 Owner/Copilot 批准的 P1-1 修订：唯一删除行为是清理 `Backup` 本次创建的临时快照及伴随文件，不删除已发布备份、恢复产物或调用方已有文件；D2 保留策略不变。
 - **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审后决定是否合并与继续。
+
+## PR #1 第二轮整改记录（P2-1…P2-4，2026-12-26，依据 Miro 12:32 邮件《独立复审结论与合并前整改要求》）
+
+- **复审结论**：Approved with Conditions（核心方案认可，不批准合并），P2-1 临时路径非独占保留；P2-2 发布后清理失败被忽略；P2-3 ROLLBACK 失败连接复用风险；P2-4 COMMIT 错误不得未经核实宣称回滚；另要求 `-race`、硬链接部署前置条件、kill -9/断电如实描述。
+- **第二轮修复 commit**：`f08a1238f6c711b10a91aefbe4267692755a9ad3`（`fix(storage): PR #1 round-2 P2-1..P2-4 - private temp dir ownership, CleanupError, connection discard, commit outcome verification`）；第二轮文档 commit 为本记录所在提交（新头）。
+- **变更文件**：`backup.go`、`backup_restore_test.go`、`backup_unix_test.go`（新，unix-only）、`migrate.go`、`migrate_backup.go`、`migrate_test.go`、`migrate_backup_test.go`；文档：`docs/reports/DEV-005.md` §14、`docs/reports/MusicLib_PR-001_Review.md` §8、`internal/storage/README.md`、本任务卡。
+- **P2-1**：临时快照改为 `os.MkdirTemp(父目录, ".musiclib-backup-*")` 私有 0700 目录（`mkdir` 原子归属），清理仅删该目录内文件 + 删目录；删除随机名 + Lstat 预检方案。测试 `TestBackupPrivateTempDirOwnership`。
+- **P2-2**：`BackupInfo.CleanupError` 报告发布后清理失败（返回 nil 错误，备份有效）；失败路径清理错误 Join 进错误；`MigrateWithBackup` 对 CleanupError fail-closed（不迁移、报错、备份保留）。测试 `TestBackupCleanupFailureIsReported`、`TestMigrateWithBackupCleanupFailureBlocksMigration`。
+- **非 EEXIST link**：unix 测试 `TestBackupLinkFailureDoesNotPublish`（EACCES 不映射 ErrBackupTargetExists、不产生 dest、恢复后正常）。硬链接支持列为部署前置条件。
+- **P2-3**：`discardConn`（conn.Raw → driver.ErrBadConn）丢弃连接，rollback/defer 失败时调用并 Join 错误。测试 `TestMigrationRollbackFailureDiscardsConnection`。
+- **P2-4**：新增 `ErrMigrationOutcomeUnknown`；COMMIT 错误后丢弃连接、在 `WithoutCancel`+5s 上下文重读核实（目标→成功；迁移前→错误注明已核实；否则→未知），`commitErr` 以 `%w` 保留。测试 `TestMigrationCommitFailureOutcome` 4 子测试（含 ctx 取消仍核实）。
+- **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → **150 PASS / 0 FAIL**（第一轮 140，新增 10）；经用户确认安装 gcc 后 `CGO_ENABLED=1 go test ./... -count=1 -race` 通过（另 `-race -count=3` 相关测试通过）；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。
+- **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审决定合并与下一阶段。
