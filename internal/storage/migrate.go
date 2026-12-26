@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -30,6 +31,13 @@ var (
 	// ErrInvalidMigration is returned when embedded migration filenames or
 	// their versions violate the NNN_name.sql convention.
 	ErrInvalidMigration = errors.New("storage: invalid migration")
+
+	// ErrMigrationOutcomeUnknown is returned when COMMIT of a migration batch
+	// returned an error and re-reading the database afterwards shows neither
+	// the verified pre-migration state nor the verified target state. The
+	// database must be reopened and checked (or restored from the
+	// pre-migration backup) before continuing.
+	ErrMigrationOutcomeUnknown = errors.New("storage: migration transaction outcome unknown")
 )
 
 // migrationFileName matches the approved migration naming convention:
@@ -111,24 +119,19 @@ type appliedMigration struct {
 	checksum string
 }
 
-// Migrate reconciles the database with the migrations in fsys.
-//
-// Behavior:
-//   - If the database schema version is newer than the newest migration in
-//     fsys, Migrate fails with ErrSchemaTooNew (the application must be
-//     upgraded; the database is left untouched).
-//   - Every already-applied migration must still exist in fsys with the same
-//     name and SHA-256 checksum; otherwise Migrate fails with
-//     ErrMigrationChecksumMismatch and refuses to start.
-//   - Pending migrations are applied in ascending version order, each one in
-//     its own transaction together with its schema_migrations row. Any error
-//     rolls that migration back completely, leaving the database at its
-//     pre-migration state.
-//   - Migrations are forward-only; there are no down migrations.
-func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+// migrationPlan is the validated result of comparing the database's applied
+// migrations with the migration files available in a filesystem.
+type migrationPlan struct {
+	pending []migration
+}
+
+// planMigrations validates fsys and the database's migration state and
+// returns the migrations that still need to be applied, in ascending version
+// order. db may be a pool or a dedicated connection inside a transaction.
+func planMigrations(ctx context.Context, db DBTX, fsys fs.FS) (migrationPlan, error) {
 	migs, err := listMigrations(fsys)
 	if err != nil {
-		return err
+		return migrationPlan{}, err
 	}
 	byVersion := make(map[int]migration, len(migs))
 	for _, m := range migs {
@@ -138,7 +141,7 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 
 	applied, err := readApplied(ctx, db)
 	if err != nil {
-		return err
+		return migrationPlan{}, err
 	}
 
 	appliedByVersion := make(map[int]appliedMigration, len(applied))
@@ -151,41 +154,67 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 	}
 
 	if maxApplied > maxSupported {
-		return fmt.Errorf("%w: database schema version %d is newer than supported version %d; upgrade the application",
+		return migrationPlan{}, fmt.Errorf("%w: database schema version %d is newer than supported version %d; upgrade the application",
 			ErrSchemaTooNew, maxApplied, maxSupported)
 	}
 
 	for _, a := range applied {
 		m, ok := byVersion[a.version]
 		if !ok {
-			return fmt.Errorf("%w: applied migration version %d (%s) is missing from embedded migrations",
+			return migrationPlan{}, fmt.Errorf("%w: applied migration version %d (%s) is missing from embedded migrations",
 				ErrMigrationChecksumMismatch, a.version, a.name)
 		}
 		if a.name != m.name {
-			return fmt.Errorf("%w: migration %d name %q does not match recorded name %q",
+			return migrationPlan{}, fmt.Errorf("%w: migration %d name %q does not match recorded name %q",
 				ErrMigrationChecksumMismatch, a.version, m.name, a.name)
 		}
 		if a.checksum != m.checksum {
-			return fmt.Errorf("%w: migration %d (%s) stored checksum %s does not match file checksum %s",
+			return migrationPlan{}, fmt.Errorf("%w: migration %d (%s) stored checksum %s does not match file checksum %s",
 				ErrMigrationChecksumMismatch, a.version, m.name, a.checksum, m.checksum)
 		}
 	}
 
+	pending := make([]migration, 0, len(migs)-len(applied))
 	for _, m := range migs {
 		if _, done := appliedByVersion[m.version]; done {
 			continue
 		}
-		if err := applyMigration(ctx, db, m); err != nil {
-			return err
-		}
+		pending = append(pending, m)
 	}
-	return nil
+	return migrationPlan{pending: pending}, nil
+}
+
+// Migrate reconciles the database with the migrations in fsys.
+//
+// Behavior:
+//   - If the database schema version is newer than the newest migration in
+//     fsys, Migrate fails with ErrSchemaTooNew (the application must be
+//     upgraded; the database is left untouched).
+//   - Every already-applied migration must still exist in fsys with the same
+//     name and SHA-256 checksum; otherwise Migrate fails with
+//     ErrMigrationChecksumMismatch and refuses to start.
+//   - Any error before COMMIT rolls the whole batch back, including DDL, so
+//     the database stays at its exact pre-migration state (schema,
+//     schema_migrations rows and data). If ROLLBACK itself fails, the
+//     dedicated connection is discarded from the pool (SQLite rolls back the
+//     uncommitted transaction when the connection closes) and the rollback
+//     error is joined into the returned error.
+//   - If COMMIT itself returns an error the outcome is not assumed: the
+//     connection is discarded and the applied set is re-read (on a detached,
+//     bounded context so a cancelled caller context does not hide the
+//     outcome). A verified target state is reported as success, a verified
+//     pre-migration state is reported as an error wrapping the commit error,
+//     and anything else is ErrMigrationOutcomeUnknown (reopen and verify, or
+//     restore the pre-migration backup).
+//   - Migrations are forward-only; there are no down migrations.
+func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	return applyPending(ctx, db, fsys)
 }
 
 // schemaMigrationsExists reports whether the schema_migrations table is
 // present. On a fresh database 001_initial.sql creates it inside the first
 // migration transaction.
-func schemaMigrationsExists(ctx context.Context, db *sql.DB) (bool, error) {
+func schemaMigrationsExists(ctx context.Context, db DBTX) (bool, error) {
 	var n int
 	err := db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&n)
@@ -195,7 +224,7 @@ func schemaMigrationsExists(ctx context.Context, db *sql.DB) (bool, error) {
 	return n > 0, nil
 }
 
-func readApplied(ctx context.Context, db *sql.DB) ([]appliedMigration, error) {
+func readApplied(ctx context.Context, db DBTX) ([]appliedMigration, error) {
 	exists, err := schemaMigrationsExists(ctx, db)
 	if err != nil {
 		return nil, err
@@ -224,35 +253,186 @@ func readApplied(ctx context.Context, db *sql.DB) ([]appliedMigration, error) {
 	return applied, nil
 }
 
-// applyMigration executes one migration script and records it in
-// schema_migrations inside a single transaction. Any error rolls back the
-// whole transaction, including DDL statements.
-func applyMigration(ctx context.Context, db *sql.DB, m migration) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("storage: begin migration %d (%s): %w", m.version, m.name, err)
+// migrationCommitHook and migrationRollbackHook are test-only seams that
+// replace COMMIT/ROLLBACK inside applyPending so tests can inject failures.
+// Production leaves both nil. Tests that set them must not run in parallel.
+var (
+	migrationCommitHook   func(conn *sql.Conn) error
+	migrationRollbackHook func(conn *sql.Conn) error
+)
+
+// discardConn removes conn from the database/sql pool instead of returning a
+// connection whose transaction state is uncertain. Returning driver.ErrBadConn
+// from Conn.Raw makes database/sql close the connection on release.
+func discardConn(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
+// sameApplied reports whether two applied-migration sets match by version,
+// name and checksum (applied_at is intentionally ignored).
+func sameApplied(a, b []appliedMigration) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	committed := false
+	index := make(map[int]appliedMigration, len(a))
+	for _, m := range a {
+		index[m.version] = m
+	}
+	for _, m := range b {
+		other, ok := index[m.version]
+		if !ok || other.name != m.name || other.checksum != m.checksum {
+			return false
+		}
+	}
+	return true
+}
+
+// applyPending atomically applies every pending migration in fsys.
+//
+// First a read-only plan validates fsys and the applied state without taking
+// the write lock; when nothing is pending this is a cheap no-op (the common
+// case for Open on an up-to-date database). When migrations are pending, a
+// dedicated connection runs BEGIN IMMEDIATE (taking SQLite's write lock up
+// front) and re-reads the applied migrations inside that lock, so two
+// concurrent migrators cannot both act on the same pending set. Each pending
+// migration's SQL runs and its schema_migrations row is inserted in the same
+// transaction; the transaction is committed only after every pending
+// migration succeeded.
+//
+// Failure semantics: any error before COMMIT rolls the whole batch back,
+// including DDL, so the database stays at its exact pre-migration state and
+// the connection is returned to the pool. If ROLLBACK itself fails, the
+// connection is discarded (never reused) and the rollback error is joined into
+// the returned error. If COMMIT returns an error, the outcome is not assumed:
+// the connection is discarded, the applied set is re-read on the pool, and
+//   - target state verified: the batch is reported as applied (nil error);
+//   - pre-migration state verified: an error wrapping the commit error states
+//     that the database was verified to remain at its pre-migration version;
+//   - neither verified: ErrMigrationOutcomeUnknown is returned and the caller
+//     must reopen and inspect the database or restore the pre-migration backup.
+func applyPending(ctx context.Context, db *sql.DB, fsys fs.FS) error {
+	initialPlan, err := planMigrations(ctx, db, fsys)
+	if err != nil {
+		return err
+	}
+	if len(initialPlan.pending) == 0 {
+		return nil
+	}
+	preApplied, err := readApplied(ctx, db)
+	if err != nil {
+		return err
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: acquire connection for migrations: %w", err)
+	}
+	defer conn.Close()
+
+	doRollback := func() error {
+		if migrationRollbackHook != nil {
+			return migrationRollbackHook(conn)
+		}
+		_, err := conn.ExecContext(context.Background(), `ROLLBACK`)
+		return err
+	}
+	doCommit := func() error {
+		if migrationCommitHook != nil {
+			return migrationCommitHook(conn)
+		}
+		_, err := conn.ExecContext(ctx, `COMMIT`)
+		return err
+	}
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("storage: begin migration transaction: %w", err)
+	}
+	inTx := true
 	defer func() {
-		if !committed {
-			_ = tx.Rollback()
+		if inTx {
+			if rbErr := doRollback(); rbErr != nil {
+				discardConn(conn)
+			}
 		}
 	}()
+	rollback := func(cause error) error {
+		if !inTx {
+			return cause
+		}
+		inTx = false
+		if rbErr := doRollback(); rbErr != nil {
+			discardConn(conn)
+			return errors.Join(cause, fmt.Errorf("storage: rollback migration transaction failed; connection discarded: %w", rbErr))
+		}
+		return cause
+	}
 
-	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-		return fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err)
+	plan, err := planMigrations(ctx, conn, fsys)
+	if err != nil {
+		return rollback(err)
+	}
+	if len(plan.pending) == 0 {
+		// Another migrator applied the pending set between the fast-path
+		// plan and acquiring the write lock; nothing left to do.
+		return rollback(nil)
 	}
 
 	appliedAt := time.Now().UTC().Format(time.RFC3339)
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
-		m.version, m.name, m.checksum, appliedAt); err != nil {
-		return fmt.Errorf("storage: record migration %d (%s): %w", m.version, m.name, err)
+	for _, m := range plan.pending {
+		if _, err := conn.ExecContext(ctx, m.sql); err != nil {
+			return rollback(fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err))
+		}
+		if _, err := conn.ExecContext(ctx,
+			`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)`,
+			m.version, m.name, m.checksum, appliedAt); err != nil {
+			return rollback(fmt.Errorf("storage: record migration %d (%s): %w", m.version, m.name, err))
+		}
 	}
 
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("storage: commit migration %d (%s): %w", m.version, m.name, err)
+	target := make([]appliedMigration, 0, len(preApplied)+len(plan.pending))
+	target = append(target, preApplied...)
+	for _, m := range plan.pending {
+		target = append(target, appliedMigration{version: m.version, name: m.name, checksum: m.checksum})
 	}
-	committed = true
+
+	if commitErr := doCommit(); commitErr != nil {
+		inTx = false
+		// Best-effort rollback: it only succeeds when SQLite still has the
+		// transaction open (i.e. COMMIT did not take effect), but its result
+		// is not trusted as proof of outcome.
+		_ = doRollback()
+		discardConn(conn)
+		return resolveCommitOutcome(ctx, db, preApplied, target, commitErr)
+	}
+	inTx = false
 	return nil
+}
+
+// postCommitVerifyTimeout bounds the outcome re-read after a COMMIT error.
+const postCommitVerifyTimeout = 5 * time.Second
+
+// resolveCommitOutcome re-reads the applied set on the pool after a COMMIT
+// error and reports what was actually observed instead of assuming the
+// database is back at its pre-migration state. The caller's context is
+// detached for the verification query (bounded by postCommitVerifyTimeout):
+// a COMMIT often fails because the caller's context was cancelled or timed
+// out, and the outcome must still be verifiable in that case.
+func resolveCommitOutcome(ctx context.Context, db *sql.DB, preApplied, target []appliedMigration, commitErr error) error {
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitVerifyTimeout)
+	defer cancel()
+	observed, err := readApplied(verifyCtx, db)
+	if err != nil {
+		return fmt.Errorf("%w: commit error (%w); post-commit verification failed (%v); reopen the database and verify its schema version or restore the pre-migration backup",
+			ErrMigrationOutcomeUnknown, commitErr, err)
+	}
+	if sameApplied(observed, target) {
+		// The commit did take effect; the error was reported after durable
+		// application. Nothing left to migrate.
+		return nil
+	}
+	if sameApplied(observed, preApplied) {
+		return fmt.Errorf("storage: commit migration transaction failed; verified database remains at its pre-migration state: %w", commitErr)
+	}
+	return fmt.Errorf("%w: commit error (%w); observed applied state matches neither pre-migration nor target; reopen the database and verify its schema version or restore the pre-migration backup",
+		ErrMigrationOutcomeUnknown, commitErr)
 }

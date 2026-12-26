@@ -4,7 +4,32 @@ MusicLib 的持久化层：SQLite 作为未来唯一收藏账本。
 
 - 只通过这里读写收藏状态，外部系统不持有"真相"。
 - 驱动：`modernc.org/sqlite` v1.64.0（纯 Go，无 CGo；Owner 已批准）。
-- 当前提供 DEV-004 最小切片：`Open`（建库/连接 PRAGMA）、`Migrate`
+- DEV-004 最小切片：`Open`（建库/连接 PRAGMA）、`Migrate`
   （embed.FS 前向迁移、SHA-256 校验、单事务回滚、版本兼容检查）与
   `migrations/001_initial.sql`（DEV-003 §3 已批准 P0 DDL）。
-- 业务服务、CLI、adapters 不在本层当前实现范围内。
+- DEV-005（A 部分）新增：
+  - `Backup` / `BackupFileName`：`VACUUM INTO` 在线一致性备份，目标必须为
+    调用方显式传入且不存在的新路径；快照写入 `os.MkdirTemp` 在目标父目录
+    创建的私有 0700 临时目录（`mkdir` 原子保证归属），完成只读验证
+    （integrity_check、schema 定义、schema_version、逐表行数/全量内容）后
+    以 `os.Link` 原子发布到目标（已存在则 `EEXIST` → `ErrBackupTargetExists`，
+    并发抢占仅一个成功；其他 link 错误直接失败，不降级覆盖）；失败清理
+    私有临时目录并把清理错误并入返回错误，发布成功后清理失败通过
+    `BackupInfo.CleanupError` 报告（备份本身有效）；返回路径、版本、SHA-256、
+    大小。部署要求目标文件系统支持硬链接。
+  - `MigrateWithBackup`：显式备份路径的 fail-closed 迁移入口；有待迁移时
+    先备份并验证成功才迁移，备份失败不执行任何迁移；无待迁移为 no-op。
+  - `Migrate` / `MigrateWithBackup` 的待迁移批次在单个 `BEGIN IMMEDIATE`
+    事务中原子提交（锁内重读已应用版本）：COMMIT 前任一步失败整体回滚，
+    库严格回到迁移前版本；ROLLBACK 自身失败时丢弃该连接并在错误中说明；
+    COMMIT 返回错误时不假设结果——丢弃连接、重新读取已应用集合核实
+    （到目标→成功，迁移前→注明已核实的错误，无法判定→
+    `ErrMigrationOutcomeUnknown`）。
+  - `Restore`：从一致性备份恢复到**新路径**（绝不覆盖已存在目标），只读
+    全面验证（打开、integrity_check、版本区间、schema 与逐表数据一致），
+    任一步失败返回明确错误且不宣称目标可用。
+  - `RunIdempotent`：§4.7 幂等事务助手（scope/key/request_hash＋写入回调，
+    初查重放/CONFLICT、`BEGIN IMMEDIATE` 锁内复查、业务行与幂等行同事务）。
+- 未实现（待 Owner 批准 D1–D4）：默认备份目录、保留/清理/自动删除、原地
+  覆盖恢复、SHA-256 sidecar 落盘。业务服务、CLI、adapters 不在本层当前
+  实现范围内。

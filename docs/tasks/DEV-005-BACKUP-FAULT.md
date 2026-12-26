@@ -2,7 +2,7 @@
 
 - **任务编号**：DEV-005
 - **负责 Profile**：worker（DeepSeek V4.1 Flash）
-- **状态**：In Progress（2026-12-26 派发 Worker；A 部分先行，B 部分 D1–D4 待 Owner 批准）
+- **状态**：Awaiting Owner/Copilot Review（2026-12-26 Worker 完成 A1–A6；B 部分按 Owner 批准记录留待 DEV-005a/后续审批）
 - **依据**：Miro Yang 邮件 2026-12-26 10:52《MusicLib DEV-005｜SQLite 备份恢复与故障注入任务指令》。
 - **前置**：DEV-004 已 Done（实现 commit 7a4744a，Leader 评审 fb5c2f6）。
 - **设计基线**：DEV-003-SQLITE §2/§4.3–4.7（已批准）；DEV-004 报告。冲突时停止报告，不得自行改设计。
@@ -104,7 +104,64 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 
 ## 执行记录（Worker 填写）
 
-- commit hash：
-- 测试命令与结果：
+- commit hash：`925c2f3adc60e6a949769b340df832767bffb230`（实现：`feat(storage): backup/restore, fail-closed migration backup, idempotent tx (DEV-005 A1-A6)`）；报告与任务卡随单独 docs commit 提交
+- 测试命令与结果：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1` 全过（`cmd/musiclib`、`internal/storage` 1.660s）；`go test ./internal/storage -count=1 -v` 全 PASS；`CGO_ENABLED=0 GOOS=linux GOARCH=amd64/arm64 go build ./...` 均成功（产物在临时/缓存目录，未入库）；仓库无 `.db/.db-wal/.db-shm/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动
 - T1–T5 / B1–B3 逐条结果：
-- 风险与待决事项：
+  - T1 提交前崩溃 PASS（子进程退出码 42；重开后业务行/幂等行皆 0；重试恰好 1 件，重放不重复）
+  - T2 约束失败 PASS（FK 与 CHECK 失败均整体回滚、无幂等行；修正请求后重试成功）
+  - T3 并发同键同摘要 PASS（两 goroutine；恰好 1 件、响应一致、恰好 1 次 replayed、回调 1 次）
+  - T4 同键不同摘要 PASS（顺序 CONFLICT 不新建；并发不同摘要 1 成功+1 CONFLICT）
+  - T5 跨重启重放 PASS（关闭重开两次均返回缓存响应/entity_id，不新建，回调 0 次）
+  - B1 备份失败 fail-closed PASS（目标已存在/目录缺失均不执行迁移、库原状；正例已验证备份后迁移执行）
+  - B2 迁移 SQL 失败 PASS（原库保持 v1 原状、无残留；备份完好可独立打开/恢复；重跑不覆盖备份）
+  - B3 恢复校验失败 PASS（截断/篡改/版本过新 999/版本过旧 1 均明确失败且零结果、目标不可用；正例完好备份恢复新路径 schema/data 全一致）
+- 风险与待决事项：D1/D2/D4 已按任务卡记录批准但本卡不实现 B 部分落地（默认 `backups/` 自动快照接线留待 DEV-005a）；D3 原地覆盖恢复仍逐次 Owner 批准、未实现；无 sidecar 时无法检测“语义仍合法”的外部篡改（D4 已知限制）；失败产物按门禁不自动删除需人工处置；并发写者下备份验证可能 fail-closed 报错；未在真实 NAS/SMB/NFS 实测；Q2/Q4/Q5/Q7 未决且本卡未触碰；详见 `docs/reports/DEV-005.md`
+
+## Leader 关键评审记录（2026-12-26）
+
+独立复核（不依赖 Worker 自述）：
+
+1. **门禁复跑**：`gofmt -l .` 空；`go vet ./...` 过；`go test ./... -count=1 -v` → **132 个测试/子测试全 PASS、0 FAIL**（较 DEV-004 新增 51 个）；`CGO_ENABLED=0` amd64/arm64 `go build ./...` 均成功。
+2. **范围与红线**：diff 仅 internal/storage＋docs；`001_initial.sql`/go.mod/go.sum/cmd/core/adapters **0 行改动**；仓库无 .db/.wal/.shm；生产代码 grep `os.Remove/RemoveAll/os.Rename/Truncate/O_TRUNC` **零命中**（无删除、无覆盖路径）；恢复复制用 `O_CREATE|O_EXCL` 独占创建，竞态安全。
+3. **逐行抽查**：backup.go 验证链完整（只读打开→integrity_check→schema 版本→sqlite_master 逐项比对→逐表全行规范化编码排序 SHA-256，不只比行数）；restore.go 版本区间校验＋双侧 integrity＋全量比对，失败产物保留不删；idempotency.go 与 §4.7 伪代码逐条对应（初查→BEGIN IMMEDIATE→锁内复查→同事务写入→失败整体回滚，defer 兜底）；MigrateWithBackup fail-closed 且无待迁移时 no-op。
+4. **测试真实性抽查**：T1 为**真实子进程崩溃**（业务 INSERT 后 os.Exit(42)，无 COMMIT/ROLLBACK/Close），重开验证两表皆空＋重试恰好 1 件＋重放零回调；T3 barrier 同时启动＋回调内 120ms 重叠制造真实竞态，断言恰好 1 件/1 次 replayed；B2 验证原库数据不变＋备份独立 integrity/版本/表/数据＋从该备份实际 Restore 成功＋重跑 fail-closed 且备份 SHA 前后一致。报告映射表与任务卡一致。
+5. **migrate.go 重构**（planMigrations/applyPending 抽取）：DEV-004 全部既有测试复跑通过，语义未变。
+
+小瑕疵（非阻塞，DEV-005a 顺手修）：backup.go L52 注释仍写"目录策略待 Owner 批准"，实际 D1 已在 c96f5ef 批准。
+
+结论：**Leader 评审通过**。按 Owner 邮件要求，本卡保持 **Awaiting Owner/Copilot Review**，不标 Done、不进入 DEV-006；等待 Owner 触发外部评审。后续小型任务 DEV-005a：D1 已批准的 `backups/` 默认目录自动快照接线（含同秒命名冲突处理）＋上述注释修正。
+
+## 外部评审交接记录（2026-12-26，依据 Owner 11:08 邮件）
+
+- 交接报告：`docs/reports/DEV-005-HANDOFF.md`（commit `a7663c8`）——完整 commit SHA、Diff 位置、门禁与 47 项关键场景测试实际输出、T1–T5/B1–B3 正反例断言要点、待审问题。
+- GitHub remote：`origin = https://github.com/Miro-san/musiclib.git`（原无 remote，新增未覆盖）；gh 账号 Miro-san 认证正常，`git ls-remote` exit 0；远程 PRIVATE、空仓库、无分支/保护规则、无冲突。
+- 推送前扫描：全部历史 116 个 blob 逐一检查，密钥/token/音乐文件/数据库/二进制 **0 命中**。
+- **尚未 push**（按 Owner 指令待明确授权）；后续按开发分支 + PR 交付，main 不直接日常开发，PR 不自动合并。
+- DEV-005a 按 Owner 指令暂缓，等 Copilot 外部评审后再派 Worker；不开始 DEV-006；Q2/Q4/Q5/Q7 不自行冻结。
+- **交接邮件已发送并验证**：初版误发至自身邮箱（herr_ven@hotmail.de，11:15/11:16 两封）；经 Owner 纠正后于 11:19 **直接 reply Miro 11:08 来信**，已发送邮件回读确认 To: Miro Yang <miro.yang@wppmedia.com>、Re: 原标题、正文 14.16KiB＋dev005-full.diff 附件 128.99KiB。Mail.Send 授权经设备码流程完成。交接完成，停止等待 Miro 触发 Copilot 评审。
+
+## PR #1 复审修复记录（2026-12-26，依据 Miro 11:43 / 12:02 邮件）
+
+- **外部评审结论**：Changes Requested，两项 P1（P1-1 备份目标覆盖竞态；P1-2 多阶段迁移 002 成功/003 失败停在 v2）。随后 Miro 12:02 邮件批准修复方案：P1-1「先验证临时备份文件，再通过 os.Link 原子发布」；P1-2「批准方案 A：整批迁移同一事务，任一步失败整体回滚」。
+- **实施角色**：Worker（DeepSeek V4.1 Flash）实施；Leader 独立复核（并另有独立只读审查，无 Blocker）。
+- **修复 commit**：`6286a3d72c609efa3c479d35acb938d07e5a65e6`（`fix(storage): atomic backup publish via temp+verify+link; batch-atomic migrations (DEV-005 PR #1 P1-1/P1-2)`）
+- **变更文件**：`internal/storage/backup.go`、`migrate.go`、`migrate_backup.go`、`backup_restore_test.go`、`migrate_test.go`、`migrate_backup_test.go`；文档另提交（`docs/reports/DEV-005.md` §13、`docs/reports/MusicLib_PR-001_Review.md`、`internal/storage/README.md`、本任务卡）。
+- **P1-1 实现**：`VACUUM INTO` 写同目录随机临时路径（先确认不存在）→ 只读全量验证 → `os.Link` 原子发布（EEXIST → `ErrBackupTargetExists`）→ 删除临时名；验证/发布/链接失败统一清理临时文件与 `-journal/-wal/-shm`；Lstat 预检降级为快速失败。
+- **P1-2 实现**：`applyPending(ctx, db, fsys)` 先只读判断 no-op，有待迁移则专用 conn `BEGIN IMMEDIATE`、锁内重读已应用版本、整批 SQL 与 `schema_migrations` 行单事务提交，失败整体 ROLLBACK；`Migrate` 与 `MigrateWithBackup` 共用。
+- **测试证据**：新增/修改 8 个测试/子测试（`TestBackupConcurrentSameTarget`、`TestBackupPublishFailureCleansUp`、`TestBackupVerificationFailureCleansUp`、`TestBackupRefusesExistingTarget`（扩展）、`TestB4MultiMigrationBatchAtomic`×2、`TestMigrationLifecycle` 整批回滚×2、`TestMigrateConcurrentAppliesOnce`，实际计数见报告 §13.3：140 PASS / 0 FAIL）。
+- **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → 140 PASS / 0 FAIL；并发测试 `-count=5`/`-count=10` 通过；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。限制：本机无 C 编译器，`-race` 不可用。
+- **门禁例外说明**：原"不实现自动删除文件的代码"与 D2 表述经 Owner/Copilot 批准的 P1-1 修订：唯一删除行为是清理 `Backup` 本次创建的临时快照及伴随文件，不删除已发布备份、恢复产物或调用方已有文件；D2 保留策略不变。
+- **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审后决定是否合并与继续。
+
+## PR #1 第二轮整改记录（P2-1…P2-4，2026-12-26，依据 Miro 12:32 邮件《独立复审结论与合并前整改要求》）
+
+- **复审结论**：Approved with Conditions（核心方案认可，不批准合并），P2-1 临时路径非独占保留；P2-2 发布后清理失败被忽略；P2-3 ROLLBACK 失败连接复用风险；P2-4 COMMIT 错误不得未经核实宣称回滚；另要求 `-race`、硬链接部署前置条件、kill -9/断电如实描述。
+- **第二轮修复 commit**：`f08a1238f6c711b10a91aefbe4267692755a9ad3`（`fix(storage): PR #1 round-2 P2-1..P2-4 - private temp dir ownership, CleanupError, connection discard, commit outcome verification`）；第二轮文档 commit 为本记录所在提交（新头）。
+- **变更文件**：`backup.go`、`backup_restore_test.go`、`backup_unix_test.go`（新，unix-only）、`migrate.go`、`migrate_backup.go`、`migrate_test.go`、`migrate_backup_test.go`；文档：`docs/reports/DEV-005.md` §14、`docs/reports/MusicLib_PR-001_Review.md` §8、`internal/storage/README.md`、本任务卡。
+- **P2-1**：临时快照改为 `os.MkdirTemp(父目录, ".musiclib-backup-*")` 私有 0700 目录（`mkdir` 原子归属），清理仅删该目录内文件 + 删目录；删除随机名 + Lstat 预检方案。测试 `TestBackupPrivateTempDirOwnership`。
+- **P2-2**：`BackupInfo.CleanupError` 报告发布后清理失败（返回 nil 错误，备份有效）；失败路径清理错误 Join 进错误；`MigrateWithBackup` 对 CleanupError fail-closed（不迁移、报错、备份保留）。测试 `TestBackupCleanupFailureIsReported`、`TestMigrateWithBackupCleanupFailureBlocksMigration`。
+- **非 EEXIST link**：unix 测试 `TestBackupLinkFailureDoesNotPublish`（EACCES 不映射 ErrBackupTargetExists、不产生 dest、恢复后正常）。硬链接支持列为部署前置条件。
+- **P2-3**：`discardConn`（conn.Raw → driver.ErrBadConn）丢弃连接，rollback/defer 失败时调用并 Join 错误。测试 `TestMigrationRollbackFailureDiscardsConnection`。
+- **P2-4**：新增 `ErrMigrationOutcomeUnknown`；COMMIT 错误后丢弃连接、在 `WithoutCancel`+5s 上下文重读核实（目标→成功；迁移前→错误注明已核实；否则→未知），`commitErr` 以 `%w` 保留。测试 `TestMigrationCommitFailureOutcome` 4 子测试（含 ctx 取消仍核实）。
+- **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → **150 PASS / 0 FAIL**（第一轮 140，新增 10）；经用户确认安装 gcc 后 `CGO_ENABLED=1 go test ./... -count=1 -race` 通过（另 `-race -count=3` 相关测试通过）；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。
+- **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审决定合并与下一阶段。
