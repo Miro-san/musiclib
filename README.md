@@ -2,7 +2,7 @@
 
 个人音乐收藏管理系统。底层 Core 用 Go 自研，SQLite 作为唯一收藏账本，原始音乐文件只读、绝不修改或删除；目标是部署到 Linux NAS（linux/arm64 与 linux/amd64）。
 
-当前状态（2026-12-26）：**R-003a 已合并**（只读 `plan` + `apply` 审批验证，**零写入**）。已完成 DEV-003/004/005/005a、R-001（只读扫描与 SHA-256）、R-002（身份识别与提案）、R-003a（CLI 中文审阅摘要、人工选择发行版本、审批校验）。**R-003b（业务数据库写入）、R-004（复制）、R-005（标签写入）、DEV-006 未授权，暂缓**。产品基线见 `docs/PRODUCT.md`（v0.5，未改动）；未决产品风险 R-01（收藏口径）与 R-02（版本身份边界）见 `docs/design/REAL-LOOP-DECISIONS.md`，**尚未解决**。
+当前状态（2026-12-26）：**R-003a 已合并**（只读 `plan` + `apply` 审批验证，**零写入**）。已完成 DEV-003/004/005/005a、R-001（只读扫描与 SHA-256）、R-002（身份识别与提案）、R-003a（CLI 中文审阅摘要、人工选择发行版本、审批校验）。产品基线 `docs/PRODUCT.md` 已按 Owner/Copilot 批准纳入 **R-01 收藏口径/数字副本模型、R-02 版本身份边界与收藏入库合同**（2026-12-26；原未决风险已解决）；`docs/ARCHITECTURE.md` 已更新职责边界与**架构技术债 TD-1–TD-4 偿还计划**。**R-003b 方案已 Approved with Changes，最终任务卡/CLI/测试矩阵/拟议 SQL 待复核；R-003b 实现、迁移 002 执行及 R-004（复制）、R-005（标签写入）、DEV-006 仍未授权**。TD-1/TD-3 小重构 PR #16 保持 OPEN 待独立复审，不自动合并。
 
 ## 模块路径说明
 
@@ -60,7 +60,7 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
 5. 最新任务与验收：[docs/tasks/R-003-APPROVE-IDEMPOTENT.md](docs/tasks/R-003-APPROVE-IDEMPOTENT.md)、[docs/reports/R-003a.md](docs/reports/R-003a.md)
 6. [AGENTS.md](AGENTS.md)：开发规则、安全边界与交付要求
 
-审阅时请注意边界：R-003a 仅审批验证、**零业务写入**；R-003b 及后续写入阶段未授权；原始音乐文件只读；v0.5 基线、R-01/R-02 风险记录不得擅自改写或视为已解决。
+审阅时请注意边界：R-003a 仅审批验证、**零业务写入**；R-003b 方案已获批准但实现/迁移 002 执行未授权，R-004/R-005/DEV-006 未授权；原始音乐文件只读；技术债 TD-1/TD-3 在 PR #16 待独立复审。
 
 ### 全部文档索引
 
@@ -71,9 +71,10 @@ go run ./cmd/musiclib apply --plan <提案.json> --reject | --cancel
   - [docs/design/REAL-LOOP-SLICE.md](docs/design/REAL-LOOP-SLICE.md)
   - [docs/design/REAL-LOOP-DECISIONS.md](docs/design/REAL-LOOP-DECISIONS.md)
   - [docs/design/R-003-IMPLEMENTATION-PLAN.md](docs/design/R-003-IMPLEMENTATION-PLAN.md)
-  - [docs/design/R-01-R-02-DESIGN-PROPOSAL.md](docs/design/R-01-R-02-DESIGN-PROPOSAL.md)（设计讨论稿 v0.3：架构边界 Core vs 外挂/防肿 + R-01 收藏口径/数字副本模型 + R-02 版本身份边界；**未批准**，待 Owner 拍板）
-  - [docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md](docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md)（PRODUCT/ARCHITECTURE 拟更新条款，含**架构技术债 TD-1–TD-4 偿还计划**；**未应用**，待 Owner 批准）
-  - [docs/design/R-003b-IMPLEMENTATION-PLAN.md](docs/design/R-003b-IMPLEMENTATION-PLAN.md)（R-003b 详细方案草案：CLI、pending Release、重复收藏确认/重放、事务幂等、审计表/迁移 002、测试门禁；**未授权实现**）
-- 任务卡（`docs/tasks/`）：R-001 扫描、R-002 提案、R-003 审批（R-003a Done / R-003b 未授权）、R-004 归档复制（未授权）、R-005 标签写入（未授权）、R-006 易用性复核（草案）；以及历史 DEV-003R2/DEV-004/DEV-005/DEV-005a
+  - [docs/design/R-01-R-02-DESIGN-PROPOSAL.md](docs/design/R-01-R-02-DESIGN-PROPOSAL.md)（设计历史 v0.4：架构边界 Core vs 外挂/防肿 + R-01 收藏口径/数字副本模型 + R-02 版本身份边界；已落入基线，保留记录）
+  - [docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md](docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md)（PRODUCT/ARCHITECTURE 变更说明；已落入基线；含**架构技术债 TD-1–TD-4 偿还计划**，TD-2 已按 Miro 19:54 修订取消行数硬阈值）
+  - [docs/design/R-003b-IMPLEMENTATION-PLAN.md](docs/design/R-003b-IMPLEMENTATION-PLAN.md)（R-003b 设计草案 v0.2，含 Miro 19:54 修订说明；最终以任务卡为准）
+- 任务卡（`docs/tasks/`）：R-001 扫描、R-002 提案、R-003 审批（R-003a Done / R-003b 方案获批但未授权实现）、[R-003b 最终任务卡](docs/tasks/R-003b-ADD-TO-COLLECTION.md)（CLI 示例、claim 幂等/第二份收藏测试矩阵、待审 SQL 与迁移验证/恢复方案；待复核未授权）、R-004 归档复制（未授权）、R-005 标签写入（未授权）、R-006 易用性复核（草案）；以及历史 DEV-003R2/DEV-004/DEV-005/DEV-005a
+- 待审 SQL（未放入 `internal/storage/migrations`、未执行）：[docs/design/proposed-sql/002_collection_claim_decisions.sql](docs/design/proposed-sql/002_collection_claim_decisions.sql)
 - 验收报告（`docs/reports/`）：R-001、R-002、R-003a（最新）、DEV-005a 等
 - 历史架构设计（`docs/design/DEV-003-*.md`）

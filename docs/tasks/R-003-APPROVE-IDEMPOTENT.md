@@ -2,7 +2,7 @@
 
 - **状态**：
   - **R-003a（只读 Plan 与审批体验）**：**Done** — PR #9 已合并（2026-12-26，Miro 16:27《批准合并 R-003a（保留已知限制）》Approved with Known Limitations；merge commit `6130eb4a95501e0558cebce5af140ed5f4a2e00c`，head `22b5484f55282f244c13cf47b5fa004613887984`；报告 `docs/reports/R-003a.md`）
-  - **R-003b（业务数据库写入）**：**未授权**（数据模型及收藏关系须另行提案审批；本次 R-003a 批准不外推到任何写入阶段）
+  - **R-003b（业务数据库写入）**：**方案已获 Approved with Changes；仍未授权实现/迁移执行**（Miro 19:54 要求提交最终任务卡、CLI 示例、测试矩阵与拟议 SQL 供审查；实现与迁移 002 执行须另行明确授权）
 - **日期**：2026-12-26
 - **所属**：真实音乐闭环 S5 人工批准（R-003a：审批流程与验证，零写入）
 - **前置**：R-001（已合并 `27862ae`）、R-002（已合并 `d0ebbbd`）；DEV-005 `RunIdempotent`（供 R-003b 使用）
@@ -23,24 +23,20 @@
 5. 首版 CLI 参数配置；`plan` 有 pending 仍返回 0；不可用/未批准/需重新确认的 apply 返回 **3**；退出码一致并有测试。
 6. 执行前强制复核：提案完整性（重算 `request_hash`/`proposal_id`）、批准状态（显式 `--approve` + `status=ready_for_approval` 且无冲突/待确认/needs_review）、**实际文件系统**冲突（归档根预先存在、目标按规范化/大小写不敏感不存在）、源文件 SHA-256 未变。
 
-## 0.2 R-003b（业务数据库写入）——未授权，另行提案
+## 0.2 R-003b（业务数据库写入）——方案已获批（Approved with Changes），实现/迁移执行未授权
 
-- 首版写入范围、collection_items 口径、批准记录持久化、幂等写入（`RunIdempotent` scope/key/hash）、失败零写入/未知结果不重试等见 `docs/design/R-003-IMPLEMENTATION-PLAN.md` §5–§6 与 `docs/design/R-01-R-02-DESIGN-PROPOSAL.md` v0.3 §5；**在 Owner 批准前不实现**。
-- **待 Owner/Copilot 复核（2026-12-26 Miro 19:25/19:30/19:39）**：R-003b 范围选项 1（仅写 Artist/Release 目录）vs 选项 2（推荐：目录 + 用户显式“加入收藏”最小闭环：人工确认后创建 `collection_items` physical/digital + 1 张 append-only 审计表 + 幂等事务；不建 DigitalCopy/FileSet/StorageLocation 表、不复制/不改标签）；详细方案草案见 `docs/design/R-003b-IMPLEMENTATION-PLAN.md`，产品/架构拟更新与**技术债 TD-1–TD-4 偿还计划**见 `docs/design/ARCHITECTURE-PRODUCT-UPDATE-PROPOSAL.md`；尚未批准，任务卡与实现均不因讨论稿变更授权状态。
+- **方案依据**：Miro 19:54《R-003b 方案复审意见与下一步执行指令》（Approved with Changes）；最终实施任务卡见 `docs/tasks/R-003b-ADD-TO-COLLECTION.md`，拟议 SQL 见 `docs/design/proposed-sql/002_collection_claim_decisions.sql`（**仅待审文本，未放入 migrations、未执行**）。
+- **范围**：选项 2——目录实体 + 用户显式“加入收藏”最小闭环（复用现有 `collection_items`，必要时写 artists/releases/release_artists；新增 1 张 append-only 审计表 `collection_claim_decisions`；单事务幂等；不建 DigitalCopy/FileSet/StorageLocation/File 表；不复制文件、不改标签、不做架构重构）。
+- **关键交互（按 Miro 19:54 修订）**：不使用用户手工计算的 `--copy-index N`；用显式“再加入一份收藏”意图 `--another-copy`，系统内部生成独立 `claim_id`/幂等标识；同提案重放返回原 CollectionItem ID 不新增；有意第二份须重新生成提案并再次人工批准。
+- **待复核/批准**：最终任务卡、CLI 示例、claim 幂等/第二份收藏测试矩阵、迁移 002 完整拟议 SQL 与验证/恢复方案；**R-003b 实际实现、迁移 002 执行及 R-004/R-005/DEV-006 均须另行明确授权**；既有 R-003a 零写入行为与 proposal/v1 兼容性必须保持。
 - 不得提前用 Artist/Release 写入方案固化不完整的收藏关系。
 
-## 0.3 产品风险登记（未解决；Miro 15:14 要求正式记录）
+## 0.3 产品风险登记（2026-12-26 已解决并纳入基线）
 
-> 以下两项与 `docs/PRODUCT.md` v0.5 基线相关，**尚未获得 Owner 最终业务决定；不是已解决事项**，Agent 不得自行裁决或通过实现固化。
+> R-01 收藏口径与 R-02 版本身份边界已由 Owner/Copilot 确认（Miro 19:25 / 19:30 / 19:39 / 19:54），并写入 `docs/PRODUCT.md` 与 `docs/ARCHITECTURE.md`；原“未解决”登记保留历史记录于 `docs/design/REAL-LOOP-DECISIONS.md`。R-003b 实现、迁移 002 执行及后续写入阶段仍需单独授权。
 
-1. **收藏口径（未决）**：数字文件、实体唱片抓轨与实体收藏件如何关联，以及何时创建/计入 `collection_items`，仍无 Owner 最终决定。
-   - 与 v0.5 关系：`docs/PRODUCT.md` §1.1 原则 / §3.1–3.2 基本语义与统计口径（抓轨不产生 `collection_items` 行；实体与数字关系待定）。
-   - 当前限制：R-003a 完全不写数据库；R-003b 不得在口径未决前写入 Artist/Release 或 `collection_items`。
-   - 需 Owner 批准：数字归档是否/何时创建 digital collection item；抓轨与实体件关联模型；计数口径。
-2. **版本身份（未决边界）**：艺术家、专辑及年份匹配**仅代表本地证据匹配**，不等于用户已确认具体发行版次；即使只有一个候选，也必须保留证据、置信边界与人工裁决入口。
-   - 与 v0.5 关系：`docs/PRODUCT.md` §6.1–6.2（信息分离、匹配可解释）、§7 归档与安全操作合同（人工审批）。
-   - 当前限制：参见 `docs/reports/R-002.md` §4.1 与 `docs/design/REAL-LOOP-DECISIONS.md` 风险登记。
-   - 需 Owner 批准：版次确认的统一交互与证据字段（R-003b/R-004 之前不得自动认领版次）。
+1. **收藏口径（已解决）**：见 `docs/PRODUCT.md` §1.1、§3.1、§3.2、§5、§7.1——收藏按独立取得/拥有的资产计数；CD+抓轨=1 收藏、另购数字=+1、复制/备份不增加；CollectionItem 仅由人工显式加入收藏创建；区分 Digital Copy / Provenance / File Set / Storage Location；数字化/备份状态由记录推导；允许人工登记未验证数字副本；收藏事实与版次确认解耦。
+2. **版本身份边界（已解决）**：见 `docs/PRODUCT.md` §6.2、§7.1——本地证据匹配（候选）≠人工选择候选≠人工确认版次；本地新建 Release 默认 `pending_confirmation`；年份不一致需显式确认并记录理由；pending 候选仅可显式作为待确认版次关联，不自动升级。
 
 ## 1. R-003a 验收标准（已实现，见报告）
 
