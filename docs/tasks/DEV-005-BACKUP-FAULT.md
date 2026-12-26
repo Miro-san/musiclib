@@ -139,3 +139,16 @@ B1–B3 为本卡新增场景编号，避免与已批准 T1–T5 混淆。
 - **尚未 push**（按 Owner 指令待明确授权）；后续按开发分支 + PR 交付，main 不直接日常开发，PR 不自动合并。
 - DEV-005a 按 Owner 指令暂缓，等 Copilot 外部评审后再派 Worker；不开始 DEV-006；Q2/Q4/Q5/Q7 不自行冻结。
 - **交接邮件已发送并验证**：初版误发至自身邮箱（herr_ven@hotmail.de，11:15/11:16 两封）；经 Owner 纠正后于 11:19 **直接 reply Miro 11:08 来信**，已发送邮件回读确认 To: Miro Yang <miro.yang@wppmedia.com>、Re: 原标题、正文 14.16KiB＋dev005-full.diff 附件 128.99KiB。Mail.Send 授权经设备码流程完成。交接完成，停止等待 Miro 触发 Copilot 评审。
+
+## PR #1 复审修复记录（2026-12-26，依据 Miro 11:43 / 12:02 邮件）
+
+- **外部评审结论**：Changes Requested，两项 P1（P1-1 备份目标覆盖竞态；P1-2 多阶段迁移 002 成功/003 失败停在 v2）。随后 Miro 12:02 邮件批准修复方案：P1-1「先验证临时备份文件，再通过 os.Link 原子发布」；P1-2「批准方案 A：整批迁移同一事务，任一步失败整体回滚」。
+- **实施角色**：Worker（DeepSeek V4.1 Flash）实施；Leader 独立复核（并另有独立只读审查，无 Blocker）。
+- **修复 commit**：`6286a3d72c609efa3c479d35acb938d07e5a65e6`（`fix(storage): atomic backup publish via temp+verify+link; batch-atomic migrations (DEV-005 PR #1 P1-1/P1-2)`）
+- **变更文件**：`internal/storage/backup.go`、`migrate.go`、`migrate_backup.go`、`backup_restore_test.go`、`migrate_test.go`、`migrate_backup_test.go`；文档另提交（`docs/reports/DEV-005.md` §13、`docs/reports/MusicLib_PR-001_Review.md`、`internal/storage/README.md`、本任务卡）。
+- **P1-1 实现**：`VACUUM INTO` 写同目录随机临时路径（先确认不存在）→ 只读全量验证 → `os.Link` 原子发布（EEXIST → `ErrBackupTargetExists`）→ 删除临时名；验证/发布/链接失败统一清理临时文件与 `-journal/-wal/-shm`；Lstat 预检降级为快速失败。
+- **P1-2 实现**：`applyPending(ctx, db, fsys)` 先只读判断 no-op，有待迁移则专用 conn `BEGIN IMMEDIATE`、锁内重读已应用版本、整批 SQL 与 `schema_migrations` 行单事务提交，失败整体 ROLLBACK；`Migrate` 与 `MigrateWithBackup` 共用。
+- **测试证据**：新增/修改 8 个测试/子测试（`TestBackupConcurrentSameTarget`、`TestBackupPublishFailureCleansUp`、`TestBackupVerificationFailureCleansUp`、`TestBackupRefusesExistingTarget`（扩展）、`TestB4MultiMigrationBatchAtomic`×2、`TestMigrationLifecycle` 整批回滚×2、`TestMigrateConcurrentAppliesOnce`，实际计数见报告 §13.3：140 PASS / 0 FAIL）。
+- **门禁复跑**：`gofmt -l .` 无输出；`go vet ./...` 通过；`go test ./... -count=1 -v` → 140 PASS / 0 FAIL；并发测试 `-count=5`/`-count=10` 通过；amd64/arm64 `CGO_ENABLED=0 go build ./...` 成功；无 `.db/.wal/.shm`；`001_initial.sql`、`go.mod/go.sum`、`cmd/`、`internal/core/`、`internal/adapters/` 零改动。限制：本机无 C 编译器，`-race` 不可用。
+- **门禁例外说明**：原"不实现自动删除文件的代码"与 D2 表述经 Owner/Copilot 批准的 P1-1 修订：唯一删除行为是清理 `Backup` 本次创建的临时快照及伴随文件，不删除已发布备份、恢复产物或调用方已有文件；D2 保留策略不变。
+- **状态**：PR #1 保持 OPEN 未合并；DEV-005 保持 Awaiting Owner/Copilot Review；DEV-005a / DEV-006 未启动；等待 Miro 复审后决定是否合并与继续。
