@@ -2,7 +2,7 @@
 
 本文件记录**已批准架构、当前实现边界与架构技术债**；未批准的设计候选不在此冻结。
 
-- 更新：2026-12-26（Owner/Copilot 批准并纳入 Miro 19:39 / 19:54 意见：职责边界、技术债偿还计划；v0.5 基线的 R-01/R-02 增补见 `docs/PRODUCT.md`）
+- 更新：2026-12-26（Owner/Copilot 批准并纳入 Miro 19:39 / 19:54 意见：职责边界、技术债偿还计划；v0.5 基线的 R-01/R-02 增补见 `docs/PRODUCT.md`；同日 TD-1/TD-3 经 PR #16 合入（merge `db171e6`）标记 Done）
 
 ## 1. 已批准架构（DEV-000 / DEV-001 / DEV-002 及后续实施）
 
@@ -24,7 +24,7 @@ internal/adapters/   ffprobe 只读探测、localfs 只读扫描/哈希/归档�
 docs/                产品基线、架构、设计、任务卡与报告
 ```
 
-依赖方向：`cmd/musiclib` → `internal/app` → `internal/core` + `internal/storage` 接口/实现 + `internal/adapters`；`internal/storage` 与 `internal/adapters` 不得反向污染 `core`。`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`database/sql`、`net`/`net/http`、`os`、`os/exec` 等（由 `internal/architecture/architecture_test.go` 自动检查，TD-3）。
+依赖方向：`cmd/musiclib` → `internal/app` → `internal/core` + `internal/storage` 接口/实现 + `internal/adapters`；`internal/storage` 与 `internal/adapters` 不得反向污染 `core`。`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`database/sql`、`net`/`net/http`、`os`、`os/exec` 等（由 `internal/architecture/architecture_test.go` 自动检查，TD-3：`filepath.WalkDir` **递归遍历 `internal/core` 及所有子包**，跳过 `_test.go`；遍历/读取/解析错误与空目录 fail-closed；违规信息给出具体仓库相对文件路径）。
 
 ## 2. “识别 → 人工确认 → 加入收藏账本”的职责边界（已批准）
 
@@ -38,7 +38,7 @@ docs/                产品基线、架构、设计、任务卡与报告
 - 个人权威词典（别名/显示偏好）的**规则/校验**在 Core，其**数据与 SQL**在 Storage。
 - **Adapter 只读合同**：只返回候选、证据或工具结果；不写账本、不自动确认版次/建收藏件；无外部源时核心流程仍可运行（`unknown`/无候选合法）。新增外部源只加 Adapter 与审批 UX，不改变 Core 计数/身份规则；Adapter 为编译期 Go 实现 + 配置选择，无需通用插件框架。
 - **UI/播放器/外部识别可替换**；账本事实与人工裁决规则统一。
-- 已知实现偏差：`internal/core/summary.go` 的摘要/Shell 展示代码已列入 TD-1，由独立小重构迁出（见 §3）。
+- 展示/Shell 位置（TD-1 已完成）：`RenderPlanSummary*`、`CleanText`、`ShellQuote` 与相关测试已从 `internal/core` 迁至 `internal/app`；Core 不再含展示/CLI 文案。
 
 ## 3. 架构技术债登记与偿还计划（必须偿还，明确时点）
 
@@ -46,12 +46,12 @@ docs/                产品基线、架构、设计、任务卡与报告
 
 | 编号 | 技术债（事实） | 不还的后果 | **何时还（触发/时点）** | 偿还内容/完成标准 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| **TD-1** | `internal/core/summary.go` 含展示/CLI 文本与 Shell 引用（`RenderPlanSummary`、`CleanText`、`ShellQuote` 等，332 行），与“展示归 App”冲突 | R-003b 新增“加入收藏”摘要/审批提示/命令若继续写在 Core，会让展示与业务规则继续纠缠、Core 更难测 | **R-003b 任何业务实现代码开始之前**（本次先于 R-003b 编码完成）；不要求大规模重构，仅一笔独立小重构 PR | 展示/Shell 函数与相关测试迁到 `internal/app`（如 `summary.go`/`summary_test.go`/`shellquote_test.go`）；输出字节与 CLI 行为不变；Core 不再含展示/CLI 文案 | **进行中**：PR #16（开放待独立复审，未合入） |
+| **TD-1** | `internal/core/summary.go` 含展示/CLI 文本与 Shell 引用（`RenderPlanSummary`、`CleanText`、`ShellQuote` 等，332 行），与“展示归 App”冲突 | R-003b 新增“加入收藏”摘要/审批提示/命令若继续写在 Core，会让展示与业务规则继续纠缠、Core 更难测 | **R-003b 任何业务实现代码开始之前**（本次先于 R-003b 编码完成）；不要求大规模重构，仅一笔独立小重构 PR | 展示/Shell 函数与相关测试迁到 `internal/app`（如 `summary.go`/`summary_test.go`/`shellquote_test.go`）；输出字节与 CLI 行为不变；Core 不再含展示/CLI 文案 | **Done**：PR #16 已合入（merge `db171e6`，最终 head `dd7ed01`；验收记录见 `docs/reports/TD-1-TD-3.md`） |
 | **TD-2** | `internal/core/proposal.go` 1,045 行、Core 非测试约 1,641 行（单包） | 职责混杂/重复规则/不合理依赖会降低可维护性；但**行数仅是提醒，不是拆分指标** | **Slice 3（DigitalCopy/FileSet/StorageLocation）实现前做一次评估**；只有出现职责混杂、重复规则、不合理依赖或测试维护成本过高等实际问题时，才提出小范围重构并单独立项；**不以超过 2,000 行为强制拆包条件** | 若评估认为需要：在同一 Go 模块与同一 SQLite 账本内按子域做小范围拆分（不拆微服务），行为不变、门禁通过、import 方向检查通过；若无需拆分则记录评估结论并保持现状 | **待 Slice 3 前评估** |
-| **TD-3** | 缺自动化架构依赖门禁（此前仅靠约定） | 可能为方便让 core 直接 import storage/adapters 或 `os/exec`，静默破坏边界 | **与 TD-1 同批完成**（先于 R-003b 编码） | 新增 `internal/architecture/architecture_test.go`：解析 `internal/core` 非测试文件，禁止 import storage/adapters、`database/sql`、`net`/`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`；纳入 `go test ./...` | **进行中**：PR #16（开放待独立复审，未合入） |
+| **TD-3** | 缺自动化架构依赖门禁（此前仅靠约定） | 可能为方便让 core 直接 import storage/adapters 或 `os/exec`，静默破坏边界 | **与 TD-1 同批完成**（先于 R-003b 编码） | 新增 `internal/architecture/architecture_test.go`：用 `filepath.WalkDir` **递归**解析 `internal/core` 及所有子包的非测试 `.go` 文件（跳过 `_test.go`），禁止 import storage/adapters、`database/sql`、`net`/`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`；遍历/读取/解析错误与空目录 fail-closed，违规输出具体仓库相对文件路径；含 `TestScanCoreImportsFailClosed`（子包注入、别名 import、解析错误、缺目录/空目录自测）；纳入 `go test ./...` | **Done**：PR #16 已合入（merge `db171e6`，最终 head `dd7ed01`；验收记录见 `docs/reports/TD-1-TD-3.md`） |
 | **TD-4** | `ARCHITECTURE.md`/`PRODUCT.md` 曾停留在早期骨架描述 | 审阅者/其他 AI 被过期文档误导 | **本次更新即写回基线**；此后任何边界/目录/迁移变更在任务卡 Definition of Done 中要求同步更新 | 基线文档反映实际分层、边界与技术债；后续 PR 检查文档同步 | **本次完成**（随基线更新 PR 合入） |
 
-**偿还顺序**：① 本次更新基线文档（TD-4，已完成）；② R-003b 编码前：TD-1 + TD-3（PR #16，待独立复审后合入）；③ R-003b：按 §2 边界实现，不新增展示/IO 边界债；④ Slice 3 前做 TD-2 评估，有实际问题再提出小范围重构；⑤ 持续 TD-4。**如 Owner 决定推迟 TD-1/TD-3**：必须明确记录为临时豁免与到期点（不得晚于 R-003b 首次实现）。
+**偿还顺序**：① 本次更新基线文档（TD-4，已完成）；② R-003b 编码前：TD-1 + TD-3（**已完成**：PR #16 合入 `db171e6`）；③ R-003b：按 §2 边界实现，不新增展示/IO 边界债；④ Slice 3 前做 TD-2 评估，有实际问题再提出小范围重构；⑤ 持续 TD-4。TD-1/TD-3 已按期在 R-003b 编码前偿还，不存在临时豁免。
 
 ## 4. 数据与迁移边界
 

@@ -3,7 +3,7 @@
 - **状态**：**最终任务卡待复核；未授权实现、未授权执行迁移 `002`、未授权合并实现 PR**（Miro 19:54《R-003b 方案复审意见与下一步执行指令》Approved with Changes；实现与迁移须另行明确授权）
 - **日期**：2026-12-26
 - **前置/依据**：`docs/PRODUCT.md`（2026-12-26 R-01/R-02 基线增补，§7.1 收藏入库合同）；`docs/ARCHITECTURE.md`（§2 边界、§3 技术债）；Miro 19:25 / 19:30 / 19:39 / 19:54；R-003a（PR #9 已合并，零写入）与 proposal/v1 兼容必须保持
-- **技术债前置**：TD-1（展示/Shell 迁出 Core）+ TD-3（自动依赖边界检查）由 PR #16 交付（**保持 OPEN 待独立复审，不自动合并**）；合入前不得开始 R-003b 实现编码
+- **技术债前置**：TD-1（展示/Shell 迁出 Core）+ TD-3（自动依赖边界检查）已由 PR #16 合入（merge `db171e6`，最终 head `dd7ed01`）并标记 Done，前置已满足；R-003b 实现编码仍需另行授权
 
 ## 0. v0.5/基线对齐
 
@@ -194,7 +194,7 @@ musiclib apply --plan <提案.json> --reject | --cancel              # 零写入
 - 审计仅 append-only（触发器拒绝 UPDATE/DELETE），与业务行同事务；不复用 `identity_decisions`；失败无半条。
 - 源文件/归档目录零副作用；R-003a 行为/文案/退出码与 proposal/v1 兼容性测试全过。
 - 门禁：`gofmt -l .` 空、`go vet ./...`、`go test ./... -count=1 -v`（带/不带 `MUSICLIB_TEST_ALBUM`）、`CGO_ENABLED=1 go test ./... -count=1 -race`、关键并发/幂等用例 `-count=100`、`CGO_ENABLED=0 GOOS=linux GOARCH=amd64/arm64 go build ./...` 全过；无新依赖、无既有表 DDL 改动。
-- 实现前：TD-1 + TD-3（PR #16）独立复审并合入；R-003b 实现 PR 保持 OPEN 待独立复审，不自动合并。
+- 实现前：TD-1 + TD-3 已独立复审并合入（PR #16，merge `db171e6`）；R-003b 实现 PR 保持 OPEN 待独立复审，不自动合并。
 
 ## 9. 实施依赖、顺序与需 Owner 批准
 
