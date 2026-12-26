@@ -37,6 +37,34 @@ func TestNormalizeTagsPlainNumberAndMissing(t *testing.T) {
 	}
 }
 
+func TestNormalizeTagsTrackAndDiscAliasesAcrossContainers(t *testing.T) {
+	cases := []struct {
+		name                   string
+		raw                    map[string]string
+		track, total, disc, dt string
+	}{
+		{"m4a track 1/11", map[string]string{"track": "1/11"}, "1", "11", "", ""},
+		{"mp3 tracknumber 2/9", map[string]string{"tracknumber": "2/9"}, "2", "9", "", ""},
+		{"mp3 TRACKNUMBER plain", map[string]string{"TRACKNUMBER": "5"}, "5", "", "", ""},
+		{"flac track 7/10 disc 2/2", map[string]string{"track": "7/10", "disc": "2/2"}, "7", "10", "2", "2"},
+		{"flac discnumber 2/3", map[string]string{"track": "7/10", "discnumber": "2/3"}, "7", "10", "2", "3"},
+		{"track preferred over tracknumber", map[string]string{"track": "1/9", "tracknumber": "8/9"}, "1", "9", "", ""},
+	}
+	for _, c := range cases {
+		got := NormalizeTags(c.raw)
+		if got.Track != c.track || got.TrackTotal != c.total || got.Disc != c.disc || got.DiscTotal != c.dt {
+			t.Fatalf("%s: raw=%v normalized track=%q/%q disc=%q/%q, want %q/%q %q/%q",
+				c.name, c.raw, got.Track, got.TrackTotal, got.Disc, got.DiscTotal, c.track, c.total, c.disc, c.dt)
+		}
+	}
+	// Raw tags remain untouched so the original spelling is auditable.
+	raw := map[string]string{"tracknumber": "2/9"}
+	_ = NormalizeTags(raw)
+	if raw["tracknumber"] != "2/9" {
+		t.Fatalf("raw tags mutated: %v", raw)
+	}
+}
+
 func TestMissingFirstBatch(t *testing.T) {
 	got := MissingFirstBatch(Tags{Title: "T", Artist: "A", Album: "", Track: "1", Date: ""})
 	want := []TagField{TagAlbum, TagDate}

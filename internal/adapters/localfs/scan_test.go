@@ -209,3 +209,43 @@ func TestScanAlbumCanceledContextReturnsError(t *testing.T) {
 		t.Fatalf("canceled scan error = %v, want context.Canceled", err)
 	}
 }
+
+// cancelingProber cancels the context while probing (simulating a user cancel
+// or timeout that arrives during ffprobe execution).
+type cancelingProber struct {
+	cancel context.CancelFunc
+	err    error
+	calls  int
+}
+
+func (c *cancelingProber) Probe(_ context.Context, _ string) (core.TagProbeResult, error) {
+	c.calls++
+	c.cancel()
+	return core.TagProbeResult{}, c.err
+}
+
+func TestScanAlbumCancelDuringProbeReturnsContextError(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "01 - a.m4a"), "a")
+	writeFile(t, filepath.Join(dir, "02 - b.m4a"), "b")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &cancelingProber{cancel: cancel, err: errors.New("signal: killed")}
+	_, err := ScanAlbum(ctx, dir, p)
+	if err == nil {
+		t.Fatal("ScanAlbum returned nil after context was canceled during Probe")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled wrapped", err)
+	}
+	if p.calls != 1 {
+		t.Fatalf("prober calls = %d, want 1 (stop immediately after cancellation)", p.calls)
+	}
+
+	// Even if the prober reports a nil error, a canceled context must abort.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	p2 := &cancelingProber{cancel: cancel2, err: nil}
+	if _, err := ScanAlbum(ctx2, dir, p2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("nil probe error with canceled ctx: err = %v, want context.Canceled", err)
+	}
+}
