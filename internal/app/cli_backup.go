@@ -1,0 +1,133 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Miro-san/musiclib/internal/storage"
+)
+
+// RunBackup implements `musiclib backup --db <path> [--out <backup.db>] [--json]`.
+// When --out is omitted it writes to <db dir>/backups/musiclib-v<ver>-<UTC>.db
+// (failing closed if backups/ does not exist; never overwrites).
+func RunBackup(args []string, stdout, stderr io.Writer) int {
+	stdout, stderr = nonNil(stdout), nonNil(stderr)
+	fs := newFlagSet("backup", stderr)
+	var dbPath, outPath string
+	var asJSON bool
+	fs.StringVar(&dbPath, "db", "", "existing ledger SQLite database path")
+	fs.StringVar(&outPath, "out", "", "new backup file path (defaults to <db dir>/backups/musiclib-v<N>-<UTC>.db)")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib backup --db <库> [--out <新备份.db>] [--json]", ExitUsage)
+	}
+	ctx := context.Background()
+	db, err := openExistingLedgerDB(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	dest := strings.TrimSpace(outPath)
+	if dest == "" {
+		ver, err := storage.SchemaVersion(ctx, db)
+		if err != nil {
+			return mapLedgerError(stderr, asJSON, err)
+		}
+		backupDir := storage.DefaultBackupDir(dbPath)
+		info, err := os.Stat(backupDir)
+		if err != nil || !info.IsDir() {
+			return writeCLIError(stderr, asJSON, "BACKUP_DIR_MISSING",
+				fmt.Sprintf("默认备份目录不存在或不是目录: %s", backupDir),
+				"请先创建该目录，或显式传入 --out <新路径>", ExitRuntime)
+		}
+		dest = filepath.Join(backupDir, storage.BackupFileName(ver, time.Now()))
+	}
+
+	info, err := storage.Backup(ctx, db, dest)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		cleanupErr := ""
+		if info.CleanupError != nil {
+			cleanupErr = info.CleanupError.Error()
+		}
+		_ = writeJSON(stdout, struct {
+			Path          string `json:"path"`
+			SchemaVersion int    `json:"schema_version"`
+			SHA256        string `json:"sha256"`
+			SizeBytes     int64  `json:"size_bytes"`
+			CleanupError  string `json:"cleanup_error,omitempty"`
+		}{
+			Path:          info.Path,
+			SchemaVersion: info.SchemaVersion,
+			SHA256:        info.SHA256,
+			SizeBytes:     info.SizeBytes,
+			CleanupError:  cleanupErr,
+		})
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "备份完成并校验通过: %s\n  schema_version=%d ｜ 大小=%d 字节 ｜ SHA-256=%s\n",
+		info.Path, info.SchemaVersion, info.SizeBytes, info.SHA256)
+	if info.CleanupError != nil {
+		fmt.Fprintf(stderr, "警告: 备份本身有效，但临时目录清理失败: %v\n", info.CleanupError)
+	}
+	return ExitOK
+}
+
+// RunRestore implements `musiclib restore --backup <backup.db> --out <new-db> [--json]`.
+// Always restores to a brand-new path and verifies integrity, schema and contents.
+func RunRestore(args []string, stdout, stderr io.Writer) int {
+	stdout, stderr = nonNil(stdout), nonNil(stderr)
+	fs := newFlagSet("restore", stderr)
+	var backupPath, outPath string
+	var asJSON bool
+	fs.StringVar(&backupPath, "backup", "", "existing backup SQLite file")
+	fs.StringVar(&outPath, "out", "", "new destination database path (never overwrites)")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib restore --backup <备份.db> --out <新库.db> [--json]", ExitUsage)
+	}
+	backupPath = strings.TrimSpace(backupPath)
+	outPath = strings.TrimSpace(outPath)
+	if backupPath == "" || outPath == "" {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--backup and --out are required", "用法: musiclib restore --backup <备份.db> --out <新库.db> [--json]", ExitUsage)
+	}
+
+	info, err := storage.Restore(context.Background(), backupPath, outPath, storage.SchemaVersionRange{
+		Min: 1,
+		Max: storage.LatestSchemaVersion,
+	})
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, struct {
+			Path          string `json:"path"`
+			SchemaVersion int    `json:"schema_version"`
+			SHA256        string `json:"sha256"`
+			SizeBytes     int64  `json:"size_bytes"`
+		}{
+			Path:          info.Path,
+			SchemaVersion: info.SchemaVersion,
+			SHA256:        info.SHA256,
+			SizeBytes:     info.SizeBytes,
+		})
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "恢复完成并校验通过: %s\n  schema_version=%d ｜ 大小=%d 字节 ｜ SHA-256=%s\n",
+		info.Path, info.SchemaVersion, info.SizeBytes, info.SHA256)
+	return ExitOK
+}
