@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   fetchCollection,
   fetchItem,
+  PAGE_SIZE,
   type CollectionItemSummary,
   type CollectionListResponse,
   type ItemDetail,
@@ -100,18 +101,62 @@ function ListView({ navigate }: { navigate: (to: string) => void }) {
   const [kind, setKind] = useState<KindFilter>('')
   const [state, setState] = useState<Load<CollectionListResponse>>({ status: 'loading' })
   const [reloadKey, setReloadKey] = useState(0)
+  const [moreLoading, setMoreLoading] = useState(false)
+  const [moreError, setMoreError] = useState<string | null>(null)
+  // 每次筛选/重试都开启新一代请求；旧请求（含“加载更多”）返回时自动作废。
+  const generationRef = useRef(0)
+  const moreControllerRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
+    const generation = ++generationRef.current
+    moreControllerRef.current?.abort()
+    moreControllerRef.current = null
     const controller = new AbortController()
     setState({ status: 'loading' })
-    fetchCollection(kind, controller.signal)
-      .then((data) => setState({ status: 'ok', data }))
+    setMoreLoading(false)
+    setMoreError(null)
+    fetchCollection(kind, 1, controller.signal)
+      .then((data) => {
+        if (generationRef.current !== generation) return
+        setState({ status: 'ok', data })
+      })
       .catch((err: unknown) => {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || generationRef.current !== generation) return
         setState({ status: 'error', message: err instanceof Error ? err.message : '加载失败' })
       })
     return () => controller.abort()
   }, [kind, reloadKey])
+
+  const loadMore = () => {
+    if (state.status !== 'ok' || moreLoading) return
+    const { page } = state.data
+    if (page.number >= page.total_pages) return
+    const generation = generationRef.current
+    const controller = new AbortController()
+    moreControllerRef.current?.abort()
+    moreControllerRef.current = controller
+    setMoreLoading(true)
+    setMoreError(null)
+    fetchCollection(kind, page.number + 1, controller.signal)
+      .then((next) => {
+        if (generationRef.current !== generation || controller.signal.aborted) return
+        setState((prev) => {
+          if (prev.status !== 'ok') return prev
+          const seen = new Set(prev.data.items.map((i) => i.collection_item_id))
+          const fresh = next.items.filter((i) => !seen.has(i.collection_item_id))
+          return {
+            status: 'ok',
+            data: { items: [...prev.data.items, ...fresh], page: next.page, counts: next.counts },
+          }
+        })
+        setMoreLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (generationRef.current !== generation || controller.signal.aborted) return
+        setMoreLoading(false)
+        setMoreError(err instanceof Error ? err.message : '加载失败')
+      })
+  }
 
   const filters: { value: KindFilter; label: string }[] = [
     { value: '', label: '全部' },
@@ -168,7 +213,66 @@ function ListView({ navigate }: { navigate: (to: string) => void }) {
           ))}
         </div>
       )}
+      {state.status === 'ok' && state.data.items.length > 0 && (
+        <LoadMoreArea
+          shown={state.data.items.length}
+          page={state.data.page}
+          loading={moreLoading}
+          error={moreError}
+          onLoadMore={loadMore}
+        />
+      )}
     </section>
+  )
+}
+
+function LoadMoreArea({
+  shown,
+  page,
+  loading,
+  error,
+  onLoadMore,
+}: {
+  shown: number
+  page: CollectionListResponse['page']
+  loading: boolean
+  error: string | null
+  onLoadMore: () => void
+}) {
+  const total = page.total_items
+  const hasMore = page.number < page.total_pages
+  if (!hasMore) {
+    // 超过一页时明确告知已到末尾，避免误以为还有收藏没显示。
+    if (total > PAGE_SIZE) {
+      return (
+        <p className="shown-count shown-all" data-testid="shown-all">
+          已显示全部 {shown} 张
+        </p>
+      )
+    }
+    return null
+  }
+  const remaining = Math.max(total - shown, 0)
+  return (
+    <div className="load-more" data-testid="load-more">
+      <p className="shown-count" data-testid="shown-count">
+        已显示 {shown} / 共 {total} 张
+      </p>
+      {error && (
+        <p className="load-more-error" role="alert">
+          加载失败：{error}
+        </p>
+      )}
+      <button
+        type="button"
+        className="load-more-button"
+        onClick={onLoadMore}
+        disabled={loading}
+        aria-busy={loading}
+      >
+        {loading ? '加载中…' : error ? '重试加载' : `加载更多（还有 ${remaining} 张）`}
+      </button>
+    </div>
   )
 }
 

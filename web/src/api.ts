@@ -109,8 +109,14 @@ async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T
 }
 
-export function fetchCollection(kind: KindFilter, signal?: AbortSignal): Promise<CollectionListResponse> {
-  const params = new URLSearchParams({ page: '1', page_size: '20' })
+export const PAGE_SIZE = 20
+
+export function fetchCollection(
+  kind: KindFilter,
+  page = 1,
+  signal?: AbortSignal,
+): Promise<CollectionListResponse> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) })
   if (kind) params.set('kind', kind)
   return getJSON<CollectionListResponse>(`/api/v1/collection?${params.toString()}`, signal)
 }

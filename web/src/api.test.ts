@@ -22,6 +22,10 @@ describe('API 客户端', () => {
     expect(String((fn as unknown as { mock: { calls: unknown[][] } }).mock.calls[1][0])).toBe(
       '/api/v1/collection?page=1&page_size=20',
     )
+    await fetchCollection('digital', 3)
+    expect(String((fn as unknown as { mock: { calls: unknown[][] } }).mock.calls[2][0])).toBe(
+      '/api/v1/collection?page=3&page_size=20&kind=digital',
+    )
   })
 
   it('fetchItem 编码 id 并返回详情', async () => {

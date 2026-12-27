@@ -1,6 +1,6 @@
 # MusicLib Gallery Web（只读前端）
 
-最小 React + TypeScript + Vite 单页应用：移动优先的收藏墙、详情页、实体/数字筛选、pending 徽标、占位封面、空/加载/错误状态。
+最小 React + TypeScript + Vite 单页应用：移动优先的收藏墙（分页“加载更多”，首屏 20 件）、详情页、实体/数字筛选、pending 徽标、占位封面、空/加载/错误状态。
 
 - **只读**：没有写库、改标签、删除或审批入口；只调用 Go API 的 `GET /api/v1/*`。
 - **不复制业务规则**：计数、状态、校验全部由 Go 返回；前端只展示、只做交互。
@@ -27,7 +27,7 @@ go run ./cmd/musiclib serve --db /path/to/catalog.db --web-dir web/dist
 
 ## 路由
 
-- `/` → 收藏墙（`GET /api/v1/collection?page=1&page_size=20[&kind=physical|digital]`）
+- `/` → 收藏墙（`GET /api/v1/collection?page=<n>&page_size=20[&kind=physical|digital]`；首屏加载第 1 页，按钮“加载更多”按页追加，切换筛选重置到第 1 页）
 - `/items/{collection_item_id}` → 详情（`GET /api/v1/collection/{id}`）
 - 其余路径由 Go 静态托管回退 `index.html`；API 路径不会回退
 
@@ -52,7 +52,7 @@ go run ./cmd/musiclib serve --db /path/to/catalog.db --web-dir web/dist
 
 ## 已知限制
 
-- 列表只取第 1 页（page_size=20）；分页控件留给后续任务卡（API 已支持 page/page_size）。
+- 分页为按钮式“加载更多”（每次追加一页 20 件，非无限滚动）；已加载项跨页去重，下一页失败时保留已显示卡片并可重试。
 - 封面是确定性渐变占位图（无图片文件/无网络请求）；真实封面在后续切片设计前不实现。
 - 暂无 PWA、离线、播放器、写操作（编辑/标签/箱子/扫码均未授权）。
 - 移动端尚未在真机/局域网验证（局域网与手机访问仍未授权，仅本机回环）。
