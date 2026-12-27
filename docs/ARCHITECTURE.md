@@ -28,7 +28,7 @@ flowchart TD
 | `internal/core` | 内核领域类型与不变量规则（纯函数） | 任何 IO / DB / 网络 / 外部进程；展示文案；import storage / adapters / branches |
 | `internal/storage` | SQLite：迁移、事务、幂等 `RunIdempotent`、备份/恢复、只读查询、结构约束（FK / CHECK / 追加式触发器） | 自行裁决业务规则（业务语义必须在 core 有规则与测试） |
 | `internal/app` | 内核应用服务（组合 core 规则 + storage）；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe |
-| `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（目标结构，T1 起建立） | 直接写内核表（必须调用内核应用服务） |
+| `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（已建 `internal/branches/archive`） | 直接写内核表（必须调用内核应用服务） |
 | `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决 |
 | `internal/architecture` | 依赖门禁测试 | — |
 
@@ -46,8 +46,8 @@ flowchart TD
 | # | 问题 | 何时还 | 状态 |
 | --- | --- | --- | --- |
 | TD-1 | 展示/Shell 函数在 core | — | 已还（`RenderPlanSummary`、`ShellQuote` 已迁至 app） |
-| TD-1b | core 仍有中文展示文案与中文错误信息（`matchedViaCN`、`releaseStatusCN`、`Err*`） | 随 T1 | 未还 |
-| TD-2 | `internal/core/proposal.go`（约 1,000 行）主要是归档分支逻辑 | ROADMAP T1，内核 v1 之前 | 未还 |
+| TD-1b | core 仍有中文展示文案与中文错误信息（`matchedViaCN`、`releaseStatusCN`、`Err*`） | — | 已还（T1） |
+| TD-2 | `internal/core/proposal.go`（约 1,000 行）主要是归档分支逻辑 | — | 已还（T1：迁至 `internal/branches/archive`） |
 | TD-3 | 缺自动化依赖门禁 | — | 已还 |
 | TD-4 | 业务不变量部分只在 SQL 触发器中，core 无对应规则 | 内核 v1（K-1） | 未还 |
 | TD-5 | module path 仍为占位 `example.com/musiclib` | ROADMAP T3 | 未还 |

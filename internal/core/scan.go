@@ -132,6 +132,13 @@ var firstBatchFields = map[string]bool{
 	"title": true, "artist": true, "album": true, "track": true, "date": true,
 }
 
+// IsFirstBatchTagAlias reports whether rawKey (trimmed, case-insensitive)
+// maps to one of the first-batch whitelist fields via tagFieldAliases.
+func IsFirstBatchTagAlias(rawKey string) bool {
+	canon := tagAliasToField[strings.ToLower(strings.TrimSpace(rawKey))]
+	return firstBatchFields[canon]
+}
+
 func first(folded map[string]string, field string) string {
 	for _, n := range tagFieldAliases[field] {
 		if v := folded[n]; v != "" {

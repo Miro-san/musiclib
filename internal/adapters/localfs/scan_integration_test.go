@@ -13,6 +13,7 @@ import (
 
 	"example.com/musiclib/internal/adapters/ffprobe"
 	"example.com/musiclib/internal/adapters/localfs"
+	"example.com/musiclib/internal/branches/archive"
 	"example.com/musiclib/internal/core"
 	"example.com/musiclib/internal/storage"
 )
@@ -213,18 +214,18 @@ func TestProposalFromRealAlbumFixture(t *testing.T) {
 	}
 	rowsBefore := countRows()
 
-	in := core.ProposalInput{
+	in := archive.ProposalInput{
 		Album:       album,
 		FileHashes:  hashes,
 		ArchiveRoot: "/home/superbrick/music-samples/archive-out",
-		Options:     core.DefaultNamingOptions(),
+		Options:     archive.DefaultNamingOptions(),
 	}
-	p1, err := core.BuildProposal(ctx, in, catalog)
+	p1, err := archive.BuildProposal(ctx, in, catalog)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("BuildProposal #1: %v", err)
 	}
-	p2, err := core.BuildProposal(ctx, in, catalog)
+	p2, err := archive.BuildProposal(ctx, in, catalog)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("BuildProposal #2: %v", err)
@@ -242,10 +243,10 @@ func TestProposalFromRealAlbumFixture(t *testing.T) {
 	if len(p1.Tracks) != 11 {
 		t.Fatalf("proposal tracks = %d, want 11", len(p1.Tracks))
 	}
-	if p1.Status != core.ProposalReady {
+	if p1.Status != archive.ProposalReady {
 		t.Fatalf("proposal status = %q, want ready_for_approval (fixture tags are complete)", p1.Status)
 	}
-	if p1.Identity.Status != core.StatusNewCandidate || p1.Identity.Artist.Status != core.StatusNewCandidate {
+	if p1.Identity.Status != archive.StatusNewCandidate || p1.Identity.Artist.Status != archive.StatusNewCandidate {
 		t.Fatalf("identity status = %+v (empty catalog must give new_candidate)", p1.Identity)
 	}
 	if len(p1.Conflicts) != 0 || len(p1.PendingQuestions) != 0 {
@@ -264,7 +265,7 @@ func TestProposalFromRealAlbumFixture(t *testing.T) {
 		t.Fatalf("track9 target = %q", p1.Tracks[9].TargetPath)
 	}
 	for _, tr := range p1.Tracks {
-		if tr.Status != core.StatusNewCandidate {
+		if tr.Status != archive.StatusNewCandidate {
 			t.Fatalf("track %s status = %q, want new_candidate", tr.FileName, tr.Status)
 		}
 		if len(tr.PendingQuestions) != 0 {

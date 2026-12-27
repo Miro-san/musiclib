@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"example.com/musiclib/internal/adapters/localfs"
-	"example.com/musiclib/internal/core"
+	"example.com/musiclib/internal/branches/archive"
 )
 
 // ApplyOptions are the CLI flags for `musiclib apply` (R-003a).
@@ -56,7 +56,7 @@ func parseApplyFlags(args []string, stderr io.Writer) (ApplyOptions, error) {
 	return o, nil
 }
 
-func verifySources(albumDir string, sources []core.SourceFile) []string {
+func verifySources(albumDir string, sources []archive.SourceFile) []string {
 	var errs []string
 	for _, s := range sources {
 		if s.FileName == "" || filepath.Base(s.FileName) != s.FileName || s.FileName == "." || s.FileName == ".." {
@@ -85,9 +85,9 @@ func verifySources(albumDir string, sources []core.SourceFile) []string {
 	return errs
 }
 
-func applicationBlockers(p core.Proposal) []string {
+func applicationBlockers(p archive.Proposal) []string {
 	var b []string
-	if p.Status != core.ProposalReady {
+	if p.Status != archive.ProposalReady {
 		b = append(b, fmt.Sprintf("提案整体状态为 %s（需要 ready_for_approval）", p.Status))
 	}
 	if len(p.Tracks) == 0 {
@@ -107,7 +107,7 @@ func applicationBlockers(p core.Proposal) []string {
 		b = append(b, fmt.Sprintf("待确认[%s]: %s", scope, q.Question))
 	}
 	for _, tr := range p.Tracks {
-		if tr.Status == core.StatusNeedsReview {
+		if tr.Status == archive.StatusNeedsReview {
 			b = append(b, fmt.Sprintf("曲目 %s 状态为 needs_review", tr.FileName))
 		}
 	}
@@ -135,7 +135,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "错误: 无法读取提案文件 %q: %v\n未写入任何内容。\n", opts.PlanPath, err)
 		return ExitValidation
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
@@ -161,7 +161,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 		return ExitOK
 	}
 
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		fmt.Fprintf(stderr, "错误: 提案完整性校验失败：%v\n未写入任何内容。\n", err)
 		return ExitValidation
 	}
@@ -183,7 +183,7 @@ func RunApply(args []string, stdout, stderr io.Writer) int {
 	problems = append(problems, verifySources(p.AlbumDir, p.Sources)...)
 	var targets []string
 	for _, tr := range p.Tracks {
-		if err := core.ValidateRelativeTarget(tr.TargetPath); err != nil {
+		if err := localfs.ValidateRelativeTarget(tr.TargetPath); err != nil {
 			problems = append(problems, fmt.Sprintf("曲目 %s 的目标路径不安全（%s）: %q", CleanText(tr.FileName), err.Error(), CleanText(tr.TargetPath)))
 			continue
 		}

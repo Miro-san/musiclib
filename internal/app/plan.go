@@ -13,6 +13,7 @@ import (
 
 	"example.com/musiclib/internal/adapters/ffprobe"
 	"example.com/musiclib/internal/adapters/localfs"
+	"example.com/musiclib/internal/branches/archive"
 	"example.com/musiclib/internal/core"
 	"example.com/musiclib/internal/storage"
 )
@@ -53,7 +54,7 @@ func parsePlanFlags(args []string, stderr io.Writer) (PlanOptions, error) {
 	fs.StringVar(&o.Dir, "dir", "", "album directory to scan (read-only)")
 	fs.StringVar(&o.DBPath, "db", "", "existing cleanly-closed catalog SQLite database (read-only; omit for an empty catalog)")
 	fs.StringVar(&o.ArchiveRoot, "archive-root", "", "archive root directory (used for conflict preview; never created)")
-	fs.StringVar(&o.Template, "template", "", "naming template override (default: "+core.DefaultNamingTemplate+")")
+	fs.StringVar(&o.Template, "template", "", "naming template override (default: "+archive.DefaultNamingTemplate+")")
 	fs.StringVar(&o.ChooseReleaseID, "choose-release", "", "explicitly choose a release candidate ID from the listed album-level candidates")
 	fs.StringVar(&o.OutPath, "out", "", "write the structured proposal JSON to this new file (never overwrites)")
 	fs.BoolVar(&o.JSON, "json", false, "print proposal JSON (instead of the Chinese summary) to stdout")
@@ -280,12 +281,12 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 		return ExitRuntime
 	}
 
-	in := core.ProposalInput{
+	in := archive.ProposalInput{
 		Album:           album,
 		FileHashes:      hashes,
 		ArchiveRoot:     opts.ArchiveRoot,
 		ChooseReleaseID: opts.ChooseReleaseID,
-		Options:         core.DefaultNamingOptions(),
+		Options:         archive.DefaultNamingOptions(),
 	}
 	if opts.Template != "" {
 		in.Options.Template = opts.Template
@@ -304,13 +305,13 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	p, err := core.BuildProposal(ctx, in, catalog)
+	p, err := archive.BuildProposal(ctx, in, catalog)
 	if err != nil {
 		switch {
-		case errors.Is(err, core.ErrInvalidTemplate), errors.Is(err, core.ErrInvalidChooseRelease):
+		case errors.Is(err, archive.ErrInvalidTemplate), errors.Is(err, archive.ErrInvalidChooseRelease):
 			fmt.Fprintf(stderr, "参数错误: %v\n", err)
 			return ExitUsage
-		case errors.Is(err, core.ErrMissingFileHash):
+		case errors.Is(err, archive.ErrMissingFileHash):
 			fmt.Fprintf(stderr, "环境错误: %v\n", err)
 			return ExitRuntime
 		default:

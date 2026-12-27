@@ -1,8 +1,8 @@
-package core
+package localfs
 
 import (
 	"errors"
-	"path"
+	pathpkg "path"
 	"path/filepath"
 	"strings"
 )
@@ -31,9 +31,19 @@ func ValidateRelativeTarget(p string) error {
 			return errors.New("目标路径不得包含 ..（禁止越出归档根目录）")
 		}
 	}
-	cleaned := path.Clean(p)
+	cleaned := pathpkg.Clean(p)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return errors.New("目标路径规范化后无效")
 	}
 	return nil
+}
+
+// CanonicalTargetPath normalizes a relative target path for collision checks:
+// forward slashes, cleaned, no leading "./", case-folded (conservative for
+// case-insensitive archive filesystems).
+func CanonicalTargetPath(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	p = pathpkg.Clean(p)
+	p = strings.TrimPrefix(p, "./")
+	return strings.ToLower(p)
 }

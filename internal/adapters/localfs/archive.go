@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"example.com/musiclib/internal/core"
 )
 
 var (
@@ -124,7 +122,7 @@ func ListArchiveEntries(root string) ([]string, error) {
 // Each target is validated as a safe relative path (no absolute path, no "..",
 // no backslash) and resolved component by component:
 //
-//   - components are compared case-insensitively (core.CanonicalTargetPath),
+//   - components are compared case-insensitively (CanonicalTargetPath),
 //     so a target differing only by case from an existing entry conflicts;
 //   - an existing file, directory or symlink at any target prefix conflicts
 //     (a symlink prefix is never followed outside the archive root);
@@ -145,7 +143,7 @@ func CheckArchiveTargets(root string, targets []string) ([]string, error) {
 		if strings.TrimSpace(t) == "" {
 			continue
 		}
-		if err := core.ValidateRelativeTarget(t); err != nil {
+		if err := ValidateRelativeTarget(t); err != nil {
 			return nil, fmt.Errorf("localfs: 目标路径不安全 %q: %v", t, err)
 		}
 		cleaned := path.Clean(t)
@@ -159,10 +157,10 @@ func CheckArchiveTargets(root string, targets []string) ([]string, error) {
 				}
 				return nil, fmt.Errorf("localfs: 读取归档目录 %q 失败: %w", cur, rerr)
 			}
-			wantCanon := core.CanonicalTargetPath(part)
+			wantCanon := CanonicalTargetPath(part)
 			matchName := ""
 			for _, e := range entries {
-				if core.CanonicalTargetPath(e.Name()) == wantCanon {
+				if CanonicalTargetPath(e.Name()) == wantCanon {
 					matchName = e.Name()
 					break
 				}

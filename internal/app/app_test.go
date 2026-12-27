@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"example.com/musiclib/internal/adapters/localfs"
+	"example.com/musiclib/internal/branches/archive"
 	"example.com/musiclib/internal/core"
 	"example.com/musiclib/internal/storage"
 )
@@ -37,7 +38,7 @@ func (stubProber) Probe(_ context.Context, path string) (core.TagProbeResult, er
 type proposalEnv struct {
 	dir         string
 	root        string
-	proposal    core.Proposal
+	proposal    archive.Proposal
 	proposalWay string
 }
 
@@ -61,20 +62,20 @@ func buildProposalEnv(t *testing.T) proposalEnv {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatalf("mkdir archive root: %v", err)
 	}
-	in := core.ProposalInput{
+	in := archive.ProposalInput{
 		Album:       album,
 		FileHashes:  hashes,
 		ArchiveRoot: root,
-		Options:     core.DefaultNamingOptions(),
+		Options:     archive.DefaultNamingOptions(),
 	}
-	p, err := core.BuildProposal(context.Background(), in, emptyCatalog{})
+	p, err := archive.BuildProposal(context.Background(), in, emptyCatalog{})
 	if err != nil {
 		t.Fatalf("BuildProposal: %v", err)
 	}
 	return writeProposal(t, p, dir, root)
 }
 
-func writeProposal(t *testing.T, p core.Proposal, dir, root string) proposalEnv {
+func writeProposal(t *testing.T, p archive.Proposal, dir, root string) proposalEnv {
 	t.Helper()
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -296,7 +297,7 @@ func TestApplyNeedsReviewRefusedExit3(t *testing.T) {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	p, err := core.BuildProposal(context.Background(), core.ProposalInput{Album: album, FileHashes: hashes, ArchiveRoot: root, Options: core.DefaultNamingOptions()}, emptyCatalog{})
+	p, err := archive.BuildProposal(context.Background(), archive.ProposalInput{Album: album, FileHashes: hashes, ArchiveRoot: root, Options: archive.DefaultNamingOptions()}, emptyCatalog{})
 	if err != nil {
 		t.Fatalf("BuildProposal: %v", err)
 	}
@@ -405,14 +406,14 @@ func TestPlanAndApplyRealAlbumCLIFlow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read proposal file: %v", err)
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("unmarshal proposal: %v", err)
 	}
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		t.Fatalf("proposal hash verification: %v", err)
 	}
-	if p.Status != core.ProposalReady || len(p.Tracks) == 0 || len(p.Sources) < len(p.Tracks) {
+	if p.Status != archive.ProposalReady || len(p.Tracks) == 0 || len(p.Sources) < len(p.Tracks) {
 		t.Fatalf("proposal status/tracks/sources = %q/%d/%d", p.Status, len(p.Tracks), len(p.Sources))
 	}
 	if !strings.Contains(out, fmt.Sprintf("逐文件审阅（%d）", len(p.Tracks))) {
@@ -435,11 +436,11 @@ func TestPlanAndApplyRealAlbumCLIFlow(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("plan --json exit = %d stderr=%s", code, errOut)
 	}
-	var pj core.Proposal
+	var pj archive.Proposal
 	if err := json.Unmarshal([]byte(out), &pj); err != nil {
 		t.Fatalf("plan --json output is not JSON: %v\n%s", err, out)
 	}
-	if err := core.VerifyProposalHash(pj); err != nil {
+	if err := archive.VerifyProposalHash(pj); err != nil {
 		t.Fatalf("plan --json hash: %v", err)
 	}
 }
@@ -510,11 +511,11 @@ func TestPlanChooseReleaseThenApproveRealAlbum(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read p2: %v", err)
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("unmarshal p2: %v", err)
 	}
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		t.Fatalf("p2 hash: %v", err)
 	}
 	if p.Identity.Release.Selection == nil || p.Identity.Release.Selection.ReleaseID != "r2" {
@@ -621,14 +622,14 @@ func TestPlanSuccessAndOutSafetyWithStubProber(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read proposal: %v", err)
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		t.Fatalf("verify hash: %v", err)
 	}
-	if p.Status != core.ProposalReady || len(p.Tracks) != 2 {
+	if p.Status != archive.ProposalReady || len(p.Tracks) != 2 {
 		t.Fatalf("stub proposal = %q/%d", p.Status, len(p.Tracks))
 	}
 	// Dry-run/approve on the stub proposal works end-to-end without ffprobe.
@@ -683,7 +684,7 @@ func TestPlanSuccessAndOutSafetyWithStubProber(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("plan --json missing root exit=%d stderr=%s", code, errOut)
 	}
-	var pj core.Proposal
+	var pj archive.Proposal
 	if err := json.Unmarshal([]byte(out), &pj); err != nil {
 		t.Fatalf("plan --json output not parseable: %v\n%s", err, out)
 	}
@@ -740,11 +741,11 @@ func TestPlanChooseReleaseAndApproveWithStubProber(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read p2: %v", err)
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("unmarshal p2: %v", err)
 	}
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		t.Fatalf("p2 hash: %v", err)
 	}
 	if p.Identity.Release.Selection == nil || p.Identity.Release.Selection.ReleaseID != "r2" {
@@ -817,9 +818,9 @@ func equalStringSlices(a, b []string) bool {
 func TestApplyRejectsTraversalTargetEvenWithValidHash(t *testing.T) {
 	env := buildProposalEnv(t)
 	p := env.proposal
-	p.Tracks = append([]core.TrackProposal(nil), p.Tracks...)
+	p.Tracks = append([]archive.TrackProposal(nil), p.Tracks...)
 	p.Tracks[0].TargetPath = "../escape/01.m4a"
-	h, err := core.ComputeRequestHash(p)
+	h, err := archive.ComputeRequestHash(p)
 	if err != nil {
 		t.Fatalf("ComputeRequestHash: %v", err)
 	}
@@ -863,7 +864,7 @@ func TestApplySymlinkArchiveRootConflictDetected(t *testing.T) {
 	}
 	p := env.proposal
 	p.ArchiveRoot = linkRoot
-	h, err := core.ComputeRequestHash(p)
+	h, err := archive.ComputeRequestHash(p)
 	if err != nil {
 		t.Fatalf("ComputeRequestHash: %v", err)
 	}
@@ -966,11 +967,11 @@ func TestPlanOutSymlinkAndSpecialPathProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("proposal not written at resolved real path %q: %v", realOut, err)
 	}
-	var p core.Proposal
+	var p archive.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if err := core.VerifyProposalHash(p); err != nil {
+	if err := archive.VerifyProposalHash(p); err != nil {
 		t.Fatalf("hash: %v", err)
 	}
 	quotedOut := ShellQuote(outAlias)
@@ -1068,13 +1069,13 @@ func TestApplyEmptyProposalRefusedExit3(t *testing.T) {
 	if err := os.Mkdir(root, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	p := core.Proposal{
-		SchemaVersion: core.ProposalSchemaVersion,
-		Status:        core.ProposalReady,
+	p := archive.Proposal{
+		SchemaVersion: archive.ProposalSchemaVersion,
+		Status:        archive.ProposalReady,
 		AlbumDir:      dir,
 		ArchiveRoot:   root,
 	}
-	h, err := core.ComputeRequestHash(p)
+	h, err := archive.ComputeRequestHash(p)
 	if err != nil {
 		t.Fatalf("ComputeRequestHash: %v", err)
 	}

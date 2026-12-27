@@ -1,4 +1,4 @@
-package core
+package localfs
 
 import "testing"
 
@@ -29,5 +29,17 @@ func TestValidateRelativeTarget(t *testing.T) {
 		if err := ValidateRelativeTarget(p); err == nil {
 			t.Fatalf("unsafe target %q accepted", p)
 		}
+	}
+}
+
+func TestCanonicalTargetPath(t *testing.T) {
+	if CanonicalTargetPath("./A/B.M4A") != CanonicalTargetPath("a/b.m4a") {
+		t.Fatalf("canonical mismatch: %q vs %q", CanonicalTargetPath("./A/B.M4A"), CanonicalTargetPath("a/b.m4a"))
+	}
+	if CanonicalTargetPath(`a\b.m4a`) != "a/b.m4a" {
+		t.Fatalf("backslash not normalized: %q", CanonicalTargetPath(`a\b.m4a`))
+	}
+	if CanonicalTargetPath("歌手/2021 - 专辑/01 - Song.m4a") != CanonicalTargetPath("歌手/2021 - 专辑/01 - song.m4a") {
+		t.Fatal("failed to fold case")
 	}
 }

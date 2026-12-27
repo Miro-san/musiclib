@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/musiclib/internal/core"
+	"example.com/musiclib/internal/branches/archive"
 )
 
 // CleanText makes user/tag supplied text safe for the single-line review
@@ -47,13 +47,13 @@ func ShellQuote(s string) string {
 
 // statusLabelCN maps proposal statuses to short Chinese labels for the
 // human-readable review summary.
-func statusLabelCN(status core.ProposalStatus) string {
+func statusLabelCN(status archive.ProposalStatus) string {
 	switch status {
-	case core.StatusConfirmed:
+	case archive.StatusConfirmed:
 		return "已匹配/已确认"
-	case core.StatusNewCandidate:
+	case archive.StatusNewCandidate:
 		return "待新建候选（不自动确认）"
-	case core.StatusNeedsReview:
+	case archive.StatusNeedsReview:
 		return "需人工确认"
 	default:
 		return string(status)
@@ -78,7 +78,7 @@ func shortHash(h string) string {
 
 // originalTagValue returns the source (pre-change) value of one whitelist
 // field as shown in the review summary.
-func originalTagValue(field string, tr core.TrackProposal) string {
+func originalTagValue(field string, tr archive.TrackProposal) string {
 	switch field {
 	case "Title":
 		return tr.Identity.Title
@@ -121,7 +121,7 @@ func describeTagChange(old, planned string, present bool) string {
 
 // RenderPlanSummary returns a deterministic, human-readable (Chinese) review
 // summary of a proposal. See RenderPlanSummaryFor.
-func RenderPlanSummary(p core.Proposal) string {
+func RenderPlanSummary(p archive.Proposal) string {
 	return RenderPlanSummaryFor(p, "")
 }
 
@@ -130,11 +130,11 @@ func RenderPlanSummary(p core.Proposal) string {
 // covers identity basis, release candidates and manual selection, per-file
 // source → target paths, planned tag changes, conflicts, pending questions,
 // skipped files and the next step. It never touches filesystem or database.
-func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
+func RenderPlanSummaryFor(p archive.Proposal, planPath string) string {
 	var b strings.Builder
 
 	statusText := "可批准（ready_for_approval）"
-	if p.Status != core.ProposalReady {
+	if p.Status != archive.ProposalReady {
 		statusText = "需人工确认（needs_review，暂不可 apply）"
 	}
 	fmt.Fprintf(&b, "MusicLib 提案 %s  [%s]\n", cleanOrEmpty(p.ProposalID), statusText)
@@ -166,7 +166,7 @@ func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
 	}
 	rel := p.Identity.Release
 	relLabel := statusLabelCN(rel.Status)
-	if rel.Status == core.StatusNewCandidate && ar.Status != core.StatusConfirmed {
+	if rel.Status == archive.StatusNewCandidate && ar.Status != archive.StatusConfirmed {
 		relLabel = "未查库（Artist 未唯一匹配，发行物身份待定）"
 	}
 	fmt.Fprintf(&b, "- 发行物「%s」: %s", orUnknown(rel.Title), relLabel)
@@ -214,12 +214,12 @@ func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
 		}
 	}
 	newArtist := 0
-	if ar.Status == core.StatusNewCandidate {
+	if ar.Status == archive.StatusNewCandidate {
 		newArtist = 1
 	}
 	newReleaseText := "0"
-	if rel.Status == core.StatusNewCandidate {
-		if ar.Status == core.StatusConfirmed {
+	if rel.Status == archive.StatusNewCandidate {
+		if ar.Status == archive.StatusConfirmed {
 			newReleaseText = "1"
 		} else {
 			newReleaseText = "未查库（Artist 未唯一匹配）"
@@ -304,7 +304,7 @@ func RenderPlanSummaryFor(p core.Proposal, planPath string) string {
 		pathArg = ShellQuote(planPath)
 	}
 	fmt.Fprintf(&b, "\n下一步:\n")
-	if p.Status == core.ProposalReady {
+	if p.Status == archive.ProposalReady {
 		fmt.Fprintf(&b, "  核对无误后运行: musiclib apply --plan %s --approve --confirm-hash %s\n", pathArg, ShellQuote(p.RequestHash))
 		fmt.Fprintf(&b, "  （本阶段 apply 仅做审批与验证，不写数据库、不复制文件、不修改标签）\n")
 	} else {

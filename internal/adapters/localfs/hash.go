@@ -27,7 +27,7 @@ func HashFile(path string) (string, error) {
 }
 
 // HashAlbumFiles returns SHA-256 hashes for every cover and audio track in
-// cand, keyed by full path (the same keys used by core.ProposalInput).
+// cand, keyed by full path (the same keys used by archive.ProposalInput).
 // Read-only.
 func HashAlbumFiles(cand core.AlbumCandidate) (map[string]string, error) {
 	out := map[string]string{}

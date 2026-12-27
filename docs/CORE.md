@@ -87,7 +87,7 @@
 | 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询 |
 | 内核 Go 领域类型与不变量规则（K1–K8） | 【目标】尚无；目前只存在于 SQL 与文档 |
 | 内核写命令与 CLI | 【目标】尚无；当前用户无法往账本加一张唱片 |
-| `internal/core/proposal.go` | 【现状·待迁】主要是"数字归档整理"分支逻辑（命名模板、路径、拟写标签），按 [ROADMAP.md](ROADMAP.md) T1 迁出 |
-| core 中的中文展示文案 | 【现状·待迁】`matchedViaCN`、`releaseStatusCN`、中文错误信息，随 T1 移到 app/分支 |
+| `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描类型（`scan.go`）与身份匹配规则（`match.go`） |
+| core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文 |
 | 收藏入库 / 版次确认审计表 | 【待决】旧方案 `collection_claim_decisions` 绑定归档提案（`proposal_id`、`request_hash`），不符合本宪章；需重新设计为与分支无关的裁决记录 |
 | 内部 ID 方案 | 【待决】表为 `TEXT` 主键；UUID v4 为推荐值，尚未正式批准 |

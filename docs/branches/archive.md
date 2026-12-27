@@ -58,8 +58,11 @@ S5 之后本分支需要记录"哪份提案、复制了哪些文件、结果如�
 
 ## 6. 代码位置
 
-- 现在：`internal/core/proposal.go`（大部分属于本分支）、`internal/app/plan.go` / `apply.go` / `summary.go`、`internal/adapters/localfs`、`internal/adapters/ffprobe`。
-- 目标（[ROADMAP.md](../ROADMAP.md) T1）：编排与规则迁到 `internal/branches/archive`；core 只保留与内核相关的身份匹配规则。
+- `internal/branches/archive/`：提案组装、命名模板、标签写入预览、摘要哈希与中文提示（T1 已从 `internal/core` 迁出）。
+- `internal/app/plan.go` / `apply.go` / `summary.go`：CLI 编排与审阅摘要输出。
+- `internal/adapters/localfs/`：只读扫描、哈希、目标路径安全校验（`ValidateRelativeTarget` / `CanonicalTargetPath`）与归档目录冲突检查。
+- `internal/adapters/ffprobe/`：只读标签探测。
+- `internal/core/`：仅提供纯身份匹配规则与扫描领域类型。
 
 ## 7. 测试样本
 

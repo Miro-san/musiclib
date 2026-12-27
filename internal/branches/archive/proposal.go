@@ -1,4 +1,9 @@
-package core
+// Package archive implements Branch B1 (digital archive organization) rules:
+// deterministic proposal building, naming templates, target-path collision
+// detection, planned tag-write previews, Chinese review wording and request
+// hashing. It relies on internal/core for pure identity matching and scan
+// types, and never writes to the database or modifies source files.
+package archive
 
 import (
 	"context"
@@ -7,11 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"example.com/musiclib/internal/adapters/localfs"
+	"example.com/musiclib/internal/core"
 )
 
 // ProposalSchemaVersion identifies the proposal JSON shape. Bump when the
@@ -75,42 +82,8 @@ const (
 	ProposalNeedsReview = "needs_review"
 )
 
-// CatalogReader is the read-only view of existing catalog entities used to
-// match local tags against what is already known. Implementations MUST NOT
-// write to the database.
-type CatalogReader interface {
-	LookupArtist(ctx context.Context, name string) (ArtistLookup, error)
-	LookupRelease(ctx context.Context, title, artistID string) (ReleaseLookup, error)
-}
-
-// ArtistMatch is one existing artist that matches a local tag.
-type ArtistMatch struct {
-	ID            string `json:"id"`
-	CanonicalName string `json:"canonical_name"`
-	DisplayName   string `json:"display_name,omitempty"`
-	MatchedVia    string `json:"matched_via"`
-}
-
-// ArtistLookup is the result of looking up a local artist name.
-type ArtistLookup struct {
-	Matches []ArtistMatch `json:"matches"`
-}
-
-// ReleaseMatch is one existing release that matches the album tag.
-type ReleaseMatch struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	ReleaseYear int    `json:"release_year,omitempty"`
-	Status      string `json:"status,omitempty"`
-}
-
-// ReleaseLookup is the result of looking up an album title for an artist.
-type ReleaseLookup struct {
-	Matches []ReleaseMatch `json:"matches"`
-}
-
 // NamingOptions configures target-path rendering (Q-B draft defaults; D3–D5
-// are still pending Copilot confirmation and may change).
+// are still pending confirmation and may change).
 type NamingOptions struct {
 	Template      string
 	UnknownText   string
@@ -129,7 +102,7 @@ func DefaultNamingOptions() NamingOptions {
 // ProposalInput is everything BuildProposal needs. It is read-only input data
 // gathered by callers (scan result, file hashes, existing targets).
 type ProposalInput struct {
-	Album AlbumCandidate
+	Album core.AlbumCandidate
 	// FileHashes maps full file path -> lowercase hex SHA-256. Every track and
 	// every cover must be present.
 	FileHashes map[string]string
@@ -164,13 +137,13 @@ type TagWrite struct {
 
 // ArtistIdentity describes how the album artist was resolved.
 type ArtistIdentity struct {
-	Status          ProposalStatus `json:"status"`
-	TagValue        string         `json:"tag_value"`
-	EffectiveName   string         `json:"effective_name"`
-	MatchedID       string         `json:"matched_id,omitempty"`
-	DisplayNameUsed bool           `json:"display_name_used"`
-	Matches         []ArtistMatch  `json:"matches,omitempty"`
-	Basis           []string       `json:"basis"`
+	Status          ProposalStatus     `json:"status"`
+	TagValue        string             `json:"tag_value"`
+	EffectiveName   string             `json:"effective_name"`
+	MatchedID       string             `json:"matched_id,omitempty"`
+	DisplayNameUsed bool               `json:"display_name_used"`
+	Matches         []core.ArtistMatch `json:"matches,omitempty"`
+	Basis           []string           `json:"basis"`
 }
 
 // ReleaseSelection records an explicit human choice of a release candidate.
@@ -191,12 +164,12 @@ type ReleaseSelection struct {
 // (recorded in Selection). Otherwise the status stays needs_review with
 // candidates and reasons kept for a human.
 type ReleaseIdentity struct {
-	Status    ProposalStatus    `json:"status"`
-	Title     string            `json:"title"`
-	MatchedID string            `json:"matched_id,omitempty"`
-	Matches   []ReleaseMatch    `json:"matches,omitempty"`
-	Selection *ReleaseSelection `json:"selection,omitempty"`
-	Basis     []string          `json:"basis"`
+	Status    ProposalStatus      `json:"status"`
+	Title     string              `json:"title"`
+	MatchedID string              `json:"matched_id,omitempty"`
+	Matches   []core.ReleaseMatch `json:"matches,omitempty"`
+	Selection *ReleaseSelection   `json:"selection,omitempty"`
+	Basis     []string            `json:"basis"`
 }
 
 // AlbumIdentity is the album-level identity summary.
@@ -238,47 +211,43 @@ type PendingQuestion struct {
 
 // TrackProposal is the proposal for one audio file.
 type TrackProposal struct {
-	FileName         string         `json:"file_name"`
-	SizeBytes        int64          `json:"size_bytes"`
-	SourceSHA256     string         `json:"source_sha256"`
-	Status           ProposalStatus `json:"status"`
-	MissingFields    []TagField     `json:"missing_fields,omitempty"`
-	ProbeError       string         `json:"probe_error,omitempty"`
-	Identity         TrackIdentity  `json:"identity"`
-	TargetPath       string         `json:"target_path"`
-	TagWrites        []TagWrite     `json:"tag_writes"`
-	PreservedTagKeys []string       `json:"preserved_tag_keys"`
-	PendingQuestions []string       `json:"pending_questions,omitempty"`
+	FileName         string          `json:"file_name"`
+	SizeBytes        int64           `json:"size_bytes"`
+	SourceSHA256     string          `json:"source_sha256"`
+	Status           ProposalStatus  `json:"status"`
+	MissingFields    []core.TagField `json:"missing_fields,omitempty"`
+	ProbeError       string          `json:"probe_error,omitempty"`
+	Identity         TrackIdentity   `json:"identity"`
+	TargetPath       string          `json:"target_path"`
+	TagWrites        []TagWrite      `json:"tag_writes"`
+	PreservedTagKeys []string        `json:"preserved_tag_keys"`
+	PendingQuestions []string        `json:"pending_questions,omitempty"`
 }
 
 // Proposal is the single reviewable JSON object (Q-F). It is produced without
 // any database write, file copy or tag modification.
 type Proposal struct {
-	SchemaVersion    string            `json:"schema_version"`
-	ProposalID       string            `json:"proposal_id"`
-	RequestHash      string            `json:"request_hash"`
-	AlbumDir         string            `json:"album_dir"`
-	ArchiveRoot      string            `json:"archive_root,omitempty"`
-	Status           string            `json:"status"`
-	Identity         AlbumIdentity     `json:"identity"`
-	NamingTemplate   string            `json:"naming_template"`
-	Sources          []SourceFile      `json:"sources"`
-	Tracks           []TrackProposal   `json:"tracks"`
-	SkippedFiles     []SkippedFile     `json:"skipped_files,omitempty"`
-	Conflicts        []Conflict        `json:"conflicts"`
-	PendingQuestions []PendingQuestion `json:"pending_questions"`
+	SchemaVersion    string             `json:"schema_version"`
+	ProposalID       string             `json:"proposal_id"`
+	RequestHash      string             `json:"request_hash"`
+	AlbumDir         string             `json:"album_dir"`
+	ArchiveRoot      string             `json:"archive_root,omitempty"`
+	Status           string             `json:"status"`
+	Identity         AlbumIdentity      `json:"identity"`
+	NamingTemplate   string             `json:"naming_template"`
+	Sources          []SourceFile       `json:"sources"`
+	Tracks           []TrackProposal    `json:"tracks"`
+	SkippedFiles     []core.SkippedFile `json:"skipped_files,omitempty"`
+	Conflicts        []Conflict         `json:"conflicts"`
+	PendingQuestions []PendingQuestion  `json:"pending_questions"`
 }
-
-// whitelistKeys are no longer defined here: alias coverage now lives in
-// scan.go's tagFieldAliases so NormalizeTags and preserved-tag filtering share
-// one source of truth (PR #6 review P2).
 
 // BuildProposal builds a deterministic review proposal from a scan result.
 // It never writes to the catalog, never touches files. An error is returned
 // only for configuration/input problems (bad template, missing file hash);
 // review problems (missing tags, ambiguities, conflicts) become statuses,
 // conflicts and pending questions inside the returned proposal.
-func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader) (Proposal, error) {
+func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogReader) (Proposal, error) {
 	if catalog == nil {
 		return Proposal{}, errors.New("proposal: catalog reader is nil")
 	}
@@ -316,7 +285,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	albumTag, albumDistinct := modeValue(albumVals)
 	dateTag, dateDistinct := modeValue(dateVals)
 	aaTag, _ := modeValue(aaVals)
-	year := extractYear(dateTag)
+	year := core.ExtractYear(dateTag)
 
 	var p Proposal
 	p.SchemaVersion = ProposalSchemaVersion
@@ -327,7 +296,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	p.Conflicts = []Conflict{}
 	p.PendingQuestions = []PendingQuestion{}
 	p.Tracks = []TrackProposal{}
-	p.SkippedFiles = append([]SkippedFile(nil), in.Album.Skipped...)
+	p.SkippedFiles = append([]core.SkippedFile(nil), in.Album.Skipped...)
 	sort.SliceStable(p.SkippedFiles, func(i, j int) bool { return p.SkippedFiles[i].FileName < p.SkippedFiles[j].FileName })
 
 	albumQuestions := []string{}
@@ -341,127 +310,99 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		albumQuestions = append(albumQuestions, fmt.Sprintf("多首曲目的 Date 标签不一致（%s）；请确认发行日期", strings.Join(dateDistinct, " / ")))
 	}
 
-	// Artist identity.
-	artistID := ArtistIdentity{TagValue: artistTag, EffectiveName: artistTag, Basis: []string{}}
+	// Artist identity (delegated to pure core rules; localized wording here).
+	artistRes, err := core.ResolveArtist(ctx, artistTag, catalog)
+	if err != nil {
+		return Proposal{}, fmt.Errorf("proposal: %w", err)
+	}
+	artistID := ArtistIdentity{
+		Status:          ProposalStatus(artistRes.Status),
+		TagValue:        artistRes.TagValue,
+		EffectiveName:   artistRes.EffectiveName,
+		MatchedID:       artistRes.MatchedID,
+		DisplayNameUsed: artistRes.DisplayNameUsed,
+		Matches:         artistRes.Matches,
+		Basis:           []string{},
+	}
 	switch {
 	case artistTag == "":
-		artistID.Status = StatusNeedsReview
 		artistID.EffectiveName = opts.UnknownText
 		artistID.Basis = append(artistID.Basis, "本地标签无 Artist，无法查目录库")
 		albumQuestions = append(albumQuestions, "缺少 Artist 标签，无法识别歌手；请补充标签后重新 plan")
+	case len(artistRes.Matches) == 0:
+		artistID.Basis = append(artistID.Basis, "本地标签 Artist="+artistTag+"；目录库无匹配歌手 → 待新建候选（不自动确认）")
+	case len(artistRes.Matches) == 1:
+		m := artistRes.Matches[0]
+		artistID.Basis = append(artistID.Basis, "本地标签 Artist="+artistTag+" 匹配已有歌手 "+m.ID+"（方式："+matchedViaCN(m.MatchedVia)+"）")
+		if artistRes.DisplayNameUsed {
+			artistID.Basis = append(artistID.Basis, "目标路径使用显示名："+m.DisplayName)
+		}
 	default:
-		lookup, err := catalog.LookupArtist(ctx, artistTag)
-		if err != nil {
-			return Proposal{}, fmt.Errorf("proposal: lookup artist %q: %w", artistTag, err)
-		}
-		matches := dedupeAndSortArtistMatches(lookup.Matches)
-		artistID.Matches = matches
-		switch len(matches) {
-		case 0:
-			artistID.Status = StatusNewCandidate
-			artistID.Basis = append(artistID.Basis, "本地标签 Artist="+artistTag+"；目录库无匹配歌手 → 待新建候选（不自动确认）")
-		case 1:
-			artistID.Status = StatusConfirmed
-			artistID.MatchedID = matches[0].ID
-			artistID.Basis = append(artistID.Basis, "本地标签 Artist="+artistTag+" 匹配已有歌手 "+matches[0].ID+"（方式："+matchedViaCN(matches[0].MatchedVia)+"）")
-			if matches[0].DisplayName != "" {
-				artistID.EffectiveName = matches[0].DisplayName
-				artistID.DisplayNameUsed = true
-				artistID.Basis = append(artistID.Basis, "目标路径使用显示名："+matches[0].DisplayName)
-			} else {
-				artistID.EffectiveName = matches[0].CanonicalName
-			}
-		default:
-			artistID.Status = StatusNeedsReview
-			artistID.Basis = append(artistID.Basis, fmt.Sprintf("本地标签 Artist=%q 匹配到 %d 个已有歌手；存在歧义", artistTag, len(matches)))
-			albumQuestions = append(albumQuestions, fmt.Sprintf("Artist %q 匹配到 %d 个已有歌手（%s）；请人工确认或先合并/补充歧义信息", artistTag, len(matches), joinArtistMatches(matches)))
-		}
+		artistID.Basis = append(artistID.Basis, fmt.Sprintf("本地标签 Artist=%q 匹配到 %d 个已有歌手；存在歧义", artistTag, len(artistRes.Matches)))
+		albumQuestions = append(albumQuestions, fmt.Sprintf("Artist %q 匹配到 %d 个已有歌手（%s）；请人工确认或先合并/补充歧义信息", artistTag, len(artistRes.Matches), joinArtistMatches(artistRes.Matches)))
 	}
 
-	// Release identity (only when the artist is an unambiguous existing match).
-	relID := ReleaseIdentity{Title: albumTag, Basis: []string{}}
-	switch {
-	case albumTag == "":
-		if in.ChooseReleaseID != "" {
+	// Release identity (delegated to pure core rules; localized wording here).
+	relRes, err := core.ResolveRelease(ctx, albumTag, year, artistRes, in.ChooseReleaseID, catalog)
+	if err != nil {
+		switch {
+		case errors.Is(err, core.ErrReleaseChoiceMissingTitle):
 			return Proposal{}, fmt.Errorf("%w: 选择发行版本需要 Album 标签（当前无专辑标题，无法查候选）", ErrInvalidChooseRelease)
+		case errors.Is(err, core.ErrReleaseChoiceArtistUnresolved):
+			return Proposal{}, fmt.Errorf("%w: 选择 %q 需要 Artist 已唯一匹配（当前状态 %s）", ErrInvalidChooseRelease, in.ChooseReleaseID, artistID.Status)
+		case errors.Is(err, core.ErrReleaseChoiceNoCandidates):
+			return Proposal{}, fmt.Errorf("%w: 选择 %q 无已有发行物候选（专辑 %q 在目录库中未匹配到发行物）", ErrInvalidChooseRelease, in.ChooseReleaseID, albumTag)
+		case errors.Is(err, core.ErrReleaseChoiceNotFound):
+			candIDs := make([]string, 0, len(relRes.Matches))
+			for _, m := range relRes.Matches {
+				candIDs = append(candIDs, m.ID)
+			}
+			return Proposal{}, fmt.Errorf("%w: 选择 %q 不在专辑级候选列表 [%s] 中", ErrInvalidChooseRelease, in.ChooseReleaseID, strings.Join(candIDs, ", "))
+		case errors.Is(err, core.ErrReleaseChoicePending):
+			return Proposal{}, fmt.Errorf("%w: 候选 %s 状态为 pending_confirmation（待确认记录不可被人工选为已确认版次）", ErrInvalidChooseRelease, relRes.Chosen.ID)
+		default:
+			return Proposal{}, fmt.Errorf("proposal: %w", err)
 		}
-		relID.Status = StatusNeedsReview
+	}
+	relID := ReleaseIdentity{
+		Status:    ProposalStatus(relRes.Status),
+		Title:     relRes.Title,
+		MatchedID: relRes.MatchedID,
+		Matches:   relRes.Matches,
+		Basis:     []string{},
+	}
+	switch relRes.Outcome {
+	case core.ReleaseOutcomeEmptyTitle:
 		relID.Basis = append(relID.Basis, "本地标签无 Album，无法查目录库")
 		albumQuestions = append(albumQuestions, "缺少 Album 标签，无法识别发行物；请补充标签后重新 plan")
-	case artistID.Status != StatusConfirmed:
-		if in.ChooseReleaseID != "" {
-			return Proposal{}, fmt.Errorf("%w: 选择 %q 需要 Artist 已唯一匹配（当前状态 %s）", ErrInvalidChooseRelease, in.ChooseReleaseID, artistID.Status)
-		}
-		relID.Status = StatusNewCandidate
+	case core.ReleaseOutcomeArtistUnresolved:
 		relID.Basis = append(relID.Basis, "Artist 未唯一匹配，跳过发行物查库 → 发行物身份待定（未查库）")
-	default:
-		lookup, err := catalog.LookupRelease(ctx, albumTag, artistID.MatchedID)
-		if err != nil {
-			return Proposal{}, fmt.Errorf("proposal: lookup release %q: %w", albumTag, err)
+	case core.ReleaseOutcomeManualSelected:
+		chosen := relRes.Chosen
+		selBasis := fmt.Sprintf("人工选择发行版本候选 %s（标题=%q，年份=%d，状态=%s），来自 %d 个专辑级候选；仅表示人工选定，本地证据只支持标题+Artist 匹配，未自动确认版次细节",
+			chosen.ID, chosen.Title, chosen.ReleaseYear, releaseStatusCN(chosen.Status), len(relRes.Matches))
+		if relRes.YearMismatch {
+			selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖）", year, chosen.ReleaseYear)
 		}
-		matches := dedupeAndSortReleaseMatches(lookup.Matches)
-		relID.Matches = matches
-		if in.ChooseReleaseID != "" {
-			// Explicit human choice among album-level candidates; recorded in
-			// the proposal (and therefore in request_hash). No audio tag edit
-			// is needed to resolve ambiguity.
-			var chosen *ReleaseMatch
-			candIDs := make([]string, 0, len(matches))
-			for i := range matches {
-				candIDs = append(candIDs, matches[i].ID)
-				if matches[i].ID == in.ChooseReleaseID {
-					chosen = &matches[i]
-				}
-			}
-			if len(matches) == 0 {
-				return Proposal{}, fmt.Errorf("%w: 选择 %q 无已有发行物候选（专辑 %q 在目录库中未匹配到发行物）", ErrInvalidChooseRelease, in.ChooseReleaseID, albumTag)
-			}
-			if chosen == nil {
-				return Proposal{}, fmt.Errorf("%w: 选择 %q 不在专辑级候选列表 [%s] 中", ErrInvalidChooseRelease, in.ChooseReleaseID, strings.Join(candIDs, ", "))
-			}
-			if chosen.Status == "pending_confirmation" {
-				return Proposal{}, fmt.Errorf("%w: 候选 %s 状态为 pending_confirmation（待确认记录不可被人工选为已确认版次）", ErrInvalidChooseRelease, chosen.ID)
-			}
-			selBasis := fmt.Sprintf("人工选择发行版本候选 %s（标题=%q，年份=%d，状态=%s），来自 %d 个专辑级候选；仅表示人工选定，本地证据只支持标题+Artist 匹配，未自动确认版次细节",
-				chosen.ID, chosen.Title, chosen.ReleaseYear, releaseStatusCN(chosen.Status), len(matches))
-			if year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != year {
-				selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖）", year, chosen.ReleaseYear)
-			}
-			relID.Status = StatusConfirmed
-			relID.MatchedID = chosen.ID
-			relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, CandidateCount: len(matches), Basis: []string{selBasis}}
-			relID.Basis = append(relID.Basis, fmt.Sprintf("人工选定发行版本 %s（来自 %d 个专辑级候选；选择记录见 selection，非由本地标签自动推断）", chosen.ID, len(matches)))
-			break
-		}
-		switch len(matches) {
-		case 0:
-			relID.Status = StatusNewCandidate
-			relID.Basis = append(relID.Basis, "专辑级标题+Artist 无已有发行物 → 待新建候选（不自动确认）")
-		case 1:
-			m := matches[0]
-			// Title+artist equality alone only matches at album level; a single
-			// row does not confirm a specific release version. Require
-			// consistent year evidence and a confirmed row (PR #6 review P1).
-			if year != "" && m.ReleaseYear > 0 && strconv.Itoa(m.ReleaseYear) == year && m.Status != "pending_confirmation" {
-				relID.Status = StatusConfirmed
-				relID.MatchedID = m.ID
-				relID.Basis = append(relID.Basis, "专辑级标题+Artist 匹配已有发行物 "+m.ID+"；本地年份 "+year+" 与 release_year 一致 → 版本证据一致")
-			} else {
-				relID.Status = StatusNeedsReview
-				relID.Basis = append(relID.Basis,
-					fmt.Sprintf("专辑级标题+Artist 匹配到 1 个已有发行物 %s，但版本证据不足（本地年份=%q，release_year=%d，状态=%s）；不自动确认",
-						m.ID, year, m.ReleaseYear, releaseStatusCN(m.Status)))
-				albumQuestions = append(albumQuestions,
-					fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但缺少足够的版本证据（年份/版次/介质，本地年份=%q）；请人工确认具体发行版本（--choose-release %s），或仅关联专辑层级", m.ID, year, m.ID))
-			}
-		default:
-			relID.Status = StatusNeedsReview
-			relID.Basis = append(relID.Basis, fmt.Sprintf("专辑级标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；存在歧义", len(matches)))
-			albumQuestions = append(albumQuestions, fmt.Sprintf("Album 标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；请人工确认具体发行版本（--choose-release <候选ID>）", len(matches)))
-		}
+		relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, CandidateCount: len(relRes.Matches), Basis: []string{selBasis}}
+		relID.Basis = append(relID.Basis, fmt.Sprintf("人工选定发行版本 %s（来自 %d 个专辑级候选；选择记录见 selection，非由本地标签自动推断）", chosen.ID, len(relRes.Matches)))
+	case core.ReleaseOutcomeNoMatches:
+		relID.Basis = append(relID.Basis, "专辑级标题+Artist 无已有发行物 → 待新建候选（不自动确认）")
+	case core.ReleaseOutcomeSingleConsistent:
+		relID.Basis = append(relID.Basis, "专辑级标题+Artist 匹配已有发行物 "+relRes.MatchedID+"；本地年份 "+year+" 与 release_year 一致 → 版本证据一致")
+	case core.ReleaseOutcomeEvidenceInsufficient:
+		m := relRes.Matches[0]
+		relID.Basis = append(relID.Basis,
+			fmt.Sprintf("专辑级标题+Artist 匹配到 1 个已有发行物 %s，但版本证据不足（本地年份=%q，release_year=%d，状态=%s）；不自动确认",
+				m.ID, year, m.ReleaseYear, releaseStatusCN(m.Status)))
+		albumQuestions = append(albumQuestions,
+			fmt.Sprintf("Album 标题+Artist 匹配到 1 个已有发行物（%s），但缺少足够的版本证据（年份/版次/介质，本地年份=%q）；请人工确认具体发行版本（--choose-release %s），或仅关联专辑层级", m.ID, year, m.ID))
+	case core.ReleaseOutcomeAmbiguous:
+		relID.Basis = append(relID.Basis, fmt.Sprintf("专辑级标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；存在歧义", len(relRes.Matches)))
+		albumQuestions = append(albumQuestions, fmt.Sprintf("Album 标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；请人工确认具体发行版本（--choose-release <候选ID>）", len(relRes.Matches)))
 	}
 
-	identityStatus := worstStatus(artistID.Status, relID.Status)
+	identityStatus := ProposalStatus(core.WorstIdentityStatus(artistRes.Status, relRes.Status))
 	p.Identity = AlbumIdentity{
 		Status:      identityStatus,
 		ArtistTag:   artistTag,
@@ -474,7 +415,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	}
 
 	// Sources: tracks + covers, deterministic order.
-	sortedTracks := append([]TrackCandidate(nil), in.Album.Tracks...)
+	sortedTracks := append([]core.TrackCandidate(nil), in.Album.Tracks...)
 	sort.SliceStable(sortedTracks, func(i, j int) bool {
 		return strings.ToLower(sortedTracks[i].FileName) < strings.ToLower(sortedTracks[j].FileName)
 	})
@@ -485,7 +426,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 	for path, h := range in.FileHashes {
 		hashes[path] = strings.ToLower(strings.TrimSpace(h))
 	}
-	trackHash := func(tr TrackCandidate) (string, error) {
+	trackHash := func(tr core.TrackCandidate) (string, error) {
 		h, ok := hashes[tr.Path]
 		if !ok || h == "" {
 			return "", fmt.Errorf("%w: %s", ErrMissingFileHash, tr.Path)
@@ -519,13 +460,10 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 
 	existingTargets := map[string]bool{}
 	for _, t := range in.ExistingTargets {
-		existingTargets[CanonicalTargetPath(t)] = true
+		existingTargets[localfs.CanonicalTargetPath(t)] = true
 	}
 
 	// Track-level proposals.
-	// seenTargets groups targets by canonicalTarget (cleaned, case-folded), so
-	// two files whose target paths differ only by case still collide on
-	// case-insensitive filesystems (PR #6 review P1).
 	seenTargets := map[string]map[string]string{} // canonical -> fileName -> original target
 	for _, tr := range sortedTracks {
 		h, _ := trackHash(tr) // already validated above
@@ -533,7 +471,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			FileName:      tr.FileName,
 			SizeBytes:     tr.SizeBytes,
 			SourceSHA256:  h,
-			MissingFields: append([]TagField(nil), tr.MissingFields...),
+			MissingFields: append([]core.TagField(nil), tr.MissingFields...),
 			ProbeError:    tr.ProbeError,
 			Status:        StatusNewCandidate,
 		}
@@ -553,9 +491,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			tp.Status = StatusNeedsReview
 		} else {
 			basis = append(basis, "首批本地标签完整")
-			// A track whose own Artist/Album/Date differs from the album
-			// majority is not safe to confirm: it would inherit the majority
-			// target path while carrying different tags.
 			var mismatches []string
 			if artistTag != "" && tr.Tags.Artist != artistTag {
 				mismatches = append(mismatches, "Artist="+tr.Tags.Artist+"（专辑多数值 "+artistTag+"）")
@@ -571,7 +506,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 				qs = append(qs, "本曲标签与专辑多数值不一致（"+strings.Join(mismatches, "；")+"）；请确认以哪个为准")
 				tp.Status = StatusNeedsReview
 			} else {
-				// Inherit album-level ambiguity/new-candidate status.
 				switch identityStatus {
 				case StatusNeedsReview:
 					tp.Status = StatusNeedsReview
@@ -594,10 +528,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		}
 		tp.PreservedTagKeys = preservedTagKeys(tr.RawTags)
 
-		// Planned tag writes for the archive copy (Q-C whitelist). When a
-		// track lacks an Artist tag, fall back to the album-level LOCAL tag
-		// value (never the display preference: credited_names/tags keep the
-		// original name; only the target path uses the display name).
 		artistForWrite := tr.Tags.Artist
 		if artistForWrite == "" && artistID.TagValue != "" {
 			artistForWrite = artistID.TagValue
@@ -622,7 +552,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			{Field: "Date", PlannedValue: dateForWrite, Present: dateForWrite != ""},
 		}
 
-		// Target path from the effective album identity + this track's tags.
 		tokens := map[string]string{
 			"artist": artistID.EffectiveName,
 			"album":  albumTag,
@@ -634,14 +563,13 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		}
 		target, terr := renderTemplate(opts.Template, tokens, opts)
 		if terr != nil {
-			// A value-level rendering failure is a review problem, not a crash.
 			qs = append(qs, "无法生成目标路径："+terr.Error())
 			tp.Status = StatusNeedsReview
 			target = ""
 		}
 		tp.TargetPath = target
 		if target != "" {
-			canon := CanonicalTargetPath(target)
+			canon := localfs.CanonicalTargetPath(target)
 			if seenTargets[canon] == nil {
 				seenTargets[canon] = map[string]string{}
 			}
@@ -658,7 +586,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 			for _, q := range qs {
 				p.PendingQuestions = append(p.PendingQuestions, PendingQuestion{TrackFileName: tr.FileName, Question: q})
 			}
-			// Any open question on a track means it must not be confirmed.
 			tp.Status = StatusNeedsReview
 		}
 		p.Tracks = append(p.Tracks, tp)
@@ -722,7 +649,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		sort.Strings(p.Tracks[i].Identity.Basis)
 	}
 
-	// Overall status: any needs_review track/conflict/question → needs_review.
 	p.Status = ProposalReady
 	if len(p.Conflicts) > 0 || len(p.PendingQuestions) > 0 || identityStatus == StatusNeedsReview {
 		p.Status = ProposalNeedsReview
@@ -733,7 +659,6 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog CatalogReader)
 		}
 	}
 
-	// Request hash binds everything that was reviewed (excluding derived IDs).
 	hash, err := ComputeRequestHash(p)
 	if err != nil {
 		return Proposal{}, err
@@ -778,8 +703,6 @@ func VerifyProposalHash(p Proposal) error {
 	return nil
 }
 
-// validateTemplate checks placeholder syntax, token names and literal
-// characters before use, with the caller's own placeholder options.
 func validateTemplate(tmpl string, opts NamingOptions) error {
 	_, err := renderTemplate(tmpl, map[string]string{
 		"artist": "x", "album": "x", "year": "2000", "track": "1", "disc": "1", "title": "x", "ext": "m4a",
@@ -787,13 +710,6 @@ func validateTemplate(tmpl string, opts NamingOptions) error {
 	return err
 }
 
-// renderTemplate renders the Q-B template. Supported tokens: {artist},
-// {album}, {year}, {disc}, {track}, {title}, {ext}; {track:NN} and {disc:NN}
-// left-pad the number to NN digits. Missing values use the placeholders
-// (UnknownText / UnknownNumber). Interpolated values are sanitized: path
-// separators, control characters and /\:*?"<>| become '_', leading/trailing
-// spaces and dots are trimmed, and "." / ".." are rejected. Unknown tokens or
-// malformed placeholders return an error.
 func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (string, error) {
 	if strings.TrimSpace(tmpl) == "" {
 		return "", errors.New("naming template is empty")
@@ -869,7 +785,6 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 	return strings.Join(outSegs, "/"), nil
 }
 
-// sanitizeSegment makes one interpolated value safe for a single path segment.
 func sanitizeSegment(v, placeholder string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -893,16 +808,6 @@ func sanitizeSegment(v, placeholder string) string {
 	return out
 }
 
-// canonicalTarget normalizes a relative target path for collision checks:
-// forward slashes, cleaned, no leading "./", case-folded (conservative for
-// case-insensitive archive filesystems).
-func CanonicalTargetPath(p string) string {
-	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
-	p = pathpkg.Clean(p)
-	p = strings.TrimPrefix(p, "./")
-	return strings.ToLower(p)
-}
-
 func containsString(list []string, want string) bool {
 	for _, s := range list {
 		if s == want {
@@ -915,11 +820,7 @@ func containsString(list []string, want string) bool {
 func preservedTagKeys(raw map[string]string) []string {
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
-		canon := tagAliasToField[strings.ToLower(strings.TrimSpace(k))]
-		if firstBatchFields[canon] {
-			// This raw key was consumed by normalization into a first-batch
-			// whitelist field (e.g. tracknumber → Track); it is written via
-			// tag_writes and must not also be reported as a preserved key.
+		if core.IsFirstBatchTagAlias(k) {
 			continue
 		}
 		if strings.TrimSpace(k) == "" {
@@ -929,16 +830,6 @@ func preservedTagKeys(raw map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func extractYear(date string) string {
-	date = strings.TrimSpace(date)
-	if len(date) >= 4 {
-		if _, err := strconv.Atoi(date[:4]); err == nil {
-			return date[:4]
-		}
-	}
-	return ""
 }
 
 func modeValue(values []string) (value string, distinct []string) {
@@ -967,55 +858,7 @@ func modeValue(values []string) (value string, distinct []string) {
 	return best, distinct
 }
 
-func worstStatus(statuses ...ProposalStatus) ProposalStatus {
-	rank := func(s ProposalStatus) int {
-		switch s {
-		case StatusNeedsReview:
-			return 3
-		case StatusNewCandidate:
-			return 2
-		default:
-			return 1
-		}
-	}
-	worst := StatusConfirmed
-	for _, s := range statuses {
-		if rank(s) > rank(worst) {
-			worst = s
-		}
-	}
-	return worst
-}
-
-func dedupeAndSortArtistMatches(in []ArtistMatch) []ArtistMatch {
-	seen := map[string]bool{}
-	out := make([]ArtistMatch, 0, len(in))
-	for _, m := range in {
-		if seen[m.ID] {
-			continue
-		}
-		seen[m.ID] = true
-		out = append(out, m)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-func dedupeAndSortReleaseMatches(in []ReleaseMatch) []ReleaseMatch {
-	seen := map[string]bool{}
-	out := make([]ReleaseMatch, 0, len(in))
-	for _, m := range in {
-		if seen[m.ID] {
-			continue
-		}
-		seen[m.ID] = true
-		out = append(out, m)
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-func joinArtistMatches(matches []ArtistMatch) string {
+func joinArtistMatches(matches []core.ArtistMatch) string {
 	parts := make([]string, 0, len(matches))
 	for _, m := range matches {
 		parts = append(parts, m.ID+"("+m.CanonicalName+")")

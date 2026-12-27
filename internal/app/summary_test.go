@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"example.com/musiclib/internal/branches/archive"
 	"example.com/musiclib/internal/core"
 )
 
@@ -68,7 +69,7 @@ func summaryBaseAlbum() core.AlbumCandidate {
 	}
 }
 
-func summaryBaseInput(album core.AlbumCandidate) core.ProposalInput {
+func summaryBaseInput(album core.AlbumCandidate) archive.ProposalInput {
 	hashes := map[string]string{}
 	for _, tr := range album.Tracks {
 		hashes[tr.Path] = strings.Repeat("a", 64)
@@ -76,16 +77,16 @@ func summaryBaseInput(album core.AlbumCandidate) core.ProposalInput {
 	for _, c := range album.Covers {
 		hashes[filepath.Join(album.Dir, c)] = strings.Repeat("b", 64)
 	}
-	return core.ProposalInput{
+	return archive.ProposalInput{
 		Album:       album,
 		FileHashes:  hashes,
 		ArchiveRoot: "~/music-samples/archive-out",
-		Options:     core.DefaultNamingOptions(),
+		Options:     archive.DefaultNamingOptions(),
 	}
 }
 
 func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
-	p, err := core.BuildProposal(context.Background(), summaryBaseInput(summaryBaseAlbum()), &summaryFakeCatalog{})
+	p, err := archive.BuildProposal(context.Background(), summaryBaseInput(summaryBaseAlbum()), &summaryFakeCatalog{})
 	if err != nil {
 		t.Fatalf("BuildProposal: %v", err)
 	}
@@ -119,9 +120,9 @@ func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
 		}
 	}
 	dirty := p
-	dirty.Tracks = append([]core.TrackProposal(nil), p.Tracks...)
+	dirty.Tracks = append([]archive.TrackProposal(nil), p.Tracks...)
 	dirty.Tracks[0].FileName = "01.\x1b[31m坏\n名.m4a"
-	dirty.Tracks[0].TagWrites = append([]core.TagWrite(nil), p.Tracks[0].TagWrites...)
+	dirty.Tracks[0].TagWrites = append([]archive.TagWrite(nil), p.Tracks[0].TagWrites...)
 	dirty.Tracks[0].TagWrites[0].PlannedValue = "A\nB"
 	dirtySummary := RenderPlanSummary(dirty)
 	if strings.Contains(dirtySummary, "\x1b") || strings.Contains(dirtySummary, "A\nB") {
@@ -138,7 +139,7 @@ func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
 	in.Album.Tracks[1].Tags.Title = ""
 	in.Album.Tracks[1].RawTags["title"] = ""
 	in.Album.Tracks[1].MissingFields = core.MissingFirstBatch(in.Album.Tracks[1].Tags)
-	pn, err := core.BuildProposal(context.Background(), in, &summaryFakeCatalog{})
+	pn, err := archive.BuildProposal(context.Background(), in, &summaryFakeCatalog{})
 	if err != nil {
 		t.Fatalf("BuildProposal needs_review: %v", err)
 	}
