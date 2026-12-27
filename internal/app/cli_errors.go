@@ -58,6 +58,8 @@ func mapLedgerError(stderr io.Writer, asJSON bool, err error) int {
 		return writeCLIError(stderr, asJSON, "NO_EXISTING_COPY", err.Error(), "首次登记请去掉 --another-copy", ExitNeedsReview)
 	case errors.Is(err, core.ErrReleaseAlreadyConfirmed):
 		return writeCLIError(stderr, asJSON, "RELEASE_ALREADY_CONFIRMED", err.Error(), "该发行版本已确认，无需重复确认", ExitNeedsReview)
+	case errors.Is(err, core.ErrItemAlreadyRevoked):
+		return writeCLIError(stderr, asJSON, "ITEM_ALREADY_REVOKED", err.Error(), "该收藏项已撤销，不可重复撤销或修改", ExitNeedsReview)
 	case errors.Is(err, core.ErrBarcodeNotExternalID):
 		return writeCLIError(stderr, asJSON, "INVALID_EXTERNAL_PROVIDER", err.Error(), "条码请作为 release 的 --barcode 证据字段填写", ExitUsage)
 	case errors.Is(err, core.ErrInvalidInput):

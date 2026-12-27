@@ -113,15 +113,17 @@ func RunInit(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunArtist implements `musiclib artist add|alias|display-name|list`.
+// RunArtist implements `musiclib artist add|update|alias|display-name|list`.
 func RunArtist(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "missing artist subcommand", "用法: musiclib artist add|alias|display-name|list ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "missing artist subcommand", "用法: musiclib artist add|update|alias|display-name|list ...", ExitUsage)
 	}
 	switch args[0] {
 	case "add":
 		return runArtistAdd(args[1:], stdout, stderr)
+	case "update":
+		return runArtistUpdate(args[1:], stdout, stderr)
 	case "alias":
 		return runArtistAlias(args[1:], stdout, stderr)
 	case "display-name":
@@ -129,7 +131,7 @@ func RunArtist(args []string, stdout, stderr io.Writer) int {
 	case "list":
 		return runArtistList(args[1:], stdout, stderr)
 	default:
-		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown artist subcommand %q", args[0]), "用法: musiclib artist add|alias|display-name|list ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown artist subcommand %q", args[0]), "用法: musiclib artist add|update|alias|display-name|list ...", ExitUsage)
 	}
 }
 
@@ -177,6 +179,65 @@ func runArtistAdd(args []string, stdout, stderr io.Writer) int {
 		replay = "（重放）"
 	}
 	fmt.Fprintf(stdout, "已创建音乐人%s: %s  id=%s\n", replay, res.Value.CanonicalName, res.Value.ID)
+	return ExitOK
+}
+
+func runArtistUpdate(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("artist update", stderr)
+	var dbPath, artistID, name, disamb, notes, idemKey string
+	var expectedVer int
+	var asJSON bool
+	setFlags := map[string]bool{}
+	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fs.StringVar(&artistID, "id", "", "artist ID")
+	fs.StringVar(&name, "name", "", "updated canonical name")
+	fs.StringVar(&disamb, "disambiguation", "", "updated disambiguation note")
+	fs.StringVar(&notes, "notes", "", "updated notes")
+	fs.IntVar(&expectedVer, "expected-version", 0, "optional optimistic lock version")
+	fs.StringVar(&idemKey, "idempotency-key", "", "optional idempotency key")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist update --db <库> --id <ID> [--name <规范名>] [--disambiguation <备注>] [--notes <备注>] [--expected-version N] [--json]", ExitUsage)
+	}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	in := core.UpdateArtistInput{ArtistID: artistID}
+	if setFlags["expected-version"] {
+		in.ExpectedVersion = &expectedVer
+	}
+	if setFlags["name"] {
+		in.CanonicalName = &name
+	}
+	if setFlags["disambiguation"] {
+		in.Disambiguation = &disamb
+	}
+	if setFlags["notes"] {
+		in.Notes = &notes
+	}
+
+	ctx := context.Background()
+	db, err := openExistingLedgerDB(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	res, err := NewLedgerService(db).UpdateArtist(ctx, UpdateArtistRequest{IdempotencyKey: idemKey, Input: in})
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, struct {
+			Artist   core.Artist `json:"artist"`
+			Replayed bool        `json:"replayed"`
+		}{Artist: res.Value, Replayed: res.Replayed})
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "已更新音乐人: %s  id=%s  version=%d（发行物原文署名与个人显示名保持不变）\n",
+		res.Value.CanonicalName, res.Value.ID, res.Value.Version)
 	return ExitOK
 }
 
@@ -312,15 +373,17 @@ func runArtistList(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunRelease implements `musiclib release add|confirm|list|show`.
+// RunRelease implements `musiclib release add|update|confirm|list|show`.
 func RunRelease(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "missing release subcommand", "用法: musiclib release add|confirm|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "missing release subcommand", "用法: musiclib release add|update|confirm|list|show ...", ExitUsage)
 	}
 	switch args[0] {
 	case "add":
 		return runReleaseAdd(args[1:], stdout, stderr)
+	case "update":
+		return runReleaseUpdate(args[1:], stdout, stderr)
 	case "confirm":
 		return runReleaseConfirm(args[1:], stdout, stderr)
 	case "list":
@@ -328,7 +391,7 @@ func RunRelease(args []string, stdout, stderr io.Writer) int {
 	case "show":
 		return runReleaseShow(args[1:], stdout, stderr)
 	default:
-		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown release subcommand %q", args[0]), "用法: musiclib release add|confirm|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown release subcommand %q", args[0]), "用法: musiclib release add|update|confirm|list|show ...", ExitUsage)
 	}
 }
 
@@ -419,6 +482,112 @@ func runReleaseAdd(args []string, stdout, stderr io.Writer) int {
 		return ExitOK
 	}
 	fmt.Fprintf(stdout, "已创建发行版本（待确认 pending_confirmation）: %s  id=%s\n", res.Value.Title, res.Value.ID)
+	return ExitOK
+}
+
+func runReleaseUpdate(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("release update", stderr)
+	var dbPath, releaseID, title, label, catalogNo, barcode, yearStr, yearPrec, dateText, country, format, notes string
+	var reason, decidedBy, idemKey string
+	var expectedVer int
+	var clearYear, asJSON bool
+	setFlags := map[string]bool{}
+	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fs.StringVar(&releaseID, "id", "", "release ID")
+	fs.StringVar(&title, "title", "", "updated release title")
+	fs.StringVar(&label, "label", "", "updated record label")
+	fs.StringVar(&catalogNo, "catalog-number", "", "updated catalog number")
+	fs.StringVar(&barcode, "barcode", "", "updated barcode evidence")
+	fs.StringVar(&yearStr, "year", "", "updated release year (1000..2100)")
+	fs.BoolVar(&clearYear, "clear-year", false, "clear release year")
+	fs.StringVar(&yearPrec, "year-precision", "", "updated year precision (exact|circa|decade|unknown)")
+	fs.StringVar(&dateText, "date-text", "", "updated release date text")
+	fs.StringVar(&country, "country", "", "updated release country")
+	fs.StringVar(&format, "format", "", "updated release format")
+	fs.StringVar(&notes, "notes", "", "updated notes")
+	fs.StringVar(&reason, "reason", "", "audit reason (required when editing identity fields of a confirmed release)")
+	fs.StringVar(&decidedBy, "decided-by", "owner", "actor amending the release")
+	fs.IntVar(&expectedVer, "expected-version", 0, "optional optimistic lock version")
+	fs.StringVar(&idemKey, "idempotency-key", "", "optional idempotency key")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release update --db <库> --id <ID> [--title <标题>] [--year <年份>] [--reason <理由>] [--expected-version N] [--json]", ExitUsage)
+	}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	in := core.UpdateReleaseInput{
+		ReleaseID: releaseID,
+		ClearYear: clearYear,
+		Reason:    reason,
+		DecidedBy: decidedBy,
+	}
+	if setFlags["expected-version"] {
+		in.ExpectedVersion = &expectedVer
+	}
+	if setFlags["title"] {
+		in.Title = &title
+	}
+	if setFlags["label"] {
+		in.Label = &label
+	}
+	if setFlags["catalog-number"] {
+		in.CatalogNumber = &catalogNo
+	}
+	if setFlags["barcode"] {
+		in.Barcode = &barcode
+	}
+	if setFlags["year"] {
+		y, err := strconv.Atoi(strings.TrimSpace(yearStr))
+		if err != nil {
+			return writeCLIError(stderr, asJSON, "USAGE_ERROR", fmt.Sprintf("invalid --year %q", yearStr), "年份必须为整数", ExitUsage)
+		}
+		in.ReleaseYear = &y
+	}
+	if setFlags["year-precision"] {
+		p := core.YearPrecision(strings.TrimSpace(yearPrec))
+		in.YearPrecision = &p
+	}
+	if setFlags["date-text"] {
+		in.ReleaseDateText = &dateText
+	}
+	if setFlags["country"] {
+		in.Country = &country
+	}
+	if setFlags["format"] {
+		in.Format = &format
+	}
+	if setFlags["notes"] {
+		in.Notes = &notes
+	}
+
+	ctx := context.Background()
+	db, err := openExistingLedgerDB(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	res, err := NewLedgerService(db).UpdateRelease(ctx, UpdateReleaseRequest{IdempotencyKey: idemKey, Input: in})
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, struct {
+			Release  core.Release         `json:"release"`
+			Decision *core.LedgerDecision `json:"decision,omitempty"`
+			Replayed bool                 `json:"replayed"`
+		}{Release: res.Value.Release, Decision: res.Value.Decision, Replayed: res.Replayed})
+		return ExitOK
+	}
+	auditNote := ""
+	if res.Value.Decision != nil {
+		auditNote = fmt.Sprintf("（已记录审计 decision=%s）", res.Value.Decision.ID)
+	}
+	fmt.Fprintf(stdout, "已更新发行版本: %s  id=%s  version=%d%s\n",
+		res.Value.Release.Title, res.Value.Release.ID, res.Value.Release.Version, auditNote)
 	return ExitOK
 }
 
@@ -564,23 +733,25 @@ func runReleaseShow(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunCollection implements `musiclib collection add|update|list|show`.
+// RunCollection implements `musiclib collection add|update|revoke|list|show`.
 func RunCollection(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "missing collection subcommand", "用法: musiclib collection add|update|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "missing collection subcommand", "用法: musiclib collection add|update|revoke|list|show ...", ExitUsage)
 	}
 	switch args[0] {
 	case "add":
 		return runCollectionAdd(args[1:], stdout, stderr)
 	case "update":
 		return runCollectionUpdate(args[1:], stdout, stderr)
+	case "revoke":
+		return runCollectionRevoke(args[1:], stdout, stderr)
 	case "list":
 		return runCollectionList(args[1:], stdout, stderr)
 	case "show":
 		return runCollectionShow(args[1:], stdout, stderr)
 	default:
-		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown collection subcommand %q", args[0]), "用法: musiclib collection add|update|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown collection subcommand %q", args[0]), "用法: musiclib collection add|update|revoke|list|show ...", ExitUsage)
 	}
 }
 
@@ -742,15 +913,74 @@ func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
+func runCollectionRevoke(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("collection revoke", stderr)
+	var dbPath, itemID, reason, evidence, decidedBy, idemKey string
+	var expectedVer int
+	var asJSON bool
+	setFlags := map[string]bool{}
+	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fs.StringVar(&itemID, "id", "", "collection item ID")
+	fs.StringVar(&reason, "reason", "", "explicit reason for revoking this collection item")
+	fs.StringVar(&evidence, "evidence", "", "optional JSON object evidence")
+	fs.StringVar(&decidedBy, "decided-by", "owner", "actor revoking the item")
+	fs.IntVar(&expectedVer, "expected-version", 0, "optional optimistic lock version")
+	fs.StringVar(&idemKey, "idempotency-key", "", "optional idempotency key")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection revoke --db <库> --id <ID> --reason <理由> [--expected-version N] [--json]", ExitUsage)
+	}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+
+	in := core.RevokeItemInput{
+		ItemID:       itemID,
+		Reason:       reason,
+		EvidenceJSON: evidence,
+		DecidedBy:    decidedBy,
+	}
+	if setFlags["expected-version"] {
+		in.ExpectedVersion = &expectedVer
+	}
+
+	ctx := context.Background()
+	db, err := openExistingLedgerDB(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	res, err := NewLedgerService(db).RevokeItem(ctx, RevokeItemRequest{IdempotencyKey: idemKey, Input: in})
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, struct {
+			storage.RevokeItemResult
+			Replayed bool `json:"replayed"`
+		}{RevokeItemResult: res.Value, Replayed: res.Replayed})
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "已撤销收藏项: id=%s  status=%s（审计 decision=%s；记录保留不物理删除）\n",
+		res.Value.Item.ID, res.Value.Item.Status, res.Value.Decision.ID)
+	return ExitOK
+}
+
 func runCollectionList(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection list", stderr)
-	var dbPath, kind, releaseID, releaseStatus, cursor string
+	var dbPath, kind, status, releaseID, releaseStatus, artistID, query, cursor string
 	var limit int
-	var asJSON bool
+	var includeRevoked, asJSON bool
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&kind, "kind", "", "filter by kind (physical|digital)")
+	fs.StringVar(&status, "status", "", "filter by item status (active|revoked)")
+	fs.BoolVar(&includeRevoked, "include-revoked", false, "include revoked collection items")
 	fs.StringVar(&releaseID, "release", "", "filter by release ID")
 	fs.StringVar(&releaseStatus, "release-status", "", "filter by release status (confirmed|pending_confirmation)")
+	fs.StringVar(&artistID, "artist", "", "filter by artist ID")
+	fs.StringVar(&query, "query", "", "search release title, artist name, alias, display name, or credited name")
 	fs.IntVar(&limit, "limit", 50, "page size (1..500)")
 	fs.StringVar(&cursor, "cursor", "", "pagination cursor from previous page")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
@@ -758,7 +988,7 @@ func runCollectionList(args []string, stdout, stderr io.Writer) int {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection list --db <库> [--kind physical|digital] [--limit N] [--cursor C] [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection list --db <库> [--query <关键词>] [--artist <ID>] [--kind physical|digital] [--include-revoked] [--limit N] [--cursor C] [--json]", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -768,11 +998,15 @@ func runCollectionList(args []string, stdout, stderr io.Writer) int {
 	defer db.Close()
 
 	page, err := NewLedgerService(db).ListItems(ctx, storage.ItemFilter{
-		Kind:          core.CollectionKind(strings.TrimSpace(kind)),
-		ReleaseID:     releaseID,
-		ReleaseStatus: core.ReleaseStatus(strings.TrimSpace(releaseStatus)),
-		Limit:         limit,
-		Cursor:        cursor,
+		Kind:           core.CollectionKind(strings.TrimSpace(kind)),
+		Status:         core.CollectionItemStatus(strings.TrimSpace(status)),
+		IncludeRevoked: includeRevoked,
+		ReleaseID:      releaseID,
+		ReleaseStatus:  core.ReleaseStatus(strings.TrimSpace(releaseStatus)),
+		ArtistID:       artistID,
+		Query:          query,
+		Limit:          limit,
+		Cursor:         cursor,
 	})
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)
@@ -790,7 +1024,11 @@ func runCollectionList(args []string, stdout, stderr io.Writer) int {
 		if it.ShelfLocation != "" {
 			loc = " ｜ 位置: " + it.ShelfLocation
 		}
-		fmt.Fprintf(stdout, "- id=%s  kind=%s  release=%s%s\n", it.ID, it.Kind, it.ReleaseID, loc)
+		stTag := ""
+		if it.Status == core.ItemRevoked {
+			stTag = " [revoked]"
+		}
+		fmt.Fprintf(stdout, "- id=%s  kind=%s  release=%s%s%s\n", it.ID, it.Kind, it.ReleaseID, stTag, loc)
 	}
 	if page.NextCursor != "" {
 		fmt.Fprintf(stdout, "下一页 cursor: %s\n", page.NextCursor)
@@ -826,14 +1064,18 @@ func runCollectionShow(args []string, stdout, stderr io.Writer) int {
 		_ = writeJSON(stdout, detail)
 		return ExitOK
 	}
-	fmt.Fprintf(stdout, "收藏项: %s\n类型: %s ｜ 发行版本: %s（%s, id=%s）\n",
-		detail.Item.ID, detail.Item.Kind, detail.Release.Title, detail.Release.Status, detail.Release.ID)
+	fmt.Fprintf(stdout, "收藏项: %s\n状态: %s ｜ 类型: %s ｜ 发行版本: %s（%s, id=%s）\n",
+		detail.Item.ID, detail.Item.Status, detail.Item.Kind, detail.Release.Title, detail.Release.Status, detail.Release.ID)
 	if detail.Item.ShelfLocation != "" {
 		fmt.Fprintf(stdout, "物理位置: %s\n", detail.Item.ShelfLocation)
 	}
 	if detail.ClaimDecision != nil {
 		fmt.Fprintf(stdout, "认领审计: decision=%s by=%s reason=%s\n",
 			detail.ClaimDecision.ID, detail.ClaimDecision.DecidedBy, detail.ClaimDecision.Reason)
+	}
+	if detail.RevokeDecision != nil {
+		fmt.Fprintf(stdout, "撤销审计: decision=%s by=%s reason=%s\n",
+			detail.RevokeDecision.ID, detail.RevokeDecision.DecidedBy, detail.RevokeDecision.Reason)
 	}
 	return ExitOK
 }

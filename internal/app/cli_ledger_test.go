@@ -346,3 +346,149 @@ func TestCLIStatsRefusesV1WithoutMigrating(t *testing.T) {
 		t.Fatalf("schema_version after CLI calls = (%d, %v), want 1", ver, err)
 	}
 }
+
+func TestCLIK6MaintenanceRevokeSearchAndV1Backup(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "k6.db")
+
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", dbPath, "--json"); code != ExitOK {
+		t.Fatalf("init exit=%d stderr=%s", code, errOut)
+	}
+
+	// artist add + update
+	code, out, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunArtist(a, o, e) },
+		"add", "--db", dbPath, "--name", "Old Artist", "--json")
+	if code != ExitOK {
+		t.Fatalf("artist add exit=%d stderr=%s", code, errOut)
+	}
+	var aRes struct {
+		Artist core.Artist `json:"artist"`
+	}
+	if err := json.Unmarshal([]byte(out), &aRes); err != nil {
+		t.Fatalf("decode artist: %v", err)
+	}
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunArtist(a, o, e) },
+		"update", "--db", dbPath, "--id", aRes.Artist.ID, "--name", "David Tao", "--expected-version", "1", "--json"); code != ExitOK {
+		t.Fatalf("artist update exit=%d stderr=%s", code, errOut)
+	}
+
+	// release add + update (pending) + confirm + update (confirmed w/o reason fails, w/ reason succeeds)
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunRelease(a, o, e) },
+		"add", "--db", dbPath, "--title", "Typo", "--artist", aRes.Artist.ID, "--year", "1997", "--json")
+	if code != ExitOK {
+		t.Fatalf("release add exit=%d stderr=%s", code, errOut)
+	}
+	var rRes struct {
+		Release core.Release `json:"release"`
+	}
+	if err := json.Unmarshal([]byte(out), &rRes); err != nil {
+		t.Fatalf("decode release: %v", err)
+	}
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunRelease(a, o, e) },
+		"update", "--db", dbPath, "--id", rRes.Release.ID, "--title", "David Tao", "--json"); code != ExitOK {
+		t.Fatalf("release update pending exit=%d stderr=%s", code, errOut)
+	}
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunRelease(a, o, e) },
+		"confirm", "--db", dbPath, "--release", rRes.Release.ID, "--reason", "booklet", "--evidence", `{"ok":true}`, "--json"); code != ExitOK {
+		t.Fatalf("release confirm exit=%d stderr=%s", code, errOut)
+	}
+	if code, _, _ := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunRelease(a, o, e) },
+		"update", "--db", dbPath, "--id", rRes.Release.ID, "--label", "Shock", "--json"); code != ExitUsage {
+		t.Fatalf("release update confirmed without reason exit=%d, want %d", code, ExitUsage)
+	}
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunRelease(a, o, e) },
+		"update", "--db", dbPath, "--id", rRes.Release.ID, "--label", "Shock", "--reason", "obi", "--json"); code != ExitOK {
+		t.Fatalf("release update confirmed with reason exit=%d stderr=%s", code, errOut)
+	}
+
+	// collection add + search + revoke + stats=0 + include-revoked=1
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"add", "--db", dbPath, "--release", rRes.Release.ID, "--kind", "physical", "--json")
+	if code != ExitOK {
+		t.Fatalf("collection add exit=%d stderr=%s", code, errOut)
+	}
+	var cRes struct {
+		Item core.CollectionItem `json:"item"`
+	}
+	if err := json.Unmarshal([]byte(out), &cRes); err != nil {
+		t.Fatalf("decode item: %v", err)
+	}
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"list", "--db", dbPath, "--query", "david", "--artist", aRes.Artist.ID, "--json")
+	if code != ExitOK {
+		t.Fatalf("collection list query exit=%d stderr=%s", code, errOut)
+	}
+	var page storage.ItemPage
+	if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Items) != 1 {
+		t.Fatalf("query page = (%+v, %v), want 1", page, err)
+	}
+
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"revoke", "--db", dbPath, "--id", cRes.Item.ID, "--reason", "sold", "--expected-version", "1", "--json"); code != ExitOK {
+		t.Fatalf("collection revoke exit=%d stderr=%s", code, errOut)
+	}
+	if code, _, _ := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"revoke", "--db", dbPath, "--id", cRes.Item.ID, "--reason", "again", "--json"); code != ExitNeedsReview {
+		t.Fatalf("double revoke exit=%d, want %d", code, ExitNeedsReview)
+	}
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunStats(a, o, e) },
+		"--db", dbPath, "--json")
+	if code != ExitOK {
+		t.Fatalf("stats exit=%d stderr=%s", code, errOut)
+	}
+	var st core.CollectionStats
+	if err := json.Unmarshal([]byte(out), &st); err != nil || st.TotalItems != 0 {
+		t.Fatalf("stats after revoke = (%+v, %v), want TotalItems=0", st, err)
+	}
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"list", "--db", dbPath, "--include-revoked", "--json")
+	if code != ExitOK {
+		t.Fatalf("list include-revoked exit=%d stderr=%s", code, errOut)
+	}
+	if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Items) != 1 || page.Items[0].Status != core.ItemRevoked {
+		t.Fatalf("include-revoked page = (%+v, %v), want 1 revoked", page, err)
+	}
+
+	// P3-20: backup succeeds on a genuine v1 database without upgrading it.
+	ctx := context.Background()
+	v1Path := filepath.Join(dir, "legacy-v1.db")
+	m1, err := fs.ReadFile(storage.EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatalf("read 001: %v", err)
+	}
+	dsn, err := storage.DSN(v1Path)
+	if err != nil {
+		t.Fatalf("DSN: %v", err)
+	}
+	v1DB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open v1: %v", err)
+	}
+	if err := storage.Migrate(ctx, v1DB, fstest.MapFS{"001_initial.sql": &fstest.MapFile{Data: m1}}); err != nil {
+		_ = v1DB.Close()
+		t.Fatalf("migrate v1: %v", err)
+	}
+	_ = v1DB.Close()
+
+	bakPath := filepath.Join(dir, "legacy-v1-bak.db")
+	code, out, errOut = execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunBackup(a, o, e) },
+		"--db", v1Path, "--out", bakPath, "--json")
+	if code != ExitOK {
+		t.Fatalf("backup v1 exit=%d stderr=%s", code, errOut)
+	}
+	var bakRes struct {
+		SchemaVersion int `json:"schema_version"`
+	}
+	if err := json.Unmarshal([]byte(out), &bakRes); err != nil || bakRes.SchemaVersion != 1 {
+		t.Fatalf("backup v1 result = (%+v, %v), want schema_version=1", bakRes, err)
+	}
+	checkV1, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("reopen v1: %v", err)
+	}
+	defer checkV1.Close()
+	if ver, err := storage.SchemaVersion(ctx, checkV1); err != nil || ver != 1 {
+		t.Fatalf("v1 schema_version after backup = (%d, %v), want 1", ver, err)
+	}
+}

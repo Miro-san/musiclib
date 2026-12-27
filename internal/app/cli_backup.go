@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -9,8 +11,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
 )
+
+func openLedgerDBForBackup(ctx context.Context, dbPath string) (*sql.DB, error) {
+	p := strings.TrimSpace(dbPath)
+	if p == "" {
+		return nil, fmt.Errorf("%w: --db is required", core.ErrInvalidInput)
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("database %q does not exist; run `musiclib init --db %s` first", p, p)
+		}
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: --db %q is a directory", core.ErrInvalidInput, p)
+	}
+	return storage.OpenForBackup(ctx, p)
+}
 
 // RunBackup implements `musiclib backup --db <path> [--out <backup.db>] [--json]`.
 // When --out is omitted it writes to <db dir>/backups/musiclib-v<ver>-<UTC>.db
@@ -30,7 +51,7 @@ func RunBackup(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib backup --db <库> [--out <新备份.db>] [--json]", ExitUsage)
 	}
 	ctx := context.Background()
-	db, err := openExistingLedgerDB(ctx, dbPath)
+	db, err := openLedgerDBForBackup(ctx, dbPath)
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)
 	}

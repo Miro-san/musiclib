@@ -72,6 +72,24 @@ func (s *LedgerService) CreateArtist(ctx context.Context, req CreateArtistReques
 	})
 }
 
+type UpdateArtistRequest struct {
+	IdempotencyKey string                 `json:"-"`
+	Input          core.UpdateArtistInput `json:"input"`
+}
+
+func (s *LedgerService) UpdateArtist(ctx context.Context, req UpdateArtistRequest) (storage.WriteResult[core.Artist], error) {
+	clean, err := core.ValidateUpdateArtist(req.Input)
+	if err != nil {
+		return storage.WriteResult[core.Artist]{}, err
+	}
+	req.Input = clean
+	idem, err := makeIdempotency("artist.update", req.IdempotencyKey, req)
+	if err != nil {
+		return storage.WriteResult[core.Artist]{}, err
+	}
+	return s.store.UpdateArtist(ctx, idem, storage.UpdateArtistParams{Input: clean})
+}
+
 type AddAliasRequest struct {
 	IdempotencyKey   string         `json:"-"`
 	ArtistID         string         `json:"artist_id"`
@@ -206,6 +224,28 @@ func (s *LedgerService) ConfirmRelease(ctx context.Context, req ConfirmReleaseRe
 	})
 }
 
+type UpdateReleaseRequest struct {
+	IdempotencyKey string                  `json:"-"`
+	Input          core.UpdateReleaseInput `json:"input"`
+}
+
+func (s *LedgerService) UpdateRelease(ctx context.Context, req UpdateReleaseRequest) (storage.WriteResult[storage.UpdateReleaseResult], error) {
+	clean, _, err := core.ValidateUpdateRelease(req.Input, "")
+	if err != nil {
+		return storage.WriteResult[storage.UpdateReleaseResult]{}, err
+	}
+	req.Input = clean
+	idem, err := makeIdempotency("release.update", req.IdempotencyKey, req)
+	if err != nil {
+		return storage.WriteResult[storage.UpdateReleaseResult]{}, err
+	}
+	decID, err := core.NewUUIDv4()
+	if err != nil {
+		return storage.WriteResult[storage.UpdateReleaseResult]{}, err
+	}
+	return s.store.UpdateRelease(ctx, idem, storage.UpdateReleaseParams{DecisionID: decID, Input: clean})
+}
+
 type AddItemRequest struct {
 	IdempotencyKey string            `json:"-"`
 	Input          core.AddItemInput `json:"input"`
@@ -267,6 +307,31 @@ func (s *LedgerService) UpdateItem(ctx context.Context, req UpdateItemRequest) (
 		return storage.WriteResult[core.CollectionItem]{}, err
 	}
 	return s.store.UpdateItem(ctx, idem, req.Input)
+}
+
+type RevokeItemRequest struct {
+	IdempotencyKey string               `json:"-"`
+	Input          core.RevokeItemInput `json:"input"`
+}
+
+func (s *LedgerService) RevokeItem(ctx context.Context, req RevokeItemRequest) (storage.WriteResult[storage.RevokeItemResult], error) {
+	req.Input.ItemID = strings.TrimSpace(req.Input.ItemID)
+	req.Input.Reason = strings.TrimSpace(req.Input.Reason)
+	req.Input.DecidedBy = strings.TrimSpace(req.Input.DecidedBy)
+	evJSON, err := core.ValidateRevokeItem(req.Input, "")
+	if err != nil {
+		return storage.WriteResult[storage.RevokeItemResult]{}, err
+	}
+	req.Input.EvidenceJSON = evJSON
+	idem, err := makeIdempotency("collection_item.revoke", req.IdempotencyKey, req)
+	if err != nil {
+		return storage.WriteResult[storage.RevokeItemResult]{}, err
+	}
+	decID, err := core.NewUUIDv4()
+	if err != nil {
+		return storage.WriteResult[storage.RevokeItemResult]{}, err
+	}
+	return s.store.RevokeItem(ctx, idem, storage.RevokeItemParams{DecisionID: decID, Input: req.Input})
 }
 
 type RecordEvidenceRequest struct {
