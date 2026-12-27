@@ -93,6 +93,31 @@ func OpenNoMigrate(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenForBackup opens an existing SQLite database for backup without applying
+// pending migrations (P3-20). It validates migration checksums and rejects
+// uninitialized (schema_version < 1) or newer-than-supported databases, while
+// allowing older recognized schemas to be backed up as-is.
+func OpenForBackup(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := openRaw(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := planMigrations(ctx, db, EmbeddedMigrations()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	ver, err := readSchemaVersion(ctx, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if ver < 1 {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: database schema_version is %d (uninitialized)", ErrSchemaTooOld, ver)
+	}
+	return db, nil
+}
+
 // openRaw opens the database and applies the database-level PRAGMAs without
 // running migrations. It exists so tests can exercise Migrate with synthetic
 // migration fixtures.

@@ -310,3 +310,156 @@ func TestEvidenceAndExternalIdentityRejectMissingEntity(t *testing.T) {
 		t.Fatalf("LinkExternalIdentity missing entity err = %v, want core.ErrNotFound", err)
 	}
 }
+
+func TestK6UpdateArtistReleaseRevokeAndSearch(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	store := NewLedgerStore(db)
+	strPtr := func(s string) *string { return &s }
+	intPtr := func(v int) *int { return &v }
+
+	// Seed artist, alias, display_name, release (with original credited_name).
+	if _, err := store.CreateArtist(ctx, IdempotencyRequest{Scope: "artist.create", Key: "k-a", RequestHash: "h-a"}, CreateArtistParams{
+		ID: fixtureArtistID, CanonicalName: "Old Name",
+	}); err != nil {
+		t.Fatalf("CreateArtist: %v", err)
+	}
+	if _, err := store.AddAlias(ctx, IdempotencyRequest{Scope: "alias.add", Key: "k-al", RequestHash: "h-al"}, AddAliasParams{
+		ID: fixtureAliasID, ArtistID: fixtureArtistID, Alias: "100%_Wildcard", Kind: core.AliasAlternate,
+	}); err != nil {
+		t.Fatalf("AddAlias: %v", err)
+	}
+	if _, err := store.SetDisplayName(ctx, IdempotencyRequest{Scope: "artist.dn", Key: "k-dn", RequestHash: "h-dn"}, SetDisplayNameParams{
+		PreferenceID: fixturePrefID, HistoryID: fixturePrefHistID, ArtistID: fixtureArtistID, DisplayName: "我的陶喆",
+	}); err != nil {
+		t.Fatalf("SetDisplayName: %v", err)
+	}
+	if _, err := store.CreateRelease(ctx, IdempotencyRequest{Scope: "rel.create", Key: "k-r1", RequestHash: "h-r1"}, CreateReleaseParams{
+		ID: fixtureRelease1ID,
+		Input: core.CreateReleaseInput{
+			Title:         "Typo Album",
+			YearPrecision: core.YearUnknown,
+			Artists:       []core.CreateReleaseArtistInput{{ArtistID: fixtureArtistID, Position: 1, Role: core.RoleMain, CreditedName: "Original Credit"}},
+		},
+	}); err != nil {
+		t.Fatalf("CreateRelease: %v", err)
+	}
+
+	// UpdateArtist preserves credited_name and display_name; optimistic lock works.
+	ua, err := store.UpdateArtist(ctx, IdempotencyRequest{Scope: "artist.update", Key: "k-au1", RequestHash: "h-au1"}, UpdateArtistParams{
+		Input: core.UpdateArtistInput{ArtistID: fixtureArtistID, ExpectedVersion: intPtr(1), CanonicalName: strPtr("David Tao")},
+	})
+	if err != nil || ua.Value.CanonicalName != "David Tao" || ua.Value.Version != 2 || ua.Value.DisplayName != "我的陶喆" {
+		t.Fatalf("UpdateArtist = (%+v, %v)", ua, err)
+	}
+	if _, err := store.UpdateArtist(ctx, IdempotencyRequest{Scope: "artist.update", Key: "k-au-stale", RequestHash: "h-au-stale"}, UpdateArtistParams{
+		Input: core.UpdateArtistInput{ArtistID: fixtureArtistID, ExpectedVersion: intPtr(1), Notes: strPtr("stale")},
+	}); !errors.Is(err, core.ErrConflict) {
+		t.Fatalf("stale UpdateArtist err = %v, want ErrConflict", err)
+	}
+
+	// UpdateRelease on pending_confirmation needs no reason/audit.
+	ur1, err := store.UpdateRelease(ctx, IdempotencyRequest{Scope: "rel.update", Key: "k-ru1", RequestHash: "h-ru1"}, UpdateReleaseParams{
+		DecisionID: "d-ru1",
+		Input:      core.UpdateReleaseInput{ReleaseID: fixtureRelease1ID, ExpectedVersion: intPtr(1), Title: strPtr("Blue Album"), ReleaseYear: intPtr(1997)},
+	})
+	if err != nil || ur1.Value.Release.Title != "Blue Album" || ur1.Value.Release.YearPrecision != core.YearExact || ur1.Value.Decision != nil {
+		t.Fatalf("UpdateRelease(pending) = (%+v, %v)", ur1, err)
+	}
+	if ur1.Value.Release.Artists[0].CreditedName != "Original Credit" {
+		t.Fatalf("credited_name mutated after UpdateArtist: %+v", ur1.Value.Release.Artists)
+	}
+
+	// Confirm release, then verify confirmed identity edit requires reason and appends amend_confirmed_release.
+	if _, err := store.ConfirmRelease(ctx, IdempotencyRequest{Scope: "rel.confirm", Key: "k-rc", RequestHash: "h-rc"}, ConfirmReleaseParams{
+		DecisionID: fixtureDecisionID, ReleaseID: fixtureRelease1ID, Reason: "checked booklet", EvidenceJSON: `{"barcode":"4710"}`, DecidedBy: "owner",
+	}); err != nil {
+		t.Fatalf("ConfirmRelease: %v", err)
+	}
+	if _, err := store.UpdateRelease(ctx, IdempotencyRequest{Scope: "rel.update", Key: "k-ru-noreason", RequestHash: "h-ru-nr"}, UpdateReleaseParams{
+		DecisionID: "d-ru-nr",
+		Input:      core.UpdateReleaseInput{ReleaseID: fixtureRelease1ID, Title: strPtr("No Reason")},
+	}); !errors.Is(err, core.ErrInvalidInput) {
+		t.Fatalf("confirmed identity edit without reason err = %v, want ErrInvalidInput", err)
+	}
+	ur2, err := store.UpdateRelease(ctx, IdempotencyRequest{Scope: "rel.update", Key: "k-ru2", RequestHash: "h-ru2"}, UpdateReleaseParams{
+		DecisionID: "d-ru2",
+		Input:      core.UpdateReleaseInput{ReleaseID: fixtureRelease1ID, Label: strPtr("Shock"), Reason: "read obi", DecidedBy: "owner"},
+	})
+	if err != nil || ur2.Value.Decision == nil || ur2.Value.Decision.Action != core.DecisionAmendConfirmedRelease {
+		t.Fatalf("UpdateRelease(confirmed identity) = (%+v, %v)", ur2, err)
+	}
+	ur3, err := store.UpdateRelease(ctx, IdempotencyRequest{Scope: "rel.update", Key: "k-ru3", RequestHash: "h-ru3"}, UpdateReleaseParams{
+		DecisionID: "d-ru3",
+		Input:      core.UpdateReleaseInput{ReleaseID: fixtureRelease1ID, Notes: strPtr("mint sleeve")},
+	})
+	if err != nil || ur3.Value.Decision != nil {
+		t.Fatalf("UpdateRelease(confirmed notes-only) = (%+v, %v)", ur3, err)
+	}
+
+	// Claim item, test search across title/canonical/alias/display/credited/ArtistID and LIKE escaping.
+	if _, err := store.AddItem(ctx, IdempotencyRequest{Scope: "item.add", Key: "k-i1", RequestHash: "h-i1"}, AddItemParams{
+		ItemID: fixtureItem1ID, DecisionID: "d-ci1",
+		Input: core.AddItemInput{ReleaseID: fixtureRelease1ID, Kind: core.KindPhysical, Reason: "bought", DecidedBy: "owner"},
+	}); err != nil {
+		t.Fatalf("AddItem: %v", err)
+	}
+	for _, q := range []string{"blue", "DAVID", "我的陶喆", "original credit", "100%_wild"} {
+		page, err := store.ListItems(ctx, ItemFilter{Query: q})
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != fixtureItem1ID {
+			t.Fatalf("ListItems(Query=%q) = (%+v, %v), want 1 hit", q, page.Items, err)
+		}
+	}
+	// Escaped wildcard must not match arbitrary text.
+	if page, err := store.ListItems(ctx, ItemFilter{Query: "100%Xwild"}); err != nil || len(page.Items) != 0 {
+		t.Fatalf("escaped LIKE wildcard matched unexpectedly: %+v err=%v", page.Items, err)
+	}
+	if page, err := store.ListItems(ctx, ItemFilter{ArtistID: fixtureArtistID}); err != nil || len(page.Items) != 1 {
+		t.Fatalf("ListItems(ArtistID) = (%+v, %v), want 1", page.Items, err)
+	}
+
+	// Soft-revoke item: audit recorded, double revoke & UpdateItem rejected, excluded from default list & stats.
+	rev, err := store.RevokeItem(ctx, IdempotencyRequest{Scope: "item.revoke", Key: "k-rev1", RequestHash: "h-rev1"}, RevokeItemParams{
+		DecisionID: "d-rev1",
+		Input:      core.RevokeItemInput{ItemID: fixtureItem1ID, ExpectedVersion: intPtr(1), Reason: "sold CD", DecidedBy: "owner"},
+	})
+	if err != nil || rev.Value.Item.Status != core.ItemRevoked || rev.Value.Item.RevokedAt == "" {
+		t.Fatalf("RevokeItem = (%+v, %v)", rev, err)
+	}
+	if _, err := store.RevokeItem(ctx, IdempotencyRequest{Scope: "item.revoke", Key: "k-rev-dup", RequestHash: "h-rev-dup"}, RevokeItemParams{
+		DecisionID: "d-rev-dup",
+		Input:      core.RevokeItemInput{ItemID: fixtureItem1ID, Reason: "again", DecidedBy: "owner"},
+	}); !errors.Is(err, core.ErrItemAlreadyRevoked) {
+		t.Fatalf("double RevokeItem err = %v, want ErrItemAlreadyRevoked", err)
+	}
+	if _, err := store.UpdateItem(ctx, IdempotencyRequest{Scope: "item.update", Key: "k-u-rev", RequestHash: "h-u-rev"}, core.UpdateItemInput{
+		ItemID: fixtureItem1ID, Notes: strPtr("nope"),
+	}); !errors.Is(err, core.ErrItemAlreadyRevoked) {
+		t.Fatalf("UpdateItem on revoked err = %v, want ErrItemAlreadyRevoked", err)
+	}
+	if page, err := store.ListItems(ctx, ItemFilter{}); err != nil || len(page.Items) != 0 {
+		t.Fatalf("default ListItems after revoke = (%+v, %v), want 0", page.Items, err)
+	}
+	if page, err := store.ListItems(ctx, ItemFilter{IncludeRevoked: true}); err != nil || len(page.Items) != 1 {
+		t.Fatalf("ListItems(IncludeRevoked) = (%+v, %v), want 1", page.Items, err)
+	}
+	if items, rels, err := store.LoadItemsAndReleases(ctx); err != nil {
+		t.Fatalf("LoadItemsAndReleases: %v", err)
+	} else if st, err := core.ComputeCollectionStats(items, rels); err != nil || st.TotalItems != 0 {
+		t.Fatalf("stats after revoke = (%+v, %v), want TotalItems=0", st, err)
+	}
+
+	// Re-claiming same release & kind after revoke counts as initial (no --another-copy required).
+	reclaim, err := store.AddItem(ctx, IdempotencyRequest{Scope: "item.add", Key: "k-i2", RequestHash: "h-i2"}, AddItemParams{
+		ItemID: fixtureItem2ID, DecisionID: "d-ci2",
+		Input: core.AddItemInput{ReleaseID: fixtureRelease1ID, Kind: core.KindPhysical, Reason: "rebought", DecidedBy: "owner"},
+	})
+	if err != nil || reclaim.Value.ClaimIntent != "initial" || reclaim.Value.ClaimOrdinal != 1 {
+		t.Fatalf("reclaim after revoke = (%+v, %v), want initial ordinal 1", reclaim, err)
+	}
+
+	detail, err := store.GetItem(ctx, fixtureItem1ID)
+	if err != nil || detail.ClaimDecision == nil || detail.RevokeDecision == nil {
+		t.Fatalf("GetItem(revoked) missing audit decisions: %+v err=%v", detail, err)
+	}
+}

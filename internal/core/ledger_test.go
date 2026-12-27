@@ -201,4 +201,64 @@ func TestComputeCollectionStats(t *testing.T) {
 	if _, err := ComputeCollectionStats([]CollectionItem{{ID: "x", ReleaseID: "r1", Kind: CollectionKind("vinyl")}}, releases); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("invalid kind err = %v", err)
 	}
+	// Revoked items are excluded from counts; invalid status fails closed.
+	withRevoked := append(items, CollectionItem{ID: "i5", ReleaseID: "r3", Kind: KindDigital, Status: ItemRevoked})
+	if got2, err := ComputeCollectionStats(withRevoked, releases); err != nil || got2 != want {
+		t.Fatalf("stats with revoked = (%+v, %v), want %+v", got2, err, want)
+	}
+	if _, err := ComputeCollectionStats([]CollectionItem{{ID: "x", ReleaseID: "r1", Kind: KindPhysical, Status: CollectionItemStatus("deleted")}}, releases); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid status err = %v", err)
+	}
+}
+
+func TestValidateK6UpdateAndRevokeRules(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	// UpdateArtist
+	if _, err := ValidateUpdateArtist(UpdateArtistInput{ArtistID: "a1"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty artist update err = %v", err)
+	}
+	if _, err := ValidateUpdateArtist(UpdateArtistInput{ArtistID: "a1", CanonicalName: strPtr("   ")}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("blank canonical_name err = %v", err)
+	}
+	if _, err := ValidateUpdateArtist(UpdateArtistInput{ArtistID: "a1", ExpectedVersion: intPtr(0), Notes: strPtr("x")}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected_version=0 err = %v", err)
+	}
+	if ua, err := ValidateUpdateArtist(UpdateArtistInput{ArtistID: " a1 ", CanonicalName: strPtr(" New Name ")}); err != nil || ua.ArtistID != "a1" || *ua.CanonicalName != "New Name" {
+		t.Fatalf("valid UpdateArtist = (%+v, %v)", ua, err)
+	}
+
+	// UpdateRelease
+	if _, _, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1"}, ReleasePendingConfirmation); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty release update err = %v", err)
+	}
+	if _, _, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1", ReleaseYear: intPtr(1999), ClearYear: true}, ReleasePendingConfirmation); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("year + clear_year err = %v", err)
+	}
+	if _, reqAudit, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1", Title: strPtr("Fixed")}, ReleasePendingConfirmation); err != nil || reqAudit {
+		t.Fatalf("pending title edit = (reqAudit=%v, err=%v)", reqAudit, err)
+	}
+	if _, reqAudit, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1", Notes: strPtr("note")}, ReleaseConfirmed); err != nil || reqAudit {
+		t.Fatalf("confirmed notes-only edit = (reqAudit=%v, err=%v)", reqAudit, err)
+	}
+	if _, reqAudit, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1", Title: strPtr("Fixed")}, ReleaseConfirmed); !errors.Is(err, ErrInvalidInput) || !reqAudit {
+		t.Fatalf("confirmed title edit without reason = (reqAudit=%v, err=%v)", reqAudit, err)
+	}
+	if _, reqAudit, err := ValidateUpdateRelease(UpdateReleaseInput{ReleaseID: "r1", Title: strPtr("Fixed"), Reason: "typo", DecidedBy: "owner"}, ReleaseConfirmed); err != nil || !reqAudit {
+		t.Fatalf("confirmed title edit with reason = (reqAudit=%v, err=%v)", reqAudit, err)
+	}
+
+	// RevokeItem
+	if _, err := ValidateRevokeItem(RevokeItemInput{ItemID: "i1", Reason: "sold", DecidedBy: "owner"}, ItemRevoked); !errors.Is(err, ErrItemAlreadyRevoked) {
+		t.Fatalf("already revoked err = %v, want ErrItemAlreadyRevoked", err)
+	}
+	if _, err := ValidateRevokeItem(RevokeItemInput{ItemID: "i1", Reason: "  ", DecidedBy: "owner"}, ItemActive); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("empty revoke reason err = %v", err)
+	}
+	if ev, err := ValidateRevokeItem(RevokeItemInput{ItemID: "i1", Reason: "sold", DecidedBy: "owner"}, ItemActive); err != nil || ev != `{"action":"revoke_collection"}` {
+		t.Fatalf("valid revoke = (%q, %v)", ev, err)
+	}
+	if _, err := ValidateRevokeItem(RevokeItemInput{ItemID: "i1", Reason: "sold", DecidedBy: "owner", EvidenceJSON: "[]"}, ItemActive); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("non-object revoke evidence err = %v", err)
+	}
 }

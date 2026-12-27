@@ -901,19 +901,20 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 	t.Run("too old", func(t *testing.T) {
 		db, _ := openFixtureDB(t)
 		seedDesignStatsFixture(t, db)
-		backupPath := filepath.Join(t.TempDir(), "v2-backup.db")
+		backupPath := filepath.Join(t.TempDir(), "current-backup.db")
 		if _, err := Backup(ctx, db, backupPath); err != nil {
 			t.Fatalf("Backup: %v", err)
 		}
 		dest := filepath.Join(t.TempDir(), "restored.db")
-		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: 3, Max: 3})
+		minVer := LatestSchemaVersion + 1
+		info, err := Restore(ctx, backupPath, dest, SchemaVersionRange{Min: minVer, Max: minVer})
 		if err == nil {
-			t.Fatal("Restore accepted schema version 2 for supported [3,3], want error")
+			t.Fatalf("Restore accepted schema version %d for supported [%d,%d], want error", LatestSchemaVersion, minVer, minVer)
 		}
 		if !errors.Is(err, ErrRestoreVerificationFailed) || !errors.Is(err, ErrSchemaTooOld) {
 			t.Fatalf("error = %v, want ErrRestoreVerificationFailed and ErrSchemaTooOld", err)
 		}
-		for _, want := range []string{"2", "supported minimum 3"} {
+		for _, want := range []string{fmt.Sprintf("%d", LatestSchemaVersion), fmt.Sprintf("supported minimum %d", minVer)} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("error %q should mention %q", err.Error(), want)
 			}

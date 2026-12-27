@@ -142,6 +142,83 @@ func (s *LedgerStore) CreateArtist(ctx context.Context, req IdempotencyRequest, 
 	return WriteResult[core.Artist]{Value: val, Replayed: res.Replayed}, nil
 }
 
+// UpdateArtistParams holds pre-validated data for updating an Artist.
+type UpdateArtistParams struct {
+	Input core.UpdateArtistInput
+}
+
+func (s *LedgerStore) UpdateArtist(ctx context.Context, req IdempotencyRequest, p UpdateArtistParams) (WriteResult[core.Artist], error) {
+	res, err := RunIdempotent(ctx, s.db, req, func(ctx context.Context, tx DBTX) (string, *string, error) {
+		clean, err := core.ValidateUpdateArtist(p.Input)
+		if err != nil {
+			return "", nil, err
+		}
+		var a core.Artist
+		var disamb, notes sql.NullString
+		err = tx.QueryRowContext(ctx,
+			`SELECT id, canonical_name, disambiguation, notes, version, created_at, updated_at
+			 FROM artists WHERE id = ?`, clean.ArtistID).
+			Scan(&a.ID, &a.CanonicalName, &disamb, &notes, &a.Version, &a.CreatedAt, &a.UpdatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil, fmt.Errorf("%w: artist %s", core.ErrNotFound, clean.ArtistID)
+		}
+		if err != nil {
+			return "", nil, fmt.Errorf("storage: get artist %s: %w", clean.ArtistID, err)
+		}
+		prevVersion := a.Version
+		if clean.ExpectedVersion != nil && prevVersion != *clean.ExpectedVersion {
+			return "", nil, fmt.Errorf("%w: artist %s version mismatch (expected %d, current %d)",
+				core.ErrConflict, a.ID, *clean.ExpectedVersion, prevVersion)
+		}
+		a.Disambiguation = disamb.String
+		a.Notes = notes.String
+		if clean.CanonicalName != nil {
+			a.CanonicalName = *clean.CanonicalName
+		}
+		if clean.Disambiguation != nil {
+			a.Disambiguation = *clean.Disambiguation
+		}
+		if clean.Notes != nil {
+			a.Notes = *clean.Notes
+		}
+		now := s.nowRFC3339()
+		a.Version++
+		a.UpdatedAt = now
+		// release_artists.credited_name and display_preferences are untouched (K6).
+		execRes, err := tx.ExecContext(ctx,
+			`UPDATE artists SET canonical_name = ?, disambiguation = ?, notes = ?, version = ?, updated_at = ?
+			 WHERE id = ? AND version = ?`,
+			a.CanonicalName, nullString(a.Disambiguation), nullString(a.Notes), a.Version, a.UpdatedAt, a.ID, prevVersion)
+		if err != nil {
+			return "", nil, fmt.Errorf("update artist: %w", err)
+		}
+		n, err := execRes.RowsAffected()
+		if err != nil {
+			return "", nil, fmt.Errorf("update artist rows affected: %w", err)
+		}
+		if n == 0 {
+			return "", nil, fmt.Errorf("%w: artist %s version conflict", core.ErrConflict, a.ID)
+		}
+		if err := attachArtistExtrasTx(ctx, tx, &a); err != nil {
+			return "", nil, err
+		}
+		raw, err := marshalResult(a)
+		if err != nil {
+			return "", nil, err
+		}
+		id := a.ID
+		return raw, &id, nil
+	})
+	if err != nil {
+		return WriteResult[core.Artist]{}, err
+	}
+	val, err := unmarshalResult[core.Artist](res.ResponseJSON)
+	if err != nil {
+		return WriteResult[core.Artist]{}, err
+	}
+	return WriteResult[core.Artist]{Value: val, Replayed: res.Replayed}, nil
+}
+
 // AddAliasParams holds pre-validated data for inserting an ArtistAlias.
 type AddAliasParams struct {
 	ID               string
@@ -439,6 +516,170 @@ func (s *LedgerStore) ConfirmRelease(ctx context.Context, req IdempotencyRequest
 	return WriteResult[ConfirmReleaseResult]{Value: val, Replayed: res.Replayed}, nil
 }
 
+// UpdateReleaseParams holds pre-validated data for updating a Release.
+type UpdateReleaseParams struct {
+	DecisionID string
+	Input      core.UpdateReleaseInput
+}
+
+// UpdateReleaseResult returns the updated release and optional amendment audit row.
+type UpdateReleaseResult struct {
+	Release  core.Release         `json:"release"`
+	Decision *core.LedgerDecision `json:"decision,omitempty"`
+}
+
+func (s *LedgerStore) UpdateRelease(ctx context.Context, req IdempotencyRequest, p UpdateReleaseParams) (WriteResult[UpdateReleaseResult], error) {
+	res, err := RunIdempotent(ctx, s.db, req, func(ctx context.Context, tx DBTX) (string, *string, error) {
+		rel, err := getReleaseTx(ctx, tx, p.Input.ReleaseID)
+		if err != nil {
+			return "", nil, err
+		}
+		clean, requiresAudit, err := core.ValidateUpdateRelease(p.Input, rel.Status)
+		if err != nil {
+			return "", nil, err
+		}
+		prevVersion := rel.Version
+		if clean.ExpectedVersion != nil && prevVersion != *clean.ExpectedVersion {
+			return "", nil, fmt.Errorf("%w: release %s version mismatch (expected %d, current %d)",
+				core.ErrConflict, rel.ID, *clean.ExpectedVersion, prevVersion)
+		}
+
+		changes := map[string]any{}
+		recordChange := func(field string, before, after any) {
+			changes[field] = map[string]any{"before": before, "after": after}
+		}
+
+		if clean.Title != nil {
+			recordChange("title", rel.Title, *clean.Title)
+			rel.Title = *clean.Title
+		}
+		if clean.Label != nil {
+			recordChange("label", rel.Label, *clean.Label)
+			rel.Label = *clean.Label
+		}
+		if clean.CatalogNumber != nil {
+			recordChange("catalog_number", rel.CatalogNumber, *clean.CatalogNumber)
+			rel.CatalogNumber = *clean.CatalogNumber
+		}
+		if clean.Barcode != nil {
+			recordChange("barcode", rel.Barcode, *clean.Barcode)
+			rel.Barcode = *clean.Barcode
+		}
+		if clean.ClearYear {
+			var before any
+			if rel.ReleaseYear != nil {
+				before = *rel.ReleaseYear
+			}
+			recordChange("release_year", before, nil)
+			rel.ReleaseYear = nil
+			if clean.YearPrecision == nil {
+				recordChange("year_precision", rel.YearPrecision, core.YearUnknown)
+				rel.YearPrecision = core.YearUnknown
+			}
+		} else if clean.ReleaseYear != nil {
+			var before any
+			if rel.ReleaseYear != nil {
+				before = *rel.ReleaseYear
+			}
+			v := *clean.ReleaseYear
+			recordChange("release_year", before, v)
+			rel.ReleaseYear = &v
+			if clean.YearPrecision == nil && rel.YearPrecision == core.YearUnknown {
+				recordChange("year_precision", rel.YearPrecision, core.YearExact)
+				rel.YearPrecision = core.YearExact
+			}
+		}
+		if clean.YearPrecision != nil {
+			recordChange("year_precision", rel.YearPrecision, *clean.YearPrecision)
+			rel.YearPrecision = *clean.YearPrecision
+		}
+		if clean.ReleaseDateText != nil {
+			recordChange("release_date_text", rel.ReleaseDateText, *clean.ReleaseDateText)
+			rel.ReleaseDateText = *clean.ReleaseDateText
+		}
+		if clean.Country != nil {
+			recordChange("country", rel.Country, *clean.Country)
+			rel.Country = *clean.Country
+		}
+		if clean.Format != nil {
+			recordChange("format", rel.Format, *clean.Format)
+			rel.Format = *clean.Format
+		}
+		if clean.Notes != nil {
+			recordChange("notes", rel.Notes, *clean.Notes)
+			rel.Notes = *clean.Notes
+		}
+
+		now := s.nowRFC3339()
+		rel.Version++
+		rel.UpdatedAt = now
+		execRes, err := tx.ExecContext(ctx,
+			`UPDATE releases
+			 SET title = ?, label = ?, catalog_number = ?, barcode = ?,
+			     release_year = ?, year_precision = ?, release_date_text = ?,
+			     country = ?, format = ?, notes = ?, version = ?, updated_at = ?
+			 WHERE id = ? AND version = ?`,
+			rel.Title, nullString(rel.Label), nullString(rel.CatalogNumber), nullString(rel.Barcode),
+			nullInt(rel.ReleaseYear), string(rel.YearPrecision), nullString(rel.ReleaseDateText),
+			nullString(rel.Country), nullString(rel.Format), nullString(rel.Notes),
+			rel.Version, rel.UpdatedAt, rel.ID, prevVersion)
+		if err != nil {
+			return "", nil, fmt.Errorf("update release: %w", err)
+		}
+		n, err := execRes.RowsAffected()
+		if err != nil {
+			return "", nil, fmt.Errorf("update release rows affected: %w", err)
+		}
+		if n == 0 {
+			return "", nil, fmt.Errorf("%w: release %s version conflict", core.ErrConflict, rel.ID)
+		}
+
+		var decision *core.LedgerDecision
+		if requiresAudit {
+			evBytes, err := json.Marshal(map[string]any{"changes": changes})
+			if err != nil {
+				return "", nil, fmt.Errorf("marshal release amendment evidence: %w", err)
+			}
+			evJSON := string(evBytes)
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO ledger_decisions
+				 (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, source_metadata_id, created_at)
+				 VALUES (?, 'amend_confirmed_release', 'release', ?, ?, ?, ?, ?, ?, NULL, ?)`,
+				p.DecisionID, rel.ID, rel.ID, clean.Reason, evJSON, clean.DecidedBy, now, now); err != nil {
+				return "", nil, fmt.Errorf("insert amend_confirmed_release decision: %w", err)
+			}
+			decision = &core.LedgerDecision{
+				ID:           p.DecisionID,
+				Action:       core.DecisionAmendConfirmedRelease,
+				EntityType:   "release",
+				EntityID:     rel.ID,
+				ReleaseID:    rel.ID,
+				Reason:       clean.Reason,
+				EvidenceJSON: evJSON,
+				DecidedBy:    clean.DecidedBy,
+				DecidedAt:    now,
+				CreatedAt:    now,
+			}
+		}
+
+		out := UpdateReleaseResult{Release: rel, Decision: decision}
+		raw, err := marshalResult(out)
+		if err != nil {
+			return "", nil, err
+		}
+		id := rel.ID
+		return raw, &id, nil
+	})
+	if err != nil {
+		return WriteResult[UpdateReleaseResult]{}, err
+	}
+	val, err := unmarshalResult[UpdateReleaseResult](res.ResponseJSON)
+	if err != nil {
+		return WriteResult[UpdateReleaseResult]{}, err
+	}
+	return WriteResult[UpdateReleaseResult]{Value: val, Replayed: res.Replayed}, nil
+}
+
 // AddItemParams holds data for explicitly claiming a CollectionItem.
 type AddItemParams struct {
 	ItemID     string
@@ -466,7 +707,7 @@ func (s *LedgerStore) AddItem(ctx context.Context, req IdempotencyRequest, p Add
 		}
 		var existing int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM collection_items WHERE release_id = ? AND kind = ?`,
+			`SELECT COUNT(*) FROM collection_items WHERE release_id = ? AND kind = ? AND status = 'active'`,
 			p.Input.ReleaseID, string(p.Input.Kind)).Scan(&existing); err != nil {
 			return "", nil, fmt.Errorf("count existing collection items: %w", err)
 		}
@@ -477,8 +718,8 @@ func (s *LedgerStore) AddItem(ctx context.Context, req IdempotencyRequest, p Add
 		now := s.nowRFC3339()
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO collection_items
-			 (id, release_id, kind, acquisition_channel, acquired_on, price_cents, currency, condition, shelf_location, notes, version, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+			 (id, release_id, kind, status, acquisition_channel, acquired_on, price_cents, currency, condition, shelf_location, notes, version, created_at, updated_at)
+			 VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
 			p.ItemID, p.Input.ReleaseID, string(p.Input.Kind),
 			nullString(p.Input.AcquisitionChannel), nullString(p.Input.AcquiredOn),
 			nullInt64(p.Input.PriceCents), nullString(p.Input.Currency),
@@ -499,6 +740,7 @@ func (s *LedgerStore) AddItem(ctx context.Context, req IdempotencyRequest, p Add
 				ID:                 p.ItemID,
 				ReleaseID:          p.Input.ReleaseID,
 				Kind:               p.Input.Kind,
+				Status:             core.ItemActive,
 				AcquisitionChannel: p.Input.AcquisitionChannel,
 				AcquiredOn:         p.Input.AcquiredOn,
 				PriceCents:         p.Input.PriceCents,
@@ -549,6 +791,9 @@ func (s *LedgerStore) UpdateItem(ctx context.Context, req IdempotencyRequest, in
 		item, err := getItemTx(ctx, tx, in.ItemID)
 		if err != nil {
 			return "", nil, err
+		}
+		if item.Status == core.ItemRevoked {
+			return "", nil, fmt.Errorf("%w: collection_item %s", core.ErrItemAlreadyRevoked, item.ID)
 		}
 		prevVersion := item.Version
 		if in.ExpectedVersion != nil && prevVersion != *in.ExpectedVersion {
@@ -617,6 +862,94 @@ func (s *LedgerStore) UpdateItem(ctx context.Context, req IdempotencyRequest, in
 		return WriteResult[core.CollectionItem]{}, err
 	}
 	return WriteResult[core.CollectionItem]{Value: val, Replayed: res.Replayed}, nil
+}
+
+// RevokeItemParams holds data for soft-revoking an active CollectionItem (K-6).
+type RevokeItemParams struct {
+	DecisionID string
+	Input      core.RevokeItemInput
+}
+
+// RevokeItemResult returns the revoked CollectionItem and its append-only audit row.
+type RevokeItemResult struct {
+	Item     core.CollectionItem `json:"item"`
+	Decision core.LedgerDecision `json:"decision"`
+}
+
+func (s *LedgerStore) RevokeItem(ctx context.Context, req IdempotencyRequest, p RevokeItemParams) (WriteResult[RevokeItemResult], error) {
+	res, err := RunIdempotent(ctx, s.db, req, func(ctx context.Context, tx DBTX) (string, *string, error) {
+		item, err := getItemTx(ctx, tx, p.Input.ItemID)
+		if err != nil {
+			return "", nil, err
+		}
+		evJSON, err := core.ValidateRevokeItem(p.Input, item.Status)
+		if err != nil {
+			return "", nil, err
+		}
+		prevVersion := item.Version
+		if p.Input.ExpectedVersion != nil && prevVersion != *p.Input.ExpectedVersion {
+			return "", nil, fmt.Errorf("%w: collection_item %s version mismatch (expected %d, current %d)",
+				core.ErrConflict, item.ID, *p.Input.ExpectedVersion, prevVersion)
+		}
+		now := s.nowRFC3339()
+		item.Status = core.ItemRevoked
+		item.RevokedAt = now
+		item.Version++
+		item.UpdatedAt = now
+		execRes, err := tx.ExecContext(ctx,
+			`UPDATE collection_items
+			 SET status = 'revoked', revoked_at = ?, version = ?, updated_at = ?
+			 WHERE id = ? AND version = ? AND status = 'active'`,
+			item.RevokedAt, item.Version, item.UpdatedAt, item.ID, prevVersion)
+		if err != nil {
+			return "", nil, fmt.Errorf("revoke collection_item: %w", err)
+		}
+		n, err := execRes.RowsAffected()
+		if err != nil {
+			return "", nil, fmt.Errorf("revoke collection_item rows affected: %w", err)
+		}
+		if n == 0 {
+			return "", nil, fmt.Errorf("%w: collection_item %s version or status conflict", core.ErrConflict, item.ID)
+		}
+		reason := strings.TrimSpace(p.Input.Reason)
+		decidedBy := strings.TrimSpace(p.Input.DecidedBy)
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO ledger_decisions
+			 (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, source_metadata_id, created_at)
+			 VALUES (?, 'revoke_collection', 'collection_item', ?, ?, ?, ?, ?, ?, NULL, ?)`,
+			p.DecisionID, item.ID, item.ReleaseID, reason, evJSON, decidedBy, now, now); err != nil {
+			return "", nil, fmt.Errorf("insert revoke_collection decision: %w", err)
+		}
+		out := RevokeItemResult{
+			Item: item,
+			Decision: core.LedgerDecision{
+				ID:           p.DecisionID,
+				Action:       core.DecisionRevokeCollection,
+				EntityType:   "collection_item",
+				EntityID:     item.ID,
+				ReleaseID:    item.ReleaseID,
+				Reason:       reason,
+				EvidenceJSON: evJSON,
+				DecidedBy:    decidedBy,
+				DecidedAt:    now,
+				CreatedAt:    now,
+			},
+		}
+		raw, err := marshalResult(out)
+		if err != nil {
+			return "", nil, err
+		}
+		id := item.ID
+		return raw, &id, nil
+	})
+	if err != nil {
+		return WriteResult[RevokeItemResult]{}, err
+	}
+	val, err := unmarshalResult[RevokeItemResult](res.ResponseJSON)
+	if err != nil {
+		return WriteResult[RevokeItemResult]{}, err
+	}
+	return WriteResult[RevokeItemResult]{Value: val, Replayed: res.Replayed}, nil
 }
 
 // RecordEvidenceParams holds pre-validated source_metadata fields.
@@ -835,8 +1168,12 @@ func (s *LedgerStore) FindArtists(ctx context.Context, query string) ([]core.Art
 }
 
 func (s *LedgerStore) attachArtistExtras(ctx context.Context, a *core.Artist) error {
+	return attachArtistExtrasTx(ctx, s.db, a)
+}
+
+func attachArtistExtrasTx(ctx context.Context, q DBTX, a *core.Artist) error {
 	var dn string
-	err := s.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT value FROM display_preferences
 		 WHERE entity_type = 'artist' AND entity_id = ? AND field = 'display_name'`, a.ID).Scan(&dn)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -844,7 +1181,7 @@ func (s *LedgerStore) attachArtistExtras(ctx context.Context, a *core.Artist) er
 	}
 	a.DisplayName = dn
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT id, artist_id, alias, kind, locale, source_metadata_id, created_at
 		 FROM artist_aliases WHERE artist_id = ? ORDER BY kind ASC, alias ASC, id ASC`, a.ID)
 	if err != nil {
@@ -985,11 +1322,12 @@ func (s *LedgerStore) FindReleaseCandidates(ctx context.Context, f ReleaseFilter
 	return out, nil
 }
 
-// ItemDetail bundles a CollectionItem with its Release and claim audit decision.
+// ItemDetail bundles a CollectionItem with its Release and audit decisions.
 type ItemDetail struct {
-	Item          core.CollectionItem  `json:"item"`
-	Release       core.Release         `json:"release"`
-	ClaimDecision *core.LedgerDecision `json:"claim_decision,omitempty"`
+	Item           core.CollectionItem  `json:"item"`
+	Release        core.Release         `json:"release"`
+	ClaimDecision  *core.LedgerDecision `json:"claim_decision,omitempty"`
+	RevokeDecision *core.LedgerDecision `json:"revoke_decision,omitempty"`
 }
 
 func (s *LedgerStore) GetItem(ctx context.Context, id string) (ItemDetail, error) {
@@ -1002,24 +1340,29 @@ func (s *LedgerStore) GetItem(ctx context.Context, id string) (ItemDetail, error
 		return ItemDetail{}, err
 	}
 	detail := ItemDetail{Item: it, Release: rel}
-	dec, err := s.getClaimDecision(ctx, id)
+	dec, err := s.getItemDecisionByAction(ctx, id, core.DecisionClaimCollection)
 	if err != nil {
 		return ItemDetail{}, err
 	}
 	detail.ClaimDecision = dec
+	revDec, err := s.getItemDecisionByAction(ctx, id, core.DecisionRevokeCollection)
+	if err != nil {
+		return ItemDetail{}, err
+	}
+	detail.RevokeDecision = revDec
 	return detail, nil
 }
 
 func getItemTx(ctx context.Context, q DBTX, id string) (core.CollectionItem, error) {
 	var it core.CollectionItem
-	var kind string
-	var ch, on, cur, cond, shelf, notes sql.NullString
+	var kind, status string
+	var revokedAt, ch, on, cur, cond, shelf, notes sql.NullString
 	var price sql.NullInt64
 	err := q.QueryRowContext(ctx,
-		`SELECT id, release_id, kind, acquisition_channel, acquired_on, price_cents,
+		`SELECT id, release_id, kind, status, revoked_at, acquisition_channel, acquired_on, price_cents,
 		        currency, condition, shelf_location, notes, version, created_at, updated_at
 		 FROM collection_items WHERE id = ?`, id).
-		Scan(&it.ID, &it.ReleaseID, &kind, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt)
+		Scan(&it.ID, &it.ReleaseID, &kind, &status, &revokedAt, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.CollectionItem{}, fmt.Errorf("%w: collection_item %s", core.ErrNotFound, id)
 	}
@@ -1027,6 +1370,8 @@ func getItemTx(ctx context.Context, q DBTX, id string) (core.CollectionItem, err
 		return core.CollectionItem{}, fmt.Errorf("storage: get collection_item %s: %w", id, err)
 	}
 	it.Kind = core.CollectionKind(kind)
+	it.Status = core.CollectionItemStatus(status)
+	it.RevokedAt = revokedAt.String
 	it.AcquisitionChannel = ch.String
 	it.AcquiredOn = on.String
 	it.PriceCents = int64PtrFromNull(price)
@@ -1037,35 +1382,44 @@ func getItemTx(ctx context.Context, q DBTX, id string) (core.CollectionItem, err
 	return it, nil
 }
 
-func (s *LedgerStore) getClaimDecision(ctx context.Context, itemID string) (*core.LedgerDecision, error) {
+func (s *LedgerStore) getItemDecisionByAction(ctx context.Context, itemID string, action core.LedgerDecisionAction) (*core.LedgerDecision, error) {
 	var d core.LedgerDecision
-	var action string
+	var act string
 	var srcID sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT id, action, entity_type, entity_id, release_id, reason, evidence_json,
 		        decided_by, decided_at, source_metadata_id, created_at
 		 FROM ledger_decisions
-		 WHERE action = 'claim_collection' AND entity_type = 'collection_item' AND entity_id = ?`, itemID).
-		Scan(&d.ID, &action, &d.EntityType, &d.EntityID, &d.ReleaseID, &d.Reason,
+		 WHERE action = ? AND entity_type = 'collection_item' AND entity_id = ?`, string(action), itemID).
+		Scan(&d.ID, &act, &d.EntityType, &d.EntityID, &d.ReleaseID, &d.Reason,
 			&d.EvidenceJSON, &d.DecidedBy, &d.DecidedAt, &srcID, &d.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("storage: load claim decision for %s: %w", itemID, err)
+		return nil, fmt.Errorf("storage: load %s decision for %s: %w", action, itemID, err)
 	}
-	d.Action = core.LedgerDecisionAction(action)
+	d.Action = core.LedgerDecisionAction(act)
 	d.SourceMetadataID = srcID.String
 	return &d, nil
 }
 
 // ItemFilter filters ListItems with stable (created_at, id) cursor pagination.
 type ItemFilter struct {
-	Kind          core.CollectionKind
-	ReleaseID     string
-	ReleaseStatus core.ReleaseStatus
-	Limit         int
-	Cursor        string
+	Kind           core.CollectionKind
+	Status         core.CollectionItemStatus
+	IncludeRevoked bool
+	ReleaseID      string
+	ReleaseStatus  core.ReleaseStatus
+	ArtistID       string
+	Query          string
+	Limit          int
+	Cursor         string
+}
+
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }
 
 type itemCursor struct {
@@ -1113,6 +1467,15 @@ func (s *LedgerStore) ListItems(ctx context.Context, f ItemFilter) (ItemPage, er
 		where = append(where, "ci.kind = ?")
 		args = append(args, string(f.Kind))
 	}
+	if f.Status != "" {
+		if !core.ValidCollectionItemStatus(f.Status) {
+			return ItemPage{}, fmt.Errorf("%w: invalid item status %q", core.ErrInvalidInput, f.Status)
+		}
+		where = append(where, "ci.status = ?")
+		args = append(args, string(f.Status))
+	} else if !f.IncludeRevoked {
+		where = append(where, "ci.status = 'active'")
+	}
 	if v := strings.TrimSpace(f.ReleaseID); v != "" {
 		where = append(where, "ci.release_id = ?")
 		args = append(args, v)
@@ -1124,6 +1487,35 @@ func (s *LedgerStore) ListItems(ctx context.Context, f ItemFilter) (ItemPage, er
 		where = append(where, "r.status = ?")
 		args = append(args, string(f.ReleaseStatus))
 	}
+	if v := strings.TrimSpace(f.ArtistID); v != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM release_artists ra WHERE ra.release_id = ci.release_id AND ra.artist_id = ?)")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(f.Query); v != "" {
+		pat := "%" + escapeLikePattern(v) + "%"
+		where = append(where, `(
+			LOWER(r.title) LIKE LOWER(?) ESCAPE '\'
+			OR EXISTS (
+				SELECT 1 FROM release_artists ra
+				JOIN artists a ON a.id = ra.artist_id
+				WHERE ra.release_id = ci.release_id
+				  AND (
+					LOWER(ra.credited_name) LIKE LOWER(?) ESCAPE '\'
+					OR LOWER(a.canonical_name) LIKE LOWER(?) ESCAPE '\'
+					OR EXISTS (
+						SELECT 1 FROM artist_aliases al
+						WHERE al.artist_id = a.id AND LOWER(al.alias) LIKE LOWER(?) ESCAPE '\'
+					)
+					OR EXISTS (
+						SELECT 1 FROM display_preferences dp
+						WHERE dp.entity_type = 'artist' AND dp.entity_id = a.id AND dp.field = 'display_name'
+						  AND LOWER(dp.value) LIKE LOWER(?) ESCAPE '\'
+					)
+				  )
+			)
+		)`)
+		args = append(args, pat, pat, pat, pat, pat)
+	}
 	if f.Cursor != "" {
 		cur, err := decodeItemCursor(f.Cursor)
 		if err != nil {
@@ -1132,7 +1524,7 @@ func (s *LedgerStore) ListItems(ctx context.Context, f ItemFilter) (ItemPage, er
 		where = append(where, "(ci.created_at > ? OR (ci.created_at = ? AND ci.id > ?))")
 		args = append(args, cur.CreatedAt, cur.CreatedAt, cur.ID)
 	}
-	query := `SELECT ci.id, ci.release_id, ci.kind, ci.acquisition_channel, ci.acquired_on, ci.price_cents,
+	query := `SELECT ci.id, ci.release_id, ci.kind, ci.status, ci.revoked_at, ci.acquisition_channel, ci.acquired_on, ci.price_cents,
 	                 ci.currency, ci.condition, ci.shelf_location, ci.notes, ci.version, ci.created_at, ci.updated_at
 	          FROM collection_items ci
 	          JOIN releases r ON r.id = ci.release_id`
@@ -1150,13 +1542,15 @@ func (s *LedgerStore) ListItems(ctx context.Context, f ItemFilter) (ItemPage, er
 	items := []core.CollectionItem{}
 	for rows.Next() {
 		var it core.CollectionItem
-		var kind string
-		var ch, on, cur, cond, shelf, notes sql.NullString
+		var kind, status string
+		var revokedAt, ch, on, cur, cond, shelf, notes sql.NullString
 		var price sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &status, &revokedAt, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			return ItemPage{}, fmt.Errorf("storage: scan collection_item: %w", err)
 		}
 		it.Kind = core.CollectionKind(kind)
+		it.Status = core.CollectionItemStatus(status)
+		it.RevokedAt = revokedAt.String
 		it.AcquisitionChannel = ch.String
 		it.AcquiredOn = on.String
 		it.PriceCents = int64PtrFromNull(price)
@@ -1189,7 +1583,7 @@ func (s *LedgerStore) LoadItemsAndReleases(ctx context.Context) ([]core.Collecti
 
 	items := []core.CollectionItem{}
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, release_id, kind, acquisition_channel, acquired_on, price_cents,
+		`SELECT id, release_id, kind, status, revoked_at, acquisition_channel, acquired_on, price_cents,
 		        currency, condition, shelf_location, notes, version, created_at, updated_at
 		 FROM collection_items ORDER BY created_at ASC, id ASC`)
 	if err != nil {
@@ -1197,14 +1591,16 @@ func (s *LedgerStore) LoadItemsAndReleases(ctx context.Context) ([]core.Collecti
 	}
 	for rows.Next() {
 		var it core.CollectionItem
-		var kind string
-		var ch, on, cur, cond, shelf, notes sql.NullString
+		var kind, status string
+		var revokedAt, ch, on, cur, cond, shelf, notes sql.NullString
 		var price sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &status, &revokedAt, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
 			_ = rows.Close()
 			return nil, nil, fmt.Errorf("storage: scan item for stats: %w", err)
 		}
 		it.Kind = core.CollectionKind(kind)
+		it.Status = core.CollectionItemStatus(status)
+		it.RevokedAt = revokedAt.String
 		it.AcquisitionChannel = ch.String
 		it.AcquiredOn = on.String
 		it.PriceCents = int64PtrFromNull(price)

@@ -17,6 +17,7 @@ var (
 	ErrAdditionalCopyRequired      = errors.New("core: existing copy found; explicit additional_copy intent is required")
 	ErrNoExistingCopyForAdditional = errors.New("core: additional_copy requested but no existing copy of same release and kind exists")
 	ErrReleaseAlreadyConfirmed     = errors.New("core: release is already confirmed")
+	ErrItemAlreadyRevoked          = errors.New("core: collection item is already revoked")
 	ErrBarcodeNotExternalID        = errors.New("core: barcode is release evidence, not an external identity provider")
 )
 
@@ -115,12 +116,27 @@ const (
 	ExtIDConflict   ExternalIdentityStatus = "conflict"
 )
 
+// CollectionItemStatus tracks whether a claimed CollectionItem is currently
+// part of the active collection or has been soft-revoked (K-6).
+type CollectionItemStatus string
+
+const (
+	ItemActive  CollectionItemStatus = "active"
+	ItemRevoked CollectionItemStatus = "revoked"
+)
+
+func ValidCollectionItemStatus(s CollectionItemStatus) bool {
+	return s == ItemActive || s == ItemRevoked
+}
+
 // LedgerDecisionAction names a branch-agnostic append-only audit action.
 type LedgerDecisionAction string
 
 const (
-	DecisionClaimCollection LedgerDecisionAction = "claim_collection"
-	DecisionConfirmRelease  LedgerDecisionAction = "confirm_release"
+	DecisionClaimCollection       LedgerDecisionAction = "claim_collection"
+	DecisionConfirmRelease        LedgerDecisionAction = "confirm_release"
+	DecisionRevokeCollection      LedgerDecisionAction = "revoke_collection"
+	DecisionAmendConfirmedRelease LedgerDecisionAction = "amend_confirmed_release"
 )
 
 // Core ledger entities aligned with SQLite migrations 001 and 002.
@@ -196,19 +212,21 @@ type Release struct {
 }
 
 type CollectionItem struct {
-	ID                 string         `json:"id"`
-	ReleaseID          string         `json:"release_id"`
-	Kind               CollectionKind `json:"kind"`
-	AcquisitionChannel string         `json:"acquisition_channel,omitempty"`
-	AcquiredOn         string         `json:"acquired_on,omitempty"`
-	PriceCents         *int64         `json:"price_cents,omitempty"`
-	Currency           string         `json:"currency,omitempty"`
-	Condition          string         `json:"condition,omitempty"`
-	ShelfLocation      string         `json:"shelf_location,omitempty"`
-	Notes              string         `json:"notes,omitempty"`
-	Version            int            `json:"version"`
-	CreatedAt          string         `json:"created_at"`
-	UpdatedAt          string         `json:"updated_at"`
+	ID                 string               `json:"id"`
+	ReleaseID          string               `json:"release_id"`
+	Kind               CollectionKind       `json:"kind"`
+	Status             CollectionItemStatus `json:"status"`
+	RevokedAt          string               `json:"revoked_at,omitempty"`
+	AcquisitionChannel string               `json:"acquisition_channel,omitempty"`
+	AcquiredOn         string               `json:"acquired_on,omitempty"`
+	PriceCents         *int64               `json:"price_cents,omitempty"`
+	Currency           string               `json:"currency,omitempty"`
+	Condition          string               `json:"condition,omitempty"`
+	ShelfLocation      string               `json:"shelf_location,omitempty"`
+	Notes              string               `json:"notes,omitempty"`
+	Version            int                  `json:"version"`
+	CreatedAt          string               `json:"created_at"`
+	UpdatedAt          string               `json:"updated_at"`
 }
 
 type SourceMetadata struct {
@@ -327,6 +345,47 @@ type UpdateItemInput struct {
 	Condition          *string `json:"condition,omitempty"`
 	ShelfLocation      *string `json:"shelf_location,omitempty"`
 	Notes              *string `json:"notes,omitempty"`
+}
+
+// UpdateArtistInput updates canonical artist metadata without mutating
+// release_artists.credited_name or personal display preferences (K6).
+type UpdateArtistInput struct {
+	ArtistID        string  `json:"artist_id"`
+	ExpectedVersion *int    `json:"expected_version,omitempty"`
+	CanonicalName   *string `json:"canonical_name,omitempty"`
+	Disambiguation  *string `json:"disambiguation,omitempty"`
+	Notes           *string `json:"notes,omitempty"`
+}
+
+// UpdateReleaseInput updates release metadata fields. Editing identity fields
+// on a confirmed release requires Reason and DecidedBy so an append-only
+// amend_confirmed_release audit decision can be recorded (K3 / K-6).
+type UpdateReleaseInput struct {
+	ReleaseID       string         `json:"release_id"`
+	ExpectedVersion *int           `json:"expected_version,omitempty"`
+	Title           *string        `json:"title,omitempty"`
+	Label           *string        `json:"label,omitempty"`
+	CatalogNumber   *string        `json:"catalog_number,omitempty"`
+	Barcode         *string        `json:"barcode,omitempty"`
+	ReleaseYear     *int           `json:"release_year,omitempty"`
+	ClearYear       bool           `json:"clear_year,omitempty"`
+	YearPrecision   *YearPrecision `json:"year_precision,omitempty"`
+	ReleaseDateText *string        `json:"release_date_text,omitempty"`
+	Country         *string        `json:"country,omitempty"`
+	Format          *string        `json:"format,omitempty"`
+	Notes           *string        `json:"notes,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	DecidedBy       string         `json:"decided_by,omitempty"`
+}
+
+// RevokeItemInput describes a soft-revocation of an active CollectionItem (K-6).
+// Revoked items are retained for audit history and cannot be reactivated.
+type RevokeItemInput struct {
+	ItemID          string `json:"item_id"`
+	ExpectedVersion *int   `json:"expected_version,omitempty"`
+	Reason          string `json:"reason"`
+	EvidenceJSON    string `json:"evidence_json,omitempty"`
+	DecidedBy       string `json:"decided_by"`
 }
 
 // ValidateCreateArtist trims and validates a canonical artist name.
@@ -528,6 +587,169 @@ func ValidateUpdateItem(in UpdateItemInput) error {
 	return nil
 }
 
+// ValidateUpdateArtist trims and validates mutable artist fields (K-6).
+func ValidateUpdateArtist(in UpdateArtistInput) (UpdateArtistInput, error) {
+	out := in
+	out.ArtistID = strings.TrimSpace(in.ArtistID)
+	if out.ArtistID == "" {
+		return UpdateArtistInput{}, fmt.Errorf("%w: artist_id is required", ErrInvalidInput)
+	}
+	if out.ExpectedVersion != nil && *out.ExpectedVersion < 1 {
+		return UpdateArtistInput{}, fmt.Errorf("%w: expected_version must be >= 1", ErrInvalidInput)
+	}
+	if out.CanonicalName == nil && out.Disambiguation == nil && out.Notes == nil {
+		return UpdateArtistInput{}, fmt.Errorf("%w: at least one artist field must be provided", ErrInvalidInput)
+	}
+	if out.CanonicalName != nil {
+		v := strings.TrimSpace(*out.CanonicalName)
+		if v == "" {
+			return UpdateArtistInput{}, fmt.Errorf("%w: canonical_name cannot be empty", ErrInvalidInput)
+		}
+		out.CanonicalName = &v
+	}
+	if out.Disambiguation != nil {
+		v := strings.TrimSpace(*out.Disambiguation)
+		out.Disambiguation = &v
+	}
+	if out.Notes != nil {
+		v := strings.TrimSpace(*out.Notes)
+		out.Notes = &v
+	}
+	return out, nil
+}
+
+// UpdateReleaseTouchesIdentity reports whether an UpdateReleaseInput modifies
+// edition identity fields (anything other than free-form notes).
+func UpdateReleaseTouchesIdentity(in UpdateReleaseInput) bool {
+	return in.Title != nil ||
+		in.Label != nil ||
+		in.CatalogNumber != nil ||
+		in.Barcode != nil ||
+		in.ReleaseYear != nil ||
+		in.ClearYear ||
+		in.YearPrecision != nil ||
+		in.ReleaseDateText != nil ||
+		in.Country != nil ||
+		in.Format != nil
+}
+
+// ValidateUpdateRelease trims and validates metadata edits to a Release.
+// When currentStatus is ReleaseConfirmed and identity fields are modified,
+// requiresAudit is returned as true and Reason + DecidedBy must be non-empty.
+// When currentStatus is empty (pre-validation before reading the row), the
+// confirmed-only audit requirement is deferred until the row status is known.
+func ValidateUpdateRelease(in UpdateReleaseInput, currentStatus ReleaseStatus) (UpdateReleaseInput, bool, error) {
+	out := in
+	out.ReleaseID = strings.TrimSpace(in.ReleaseID)
+	out.Reason = strings.TrimSpace(in.Reason)
+	out.DecidedBy = strings.TrimSpace(in.DecidedBy)
+	if out.ReleaseID == "" {
+		return UpdateReleaseInput{}, false, fmt.Errorf("%w: release_id is required", ErrInvalidInput)
+	}
+	if out.ExpectedVersion != nil && *out.ExpectedVersion < 1 {
+		return UpdateReleaseInput{}, false, fmt.Errorf("%w: expected_version must be >= 1", ErrInvalidInput)
+	}
+	if currentStatus != "" && !ValidReleaseStatus(currentStatus) {
+		return UpdateReleaseInput{}, false, fmt.Errorf("%w: unknown release status %q", ErrInvalidInput, currentStatus)
+	}
+	if !UpdateReleaseTouchesIdentity(out) && out.Notes == nil {
+		return UpdateReleaseInput{}, false, fmt.Errorf("%w: at least one release field must be provided", ErrInvalidInput)
+	}
+	if out.ClearYear && out.ReleaseYear != nil {
+		return UpdateReleaseInput{}, false, fmt.Errorf("%w: cannot set both release_year and clear_year", ErrInvalidInput)
+	}
+	if out.Title != nil {
+		v := strings.TrimSpace(*out.Title)
+		if v == "" {
+			return UpdateReleaseInput{}, false, fmt.Errorf("%w: release title cannot be empty", ErrInvalidInput)
+		}
+		out.Title = &v
+	}
+	if out.Label != nil {
+		v := strings.TrimSpace(*out.Label)
+		out.Label = &v
+	}
+	if out.CatalogNumber != nil {
+		v := strings.TrimSpace(*out.CatalogNumber)
+		out.CatalogNumber = &v
+	}
+	if out.Barcode != nil {
+		v := strings.TrimSpace(*out.Barcode)
+		out.Barcode = &v
+	}
+	if out.ReleaseYear != nil {
+		y := *out.ReleaseYear
+		if y < 1000 || y > 2100 {
+			return UpdateReleaseInput{}, false, fmt.Errorf("%w: release_year %d must be between 1000 and 2100", ErrInvalidInput, y)
+		}
+		out.ReleaseYear = &y
+	}
+	if out.YearPrecision != nil {
+		if !ValidYearPrecision(*out.YearPrecision) {
+			return UpdateReleaseInput{}, false, fmt.Errorf("%w: invalid year_precision %q", ErrInvalidInput, *out.YearPrecision)
+		}
+		p := *out.YearPrecision
+		out.YearPrecision = &p
+	}
+	if out.ReleaseDateText != nil {
+		v := strings.TrimSpace(*out.ReleaseDateText)
+		out.ReleaseDateText = &v
+	}
+	if out.Country != nil {
+		v := strings.TrimSpace(*out.Country)
+		out.Country = &v
+	}
+	if out.Format != nil {
+		v := strings.TrimSpace(*out.Format)
+		out.Format = &v
+	}
+	if out.Notes != nil {
+		v := strings.TrimSpace(*out.Notes)
+		out.Notes = &v
+	}
+	requiresAudit := currentStatus == ReleaseConfirmed && UpdateReleaseTouchesIdentity(out)
+	if requiresAudit {
+		if out.Reason == "" {
+			return UpdateReleaseInput{}, true, fmt.Errorf("%w: reason is required when updating identity fields of a confirmed release", ErrInvalidInput)
+		}
+		if out.DecidedBy == "" {
+			return UpdateReleaseInput{}, true, fmt.Errorf("%w: decided_by is required when updating identity fields of a confirmed release", ErrInvalidInput)
+		}
+	}
+	return out, requiresAudit, nil
+}
+
+// ValidateRevokeItem validates soft-revocation of a CollectionItem (K-6).
+// Returns normalized evidence JSON ready for ledger_decisions.
+func ValidateRevokeItem(in RevokeItemInput, currentStatus CollectionItemStatus) (string, error) {
+	if strings.TrimSpace(in.ItemID) == "" {
+		return "", fmt.Errorf("%w: item_id is required", ErrInvalidInput)
+	}
+	if in.ExpectedVersion != nil && *in.ExpectedVersion < 1 {
+		return "", fmt.Errorf("%w: expected_version must be >= 1", ErrInvalidInput)
+	}
+	if currentStatus == ItemRevoked {
+		return "", ErrItemAlreadyRevoked
+	}
+	if currentStatus != "" && currentStatus != ItemActive {
+		return "", fmt.Errorf("%w: unknown collection_item status %q", ErrInvalidInput, currentStatus)
+	}
+	if strings.TrimSpace(in.Reason) == "" {
+		return "", fmt.Errorf("%w: revocation reason is required", ErrInvalidInput)
+	}
+	if strings.TrimSpace(in.DecidedBy) == "" {
+		return "", fmt.Errorf("%w: decided_by is required", ErrInvalidInput)
+	}
+	ev := strings.TrimSpace(in.EvidenceJSON)
+	if ev == "" {
+		return `{"action":"revoke_collection"}`, nil
+	}
+	if err := validateJSONObject(ev); err != nil {
+		return "", fmt.Errorf("%w: evidence_json: %v", ErrInvalidInput, err)
+	}
+	return ev, nil
+}
+
 // ValidateRecordEvidence validates a source_metadata row and computes its
 // deterministic content hash.
 func ValidateRecordEvidence(entityType, entityID, provider, payloadJSON string) (string, error) {
@@ -581,6 +803,14 @@ func ComputeCollectionStats(items []CollectionItem, releases map[string]Release)
 	var stats CollectionStats
 	seenReleases := make(map[string]ReleaseStatus, len(releases))
 	for _, it := range items {
+		switch it.Status {
+		case "", ItemActive:
+			// active item
+		case ItemRevoked:
+			continue
+		default:
+			return CollectionStats{}, fmt.Errorf("%w: item %s has invalid status %q", ErrInvalidInput, it.ID, it.Status)
+		}
 		switch it.Kind {
 		case KindPhysical:
 			stats.PhysicalItems++

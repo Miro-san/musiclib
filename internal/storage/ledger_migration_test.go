@@ -2,10 +2,13 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"testing"
+	"testing/fstest"
 )
 
 func TestMigration002UpgradeFromV1WithBackup(t *testing.T) {
@@ -149,4 +152,165 @@ func TestOpenNoMigrateRejectsV1WithoutModifying(t *testing.T) {
 	if n := queryInt(t, raw, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ledger_decisions'`); n != 0 {
 		t.Fatalf("ledger_decisions table unexpectedly created (count=%d)", n)
 	}
+}
+
+func TestMigration003UpgradeFromV2WithBackup(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v2.db")
+	m1, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatalf("read 001: %v", err)
+	}
+	m2, err := fs.ReadFile(EmbeddedMigrations(), "002_ledger_decisions.sql")
+	if err != nil {
+		t.Fatalf("read 002: %v", err)
+	}
+	v2FS := fstest.MapFS{
+		"001_initial.sql":          &fstest.MapFile{Data: m1},
+		"002_ledger_decisions.sql": &fstest.MapFile{Data: m2},
+	}
+
+	raw, err := openRaw(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openRaw v2: %v", err)
+	}
+	if err := Migrate(ctx, raw, v2FS); err != nil {
+		_ = raw.Close()
+		t.Fatalf("migrate v2: %v", err)
+	}
+	insertArtist(t, raw, fixtureArtistID, "David Tao")
+	insertRelease(t, raw, fixtureRelease1ID, "David Tao", 1997)
+	insertCollectionItem(t, raw, fixtureItem1ID, fixtureRelease1ID, "physical")
+	mustExec(t, raw,
+		`INSERT INTO ledger_decisions (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, created_at)
+		 VALUES ('d-v2-1', 'claim_collection', 'collection_item', ?, ?, 'initial claim', '{}', 'owner', ?, ?)`,
+		fixtureItem1ID, fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close v2: %v", err)
+	}
+
+	backupDir := makeBackupDir(t, dbPath)
+	upgraded, err := OpenWithBackup(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenWithBackup v2->v3: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion = (%d, %v), want %d", sv, err, LatestSchemaVersion)
+	}
+	if got := queryString(t, upgraded, `SELECT status FROM collection_items WHERE id = ?`, fixtureItem1ID); got != "active" {
+		t.Fatalf("migrated item status = %q, want active", got)
+	}
+	if n := queryInt(t, upgraded, `SELECT COUNT(*) FROM ledger_decisions WHERE id = 'd-v2-1'`); n != 1 {
+		t.Fatalf("existing ledger_decisions row lost: count=%d", n)
+	}
+	entries := readDirNames(t, backupDir)
+	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v2-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
+		t.Fatalf("expected one pre-migration v2 backup, got %v", entries)
+	}
+
+	// Revocation triggers: revoked_at required when revoked; revoked is terminal/immutable.
+	mustFailExec(t, upgraded, "revoked_at is required",
+		`UPDATE collection_items SET status = 'revoked' WHERE id = ?`, fixtureItem1ID)
+	mustExec(t, upgraded,
+		`UPDATE collection_items SET status = 'revoked', revoked_at = ? WHERE id = ?`, fixtureTimestamp, fixtureItem1ID)
+	mustFailExec(t, upgraded, "revoked item is immutable",
+		`UPDATE collection_items SET status = 'active', revoked_at = NULL WHERE id = ?`, fixtureItem1ID)
+	mustFailExec(t, upgraded, "revoked item is immutable",
+		`UPDATE collection_items SET notes = 'cant edit' WHERE id = ?`, fixtureItem1ID)
+
+	// New revoke_collection action allowed once per item; duplicate rejected.
+	mustExec(t, upgraded,
+		`INSERT INTO ledger_decisions (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, created_at)
+		 VALUES ('d-rev-1', 'revoke_collection', 'collection_item', ?, ?, 'sold', '{}', 'owner', ?, ?)`,
+		fixtureItem1ID, fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	mustFailExec(t, upgraded, "UNIQUE constraint failed",
+		`INSERT INTO ledger_decisions (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, created_at)
+		 VALUES ('d-rev-2', 'revoke_collection', 'collection_item', ?, ?, 'dup', '{}', 'owner', ?, ?)`,
+		fixtureItem1ID, fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	mustFailExec(t, upgraded, "ledger_decisions is append-only",
+		`DELETE FROM ledger_decisions WHERE id = 'd-rev-1'`)
+}
+
+func TestOpenForBackupAllowsV1AndRejectsV0AndNewer(t *testing.T) {
+	ctx := context.Background()
+
+	// v1 DB can be opened for backup without migrating.
+	v1DB, v1Path := openV1FixtureWithData(t)
+	if err := v1DB.Close(); err != nil {
+		t.Fatalf("close v1: %v", err)
+	}
+	bDB, err := OpenForBackup(ctx, v1Path)
+	if err != nil {
+		t.Fatalf("OpenForBackup(v1): %v", err)
+	}
+	if sv, err := SchemaVersion(ctx, bDB); err != nil || sv != 1 {
+		_ = bDB.Close()
+		t.Fatalf("schema_version on v1 backup open = (%d, %v), want 1", sv, err)
+	}
+	dest := filepath.Join(t.TempDir(), "v1-backup.db")
+	info, err := Backup(ctx, bDB, dest)
+	_ = bDB.Close()
+	if err != nil || info.SchemaVersion != 1 {
+		t.Fatalf("Backup(v1) = (%+v, %v), want schema_version=1", info, err)
+	}
+	// Original DB must still be v1.
+	raw, err := openRaw(ctx, v1Path)
+	if err != nil {
+		t.Fatalf("reopen v1 raw: %v", err)
+	}
+	defer raw.Close()
+	if sv, err := SchemaVersion(ctx, raw); err != nil || sv != 1 {
+		t.Fatalf("v1 schema_version after backup = (%d, %v), want 1", sv, err)
+	}
+
+	// Empty (v0) DB rejected with ErrSchemaTooOld.
+	emptyPath := filepath.Join(t.TempDir(), "empty.db")
+	eDB, err := openRaw(ctx, emptyPath)
+	if err != nil {
+		t.Fatalf("openRaw empty: %v", err)
+	}
+	_ = eDB.Close()
+	if opened, err := OpenForBackup(ctx, emptyPath); !errors.Is(err, ErrSchemaTooOld) {
+		if opened != nil {
+			_ = opened.Close()
+		}
+		t.Fatalf("OpenForBackup(v0) err = %v, want ErrSchemaTooOld", err)
+	}
+
+	// Future schema_version rejected with ErrSchemaTooNew.
+	futurePath := filepath.Join(t.TempDir(), "future.db")
+	fDB, err := Open(ctx, futurePath)
+	if err != nil {
+		t.Fatalf("Open future: %v", err)
+	}
+	mustExec(t, fDB,
+		`INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (999, 'future', 'abc', ?)`,
+		fixtureTimestamp)
+	_ = fDB.Close()
+	if opened, err := OpenForBackup(ctx, futurePath); !errors.Is(err, ErrSchemaTooNew) {
+		if opened != nil {
+			_ = opened.Close()
+		}
+		t.Fatalf("OpenForBackup(v999) err = %v, want ErrSchemaTooNew", err)
+	}
+
+	// Tampered checksum rejected with ErrMigrationChecksumMismatch.
+	badPath := filepath.Join(t.TempDir(), "badsum.db")
+	cDB, err := Open(ctx, badPath)
+	if err != nil {
+		t.Fatalf("Open badsum: %v", err)
+	}
+	mustExec(t, cDB, `UPDATE schema_migrations SET checksum = 'deadbeef' WHERE version = 1`)
+	_ = cDB.Close()
+	if opened, err := OpenForBackup(ctx, badPath); !errors.Is(err, ErrMigrationChecksumMismatch) {
+		if opened != nil {
+			_ = opened.Close()
+		}
+		t.Fatalf("OpenForBackup(badsum) err = %v, want ErrMigrationChecksumMismatch", err)
+	}
+
+	// Suppress unused sql import if refactored later.
+	var _ *sql.DB = raw
 }
