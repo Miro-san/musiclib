@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -246,21 +247,38 @@ func TestGalleryAuditSummaryMappingWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open writable: %v", err)
 	}
-	for _, q := range []string{
-		`CREATE TABLE collection_claim_decisions (
-			id TEXT PRIMARY KEY,
-			collection_item_id TEXT NOT NULL,
-			release_resolution TEXT NOT NULL,
-			edition_evidence_level TEXT NOT NULL,
-			decided_at TEXT NOT NULL,
-			year_mismatch_overridden INTEGER NOT NULL DEFAULT 0,
-			evidence_json TEXT NOT NULL DEFAULT '{}'
-		)`,
-		`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden, evidence_json)
-		 VALUES ('aud_1','ci_1','existing_confirmed','local_evidence_consistent','2026-12-26T00:00:00Z',1,'{"secret":"do-not-leak"}')`,
-	} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatalf("exec %q: %v", q, err)
+	// 集成态（R-003b 002 已并入）下审计表已由迁移创建且含 claim_id 列；
+	// 独立分支（001-only）下需自行建一张最小审计表模拟“表已存在”。
+	if galleryAuditHasColumn(t, db, "claim_id") {
+		if _, err := db.Exec(`INSERT INTO collection_claim_decisions
+			(id, collection_item_id, release_id, claim_id, proposal_id, request_hash, claim_kind, claim_intent,
+			 existing_count, claim_ordinal, release_resolution, edition_evidence_level, year_mismatch_overridden,
+			 mismatch_reason, decided_by, decided_at, evidence_json, notes, created_at)
+			VALUES ('aud_1','ci_1','r1','claim_1','prop_1',?, 'physical','initial',
+			 0,1,'existing_confirmed','local_evidence_consistent',1,
+			 '本地年份与发行年份不一致','owner','2026-12-26T00:00:00Z',
+			 '{"secret":"do-not-leak"}',NULL,'2026-12-26T00:00:00Z')`, strings.Repeat("a", 64)); err != nil {
+			db.Close()
+			t.Fatalf("insert 002 audit row: %v", err)
+		}
+	} else {
+		for _, q := range []string{
+			`CREATE TABLE collection_claim_decisions (
+				id TEXT PRIMARY KEY,
+				collection_item_id TEXT NOT NULL,
+				release_resolution TEXT NOT NULL,
+				edition_evidence_level TEXT NOT NULL,
+				decided_at TEXT NOT NULL,
+				year_mismatch_overridden INTEGER NOT NULL DEFAULT 0,
+				evidence_json TEXT NOT NULL DEFAULT '{}'
+			)`,
+			`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden, evidence_json)
+			 VALUES ('aud_1','ci_1','existing_confirmed','local_evidence_consistent','2026-12-26T00:00:00Z',1,'{"secret":"do-not-leak"}')`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				db.Close()
+				t.Fatalf("exec %q: %v", q, err)
+			}
 		}
 	}
 	if err := db.Close(); err != nil {
@@ -278,4 +296,36 @@ func TestGalleryAuditSummaryMappingWhenPresent(t *testing.T) {
 		d.AuditSummary.DecidedAt != "2026-12-26T00:00:00Z" || !d.AuditSummary.YearMismatchOverridden {
 		t.Fatalf("audit summary = %+v", d.AuditSummary)
 	}
+	// 明细传输对象不得带出 evidence_json 原文。
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal detail: %v", err)
+	}
+	if strings.Contains(string(raw), "do-not-leak") || strings.Contains(string(raw), "evidence_json") {
+		t.Fatalf("detail leaks evidence_json: %s", raw)
+	}
+}
+
+// galleryAuditHasColumn reports whether collection_claim_decisions exists and
+// has the given column.
+func galleryAuditHasColumn(t *testing.T, db *sql.DB, col string) bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('collection_claim_decisions')`)
+	if err != nil {
+		t.Fatalf("inspect claim audit table: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		if name == col {
+			return true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate columns: %v", err)
+	}
+	return false
 }

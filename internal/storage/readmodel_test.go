@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -220,7 +221,8 @@ func TestReadModelStatsSchemaVersionAndAuditAbsent(t *testing.T) {
 		t.Fatalf("schema version = %d (err %v), want %d", got, err, want)
 	}
 
-	// A 001-only catalog has no claim audit table → audit omitted, not an error.
+	// No audit rows (table absent on a 001-only catalog, or empty after 002)
+	// → audit omitted, not an error.
 	if a, ok, err := rm.LatestClaimAudit(ctx, "ci_1"); err != nil || ok {
 		t.Fatalf("audit absent: ok=%v err=%v rows=%+v", ok, err, a)
 	}
@@ -229,28 +231,44 @@ func TestReadModelStatsSchemaVersionAndAuditAbsent(t *testing.T) {
 func TestReadModelLatestClaimAuditWhenPresent(t *testing.T) {
 	ctx := context.Background()
 	path := seedReadModelDB(t)
-	// Simulate a catalog that has the R-003b audit table (as after 002).
 	db, err := sql.Open(sqliteDriverName, "file:"+path)
 	if err != nil {
 		t.Fatalf("open writable: %v", err)
 	}
-	stmts := []string{
-		`CREATE TABLE collection_claim_decisions (
-			id TEXT PRIMARY KEY,
-			collection_item_id TEXT NOT NULL,
-			release_resolution TEXT NOT NULL,
-			edition_evidence_level TEXT NOT NULL,
-			decided_at TEXT NOT NULL,
-			year_mismatch_overridden INTEGER NOT NULL DEFAULT 0
-		)`,
-		`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden)
-		 VALUES ('aud_old','ci_1','existing_pending','human_selected_candidate','2026-12-25T00:00:00Z',0)`,
-		`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden)
-		 VALUES ('aud_new','ci_1','existing_confirmed','local_evidence_consistent','2026-12-26T00:00:00Z',1)`,
-	}
-	for _, q := range stmts {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatalf("exec %q: %v", q, err)
+	// 集成态（002 已并入）审计表已存在：每项仅一条（collection_item_id UNIQUE），
+	// 直接写入合法 002 行；独立分支（001-only）下自建最小表并验证“取最新一条”。
+	if rmAuditHasColumn(t, db, "claim_id") {
+		if _, err := db.Exec(`INSERT INTO collection_claim_decisions
+			(id, collection_item_id, release_id, claim_id, proposal_id, request_hash, claim_kind, claim_intent,
+			 existing_count, claim_ordinal, release_resolution, edition_evidence_level, year_mismatch_overridden,
+			 mismatch_reason, decided_by, decided_at, evidence_json, notes, created_at)
+			VALUES ('aud_new','ci_1','r1','claim_1','prop_1',?, 'physical','initial',
+			 0,1,'existing_confirmed','local_evidence_consistent',1,
+			 '本地年份与发行年份不一致','owner','2026-12-26T00:00:00Z',
+			 '{"basis":"local"}',NULL,'2026-12-26T00:00:00Z')`, strings.Repeat("b", 64)); err != nil {
+			db.Close()
+			t.Fatalf("insert 002 audit row: %v", err)
+		}
+	} else {
+		stmts := []string{
+			`CREATE TABLE collection_claim_decisions (
+				id TEXT PRIMARY KEY,
+				collection_item_id TEXT NOT NULL,
+				release_resolution TEXT NOT NULL,
+				edition_evidence_level TEXT NOT NULL,
+				decided_at TEXT NOT NULL,
+				year_mismatch_overridden INTEGER NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden)
+			 VALUES ('aud_old','ci_1','existing_pending','human_selected_candidate','2026-12-25T00:00:00Z',0)`,
+			`INSERT INTO collection_claim_decisions (id, collection_item_id, release_resolution, edition_evidence_level, decided_at, year_mismatch_overridden)
+			 VALUES ('aud_new','ci_1','existing_confirmed','local_evidence_consistent','2026-12-26T00:00:00Z',1)`,
+		}
+		for _, q := range stmts {
+			if _, err := db.Exec(q); err != nil {
+				db.Close()
+				t.Fatalf("exec %q: %v", q, err)
+			}
 		}
 	}
 	if err := db.Close(); err != nil {
@@ -273,6 +291,30 @@ func TestReadModelLatestClaimAuditWhenPresent(t *testing.T) {
 	if _, ok, err := rm.LatestClaimAudit(ctx, "ci_2"); err != nil || ok {
 		t.Fatalf("item without audit ok=%v err=%v, want false/nil", ok, err)
 	}
+}
+
+// rmAuditHasColumn reports whether collection_claim_decisions exists and has
+// the given column.
+func rmAuditHasColumn(t *testing.T, db *sql.DB, col string) bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info('collection_claim_decisions')`)
+	if err != nil {
+		t.Fatalf("inspect claim audit table: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		if name == col {
+			return true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate columns: %v", err)
+	}
+	return false
 }
 
 func TestReadModelZeroWriteAndMissingPath(t *testing.T) {
