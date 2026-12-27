@@ -190,7 +190,7 @@ describe('收藏墙分页 / 加载更多', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多（还有 25 张）' }))
     const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('加载失败')
+    expect(alert.textContent).toBe('加载失败：网络错误，请稍后重试')
     // 已加载的 20 件仍在，不会清空已看到的内容。
     expect(gridIds()).toHaveLength(20)
     expect(screen.getByTestId('shown-count').textContent).toBe('已显示 20 / 共 45 张')

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  ApiError,
   fetchCollection,
   fetchItem,
   PAGE_SIZE,
@@ -39,6 +40,12 @@ const EVIDENCE_LABEL: Record<string, string> = {
   human_selected_candidate: '人工选择候选',
   human_selected_pending: '人工选择待确认版次',
   new_local_pending: '本地新建待确认',
+}
+
+// 网络层失败（服务未启动/连接中断）给出中文提示；API 业务错误保留后端消息。
+function errorMessage(err: unknown): string {
+  if (err instanceof ApiError) return err.message
+  return '网络错误，请稍后重试'
 }
 
 function hasPendingBadge(status: string): boolean {
@@ -122,7 +129,7 @@ function ListView({ navigate }: { navigate: (to: string) => void }) {
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || generationRef.current !== generation) return
-        setState({ status: 'error', message: err instanceof Error ? err.message : '加载失败' })
+        setState({ status: 'error', message: errorMessage(err) })
       })
     return () => controller.abort()
   }, [kind, reloadKey])
@@ -154,7 +161,7 @@ function ListView({ navigate }: { navigate: (to: string) => void }) {
       .catch((err: unknown) => {
         if (generationRef.current !== generation || controller.signal.aborted) return
         setMoreLoading(false)
-        setMoreError(err instanceof Error ? err.message : '加载失败')
+        setMoreError(errorMessage(err))
       })
   }
 
@@ -301,7 +308,7 @@ function DetailView({ id, navigate }: { id: string; navigate: (to: string) => vo
       .then((data) => setState({ status: 'ok', data }))
       .catch((err: unknown) => {
         if (controller.signal.aborted) return
-        setState({ status: 'error', message: err instanceof Error ? err.message : '加载失败' })
+        setState({ status: 'error', message: errorMessage(err) })
       })
     return () => controller.abort()
   }, [id, reloadKey])
