@@ -35,7 +35,7 @@
 
 | # | 不变量 |
 | --- | --- |
-| K1 | **收藏事实只由人工显式创建。** 扫描、识别、归档、复制、备份、抓轨、外部候选、AI 结果都不能创建 `CollectionItem`。 |
+| K1 | **收藏事实只由人工显式创建。** 扫描、识别、归档、复制、备份、抓轨、外部候选、AI 结果都不能创建 `CollectionItem`。CLI 调用 `collection add` 本身即收藏者显式人工动作（`--reason` 默认 `"cli: owner explicit add"`，仅作补充说明；`release confirm` 仍须显式填写 `--reason` 与 `--evidence`）。 |
 | K2 | **计数口径（R-01）。** 同版实体买两张 = 2 件；实体抓轨不新增收藏；另购数字版 = 新增 1 件 `kind=digital`；复制、多存储位置、备份不新增收藏。`kind` 创建后不可变。 |
 | K3 | **版次身份分层（R-02）。** 本地证据匹配（仅候选）≠ 人工选择候选 ≠ 人工确认版次。新建 Release 无强证据时一律 `pending_confirmation`；pending 不会自动升级；确认版次必须带证据/理由并留审计。 |
 | K4 | **收藏与版次确认解耦。** 可以先登记"我拥有它"，关联 pending Release，之后再补证据确认版次。 |
@@ -49,14 +49,14 @@
 
 内核对外只暴露命令与查询。CLI、未来的 HTTP API / PWA、各分支都调用同一套接口，不各写一套判断。
 
-**命令（写）**——全部要求幂等键，全部写审计：
+**命令（写）**——全部要求幂等键（CLI 省略 `--idempotency-key` 时自动生成并视为新请求；未来的 HTTP API 写接口**必须**要求客户端显式提供幂等键，以保证重放语义），全部写审计：
 
 | 命令 | 说明 |
 | --- | --- |
 | `CreateArtist` / `AddAlias` / `SetDisplayName` | 音乐人身份与个人显示偏好 |
 | `CreateRelease` | 默认 `pending_confirmation` |
-| `AddItem` | 加入收藏：`release`、`kind`、可选购买信息/位置/备注；返回已有同版数量，"再加一份"需显式意图 |
-| `UpdateItem` | 只改非身份字段（位置、品相、备注等） |
+| `AddItem` | 加入收藏：`release`、`kind`、可选购买信息/位置/备注；返回已有同版数量，"再加一份"需显式意图；CLI 调用本身即显式人工动作（`--reason` 默认 `"cli: owner explicit add"`） |
+| `UpdateItem` | 只改非身份字段（位置、品相、备注等）；支持可选 `ExpectedVersion` 乐观锁 |
 | `ConfirmRelease` | pending → confirmed，必须附证据与理由 |
 | `RecordEvidence` / `LinkExternalIdentity` | 挂载来源证据与外部映射（分支提交候选时使用） |
 
@@ -83,7 +83,7 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql`（13 表 / 16 索引 / 20 触发器，schema v2） |
+| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql`（13 表 / 16 索引 / 21 触发器，schema v2） |
 | 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询、`LedgerStore` |
 | 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（含纯函数单测） |
 | 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（待审计合入） |

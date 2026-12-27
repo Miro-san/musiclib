@@ -124,5 +124,5 @@ MusicLib 是一个**以个人收藏账本为中心的私人唱片馆**：把实�
 
 - `--json` 模式 stdout 只输出 JSON，诊断进 stderr。
 - 统一错误包含稳定的 `code`、`message`、`hint`；退出码稳定并有测试。
-- 稳定内部 ID；列表稳定排序并支持 cursor；写请求定义 `idempotency_key` 的作用域与冲突语义。
+- 稳定内部 ID；列表稳定排序并支持 cursor；写请求定义 `idempotency_key` 的作用域与冲突语义（CLI 省略时自动生成新键；**HTTP API 写端点必须要求客户端显式提供 `idempotency_key`**，以保证重放语义）。
 - 提供版本、`schema_version`、`capabilities` 信息。

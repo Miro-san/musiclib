@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Miro-san/musiclib/internal/core"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // LedgerStore provides transactional, idempotent read/write access to the
@@ -27,7 +29,7 @@ func NewLedgerStore(db *sql.DB) *LedgerStore {
 }
 
 func (s *LedgerStore) nowRFC3339() string {
-	return s.now().UTC().Format(time.RFC3339Nano)
+	return formatTimestamp(s.now())
 }
 
 func nullString(s string) any {
@@ -84,7 +86,11 @@ func unmarshalResult[T any](raw string) (T, error) {
 }
 
 func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		return se.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+	}
+	return false
 }
 
 // WriteResult wraps a write operation outcome with idempotent replay metadata.
@@ -544,6 +550,11 @@ func (s *LedgerStore) UpdateItem(ctx context.Context, req IdempotencyRequest, in
 		if err != nil {
 			return "", nil, err
 		}
+		prevVersion := item.Version
+		if in.ExpectedVersion != nil && prevVersion != *in.ExpectedVersion {
+			return "", nil, fmt.Errorf("%w: collection_item %s version mismatch (expected %d, current %d)",
+				core.ErrConflict, item.ID, *in.ExpectedVersion, prevVersion)
+		}
 		if in.AcquisitionChannel != nil {
 			item.AcquisitionChannel = *in.AcquisitionChannel
 		}
@@ -572,16 +583,24 @@ func (s *LedgerStore) UpdateItem(ctx context.Context, req IdempotencyRequest, in
 		item.Version++
 		item.UpdatedAt = now
 		// Kind and release_id are intentionally omitted from the UPDATE (K2).
-		if _, err := tx.ExecContext(ctx,
+		execRes, err := tx.ExecContext(ctx,
 			`UPDATE collection_items
 			 SET acquisition_channel = ?, acquired_on = ?, price_cents = ?, currency = ?,
 			     condition = ?, shelf_location = ?, notes = ?, version = ?, updated_at = ?
-			 WHERE id = ?`,
+			 WHERE id = ? AND version = ?`,
 			nullString(item.AcquisitionChannel), nullString(item.AcquiredOn),
 			nullInt64(item.PriceCents), nullString(item.Currency),
 			nullString(item.Condition), nullString(item.ShelfLocation),
-			nullString(item.Notes), item.Version, item.UpdatedAt, item.ID); err != nil {
+			nullString(item.Notes), item.Version, item.UpdatedAt, item.ID, prevVersion)
+		if err != nil {
 			return "", nil, fmt.Errorf("update collection_item: %w", err)
+		}
+		n, err := execRes.RowsAffected()
+		if err != nil {
+			return "", nil, fmt.Errorf("update collection_item rows affected: %w", err)
+		}
+		if n == 0 {
+			return "", nil, fmt.Errorf("%w: collection_item %s version conflict", core.ErrConflict, item.ID)
 		}
 		raw, err := marshalResult(item)
 		if err != nil {
@@ -613,13 +632,24 @@ type RecordEvidenceParams struct {
 
 func (s *LedgerStore) RecordEvidence(ctx context.Context, req IdempotencyRequest, p RecordEvidenceParams) (WriteResult[core.SourceMetadata], error) {
 	res, err := RunIdempotent(ctx, s.db, req, func(ctx context.Context, tx DBTX) (string, *string, error) {
+		table, err := entityTableForType(p.EntityType)
+		if err != nil {
+			return "", nil, err
+		}
+		exists, err := entityExists(ctx, tx, table, p.EntityID)
+		if err != nil {
+			return "", nil, err
+		}
+		if !exists {
+			return "", nil, fmt.Errorf("%w: %s %s", core.ErrNotFound, p.EntityType, p.EntityID)
+		}
 		now := s.nowRFC3339()
 		fetched := p.FetchedAt
 		if fetched == "" {
 			fetched = now
 		}
 		var out core.SourceMetadata
-		err := tx.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			`SELECT id, entity_type, entity_id, provider, payload_json, content_hash, fetched_at, created_at
 			 FROM source_metadata
 			 WHERE entity_type = ? AND entity_id = ? AND provider = ? AND content_hash = ?`,
@@ -678,6 +708,17 @@ type LinkExternalIdentityParams struct {
 
 func (s *LedgerStore) LinkExternalIdentity(ctx context.Context, req IdempotencyRequest, p LinkExternalIdentityParams) (WriteResult[core.ExternalIdentity], error) {
 	res, err := RunIdempotent(ctx, s.db, req, func(ctx context.Context, tx DBTX) (string, *string, error) {
+		table, err := entityTableForType(p.EntityType)
+		if err != nil {
+			return "", nil, err
+		}
+		exists, err := entityExists(ctx, tx, table, p.EntityID)
+		if err != nil {
+			return "", nil, err
+		}
+		if !exists {
+			return "", nil, fmt.Errorf("%w: %s %s", core.ErrNotFound, p.EntityType, p.EntityID)
+		}
 		now := s.nowRFC3339()
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO external_identities
@@ -1140,21 +1181,27 @@ func (s *LedgerStore) ListItems(ctx context.Context, f ItemFilter) (ItemPage, er
 // LoadItemsAndReleases loads all collection_items and their referenced
 // releases so the application layer can compute stats via core.ComputeCollectionStats.
 func (s *LedgerStore) LoadItemsAndReleases(ctx context.Context) ([]core.CollectionItem, map[string]core.Release, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("storage: begin read-only tx for stats: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	items := []core.CollectionItem{}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := tx.QueryContext(ctx,
 		`SELECT id, release_id, kind, acquisition_channel, acquired_on, price_cents,
 		        currency, condition, shelf_location, notes, version, created_at, updated_at
 		 FROM collection_items ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("storage: load items for stats: %w", err)
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var it core.CollectionItem
 		var kind string
 		var ch, on, cur, cond, shelf, notes sql.NullString
 		var price sql.NullInt64
 		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			_ = rows.Close()
 			return nil, nil, fmt.Errorf("storage: scan item for stats: %w", err)
 		}
 		it.Kind = core.CollectionKind(kind)
@@ -1168,20 +1215,24 @@ func (s *LedgerStore) LoadItemsAndReleases(ctx context.Context) ([]core.Collecti
 		items = append(items, it)
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return nil, nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("storage: close item rows for stats: %w", err)
 	}
 
 	releases := make(map[string]core.Release)
-	rRows, err := s.db.QueryContext(ctx,
+	rRows, err := tx.QueryContext(ctx,
 		`SELECT id, title, status, year_precision, version, created_at, updated_at FROM releases`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("storage: load releases for stats: %w", err)
 	}
-	defer rRows.Close()
 	for rRows.Next() {
 		var r core.Release
 		var st, prec string
 		if err := rRows.Scan(&r.ID, &r.Title, &st, &prec, &r.Version, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			_ = rRows.Close()
 			return nil, nil, fmt.Errorf("storage: scan release for stats: %w", err)
 		}
 		r.Status = core.ReleaseStatus(st)
@@ -1189,7 +1240,11 @@ func (s *LedgerStore) LoadItemsAndReleases(ctx context.Context) ([]core.Collecti
 		releases[r.ID] = r
 	}
 	if err := rRows.Err(); err != nil {
+		_ = rRows.Close()
 		return nil, nil, err
+	}
+	if err := rRows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("storage: close release rows for stats: %w", err)
 	}
 	return items, releases, nil
 }
@@ -1226,6 +1281,19 @@ func (s *LedgerStore) ListDecisions(ctx context.Context, releaseID string) ([]co
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+func entityTableForType(entityType string) (string, error) {
+	switch entityType {
+	case "artist":
+		return "artists", nil
+	case "release":
+		return "releases", nil
+	case "collection_item":
+		return "collection_items", nil
+	default:
+		return "", fmt.Errorf("%w: unsupported entity_type %q", core.ErrInvalidInput, entityType)
+	}
 }
 
 func entityExists(ctx context.Context, q DBTX, table, id string) (bool, error) {

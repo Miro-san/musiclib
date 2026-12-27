@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"regexp"
 	"testing"
@@ -112,4 +113,40 @@ func TestLedgerDecisionsConstraintsAndTriggers(t *testing.T) {
 	// Delete protection trigger prevents removing a referenced collection_item.
 	mustFailExec(t, db, "collection_item referenced by ledger_decisions",
 		`DELETE FROM collection_items WHERE id = ?`, fixtureItem1ID)
+
+	// Immutability trigger blocks changing kind or release_id on collection_items.
+	mustFailExec(t, db, "collection_items.kind and release_id are immutable",
+		`UPDATE collection_items SET kind = 'digital' WHERE id = ?`, fixtureItem1ID)
+	mustFailExec(t, db, "collection_items.kind and release_id are immutable",
+		`UPDATE collection_items SET release_id = ? WHERE id = ?`, fixtureRelease2ID, fixtureItem1ID)
+	// Updating non-identity fields still succeeds.
+	mustExec(t, db, `UPDATE collection_items SET notes = 'edited' WHERE id = ?`, fixtureItem1ID)
+}
+
+func TestOpenNoMigrateRejectsV1WithoutModifying(t *testing.T) {
+	ctx := context.Background()
+	db, dbPath := openV1FixtureWithData(t)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close v1 fixture: %v", err)
+	}
+
+	if opened, err := OpenNoMigrate(ctx, dbPath); err == nil {
+		_ = opened.Close()
+		t.Fatal("OpenNoMigrate succeeded on v1 DB, want ErrSchemaUpgradeRequired")
+	} else if !errors.Is(err, ErrSchemaUpgradeRequired) {
+		t.Fatalf("OpenNoMigrate err = %v, want ErrSchemaUpgradeRequired", err)
+	}
+
+	raw, err := openRaw(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openRaw: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+
+	if sv, err := SchemaVersion(ctx, raw); err != nil || sv != 1 {
+		t.Fatalf("schema version after OpenNoMigrate refusal = (%d, %v), want 1", sv, err)
+	}
+	if n := queryInt(t, raw, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ledger_decisions'`); n != 0 {
+		t.Fatalf("ledger_decisions table unexpectedly created (count=%d)", n)
+	}
 }

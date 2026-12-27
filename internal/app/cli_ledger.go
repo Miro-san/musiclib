@@ -31,7 +31,7 @@ func openExistingLedgerDB(ctx context.Context, dbPath string) (*sql.DB, error) {
 	if info.IsDir() {
 		return nil, fmt.Errorf("%w: --db %q is a directory", core.ErrInvalidInput, p)
 	}
-	return storage.Open(ctx, p)
+	return storage.OpenNoMigrate(ctx, p)
 }
 
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
@@ -600,7 +600,7 @@ func runCollectionAdd(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&condition, "condition", "", "physical condition")
 	fs.StringVar(&shelf, "shelf-location", "", "physical shelf location")
 	fs.StringVar(&notes, "notes", "", "optional notes")
-	fs.StringVar(&reason, "reason", "explicit claim", "reason recorded in append-only audit")
+	fs.StringVar(&reason, "reason", "cli: owner explicit add", "reason recorded in append-only audit")
 	fs.StringVar(&evidence, "evidence", "", "optional JSON object evidence")
 	fs.StringVar(&decidedBy, "decided-by", "owner", "actor claiming ownership")
 	fs.StringVar(&idemKey, "idempotency-key", "", "optional idempotency key")
@@ -666,10 +666,12 @@ func runCollectionAdd(args []string, stdout, stderr io.Writer) int {
 func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection update", stderr)
 	var dbPath, itemID, channel, acquiredOn, priceStr, currency, condition, shelf, notes, idemKey string
+	var expectedVer int
 	var clearPrice, asJSON bool
 	setFlags := map[string]bool{}
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&itemID, "id", "", "collection item ID")
+	fs.IntVar(&expectedVer, "expected-version", 0, "optional optimistic lock version")
 	fs.StringVar(&channel, "channel", "", "acquisition channel")
 	fs.StringVar(&acquiredOn, "acquired-on", "", "acquisition date text")
 	fs.StringVar(&priceStr, "price-cents", "", "price in cents (>= 0)")
@@ -689,6 +691,9 @@ func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 
 	in := core.UpdateItemInput{ItemID: itemID, ClearPrice: clearPrice}
+	if setFlags["expected-version"] {
+		in.ExpectedVersion = &expectedVer
+	}
 	if setFlags["channel"] {
 		in.AcquisitionChannel = &channel
 	}

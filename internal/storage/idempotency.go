@@ -155,7 +155,7 @@ func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, writ
 		entityArg = v
 		entityOut = &v
 	}
-	createdAt := time.Now().UTC().Format(time.RFC3339)
+	createdAt := formatTimestamp(time.Now())
 	if _, err := conn.ExecContext(ctx,
 		`INSERT INTO idempotency_keys (scope, key, request_hash, response_json, entity_id, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,

@@ -318,6 +318,7 @@ type AddItemPlan struct {
 // Kind and ReleaseID are intentionally excluded because they are immutable (K2).
 type UpdateItemInput struct {
 	ItemID             string  `json:"item_id"`
+	ExpectedVersion    *int    `json:"expected_version,omitempty"`
 	AcquisitionChannel *string `json:"acquisition_channel,omitempty"`
 	AcquiredOn         *string `json:"acquired_on,omitempty"`
 	PriceCents         *int64  `json:"price_cents,omitempty"`
@@ -514,6 +515,9 @@ func ValidateAddItem(in AddItemInput, existingSameReleaseAndKind int) (AddItemPl
 func ValidateUpdateItem(in UpdateItemInput) error {
 	if strings.TrimSpace(in.ItemID) == "" {
 		return fmt.Errorf("%w: item_id is required", ErrInvalidInput)
+	}
+	if in.ExpectedVersion != nil && *in.ExpectedVersion < 1 {
+		return fmt.Errorf("%w: expected_version must be >= 1", ErrInvalidInput)
 	}
 	if in.PriceCents != nil && *in.PriceCents < 0 {
 		return fmt.Errorf("%w: price_cents must be >= 0", ErrInvalidInput)

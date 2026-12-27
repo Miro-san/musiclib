@@ -11,10 +11,11 @@ MusicLib 的持久化层：SQLite 是唯一权威收藏账本。
 - **打开与关闭**：
   - `Open`：建库并设置连接 PRAGMA（WAL、外键、`busy_timeout` 等）。
   - `OpenWithBackup(ctx, dbPath)`：有待执行迁移时，先在 `<db目录>/backups/`（`DefaultBackupDir`，**不自动创建**，缺失 fail-closed）生成并验证快照，再执行迁移；无待迁移为 no-op。同秒命名冲突等待下一秒重试（最多 3 次，尊重 ctx 取消），不覆盖已有备份。
+  - `OpenNoMigrate(ctx, path)`：校验 checksum 与 schema 兼容性但不执行任何待迁移；发现待迁移时返回 `ErrSchemaUpgradeRequired`。普通 CLI 命令统一通过此入口打开账本，只有 `init` 可以执行迁移。
   - `OpenReadOnly(ctx, path)`：以 `mode=ro&immutable=1` 只读打开；仅接受无 `-wal`/`-shm` 伴随文件的干净库，不创建、不迁移、不修改。
 - **迁移（forward-only）**：
   - `Migrate` / `MigrateWithBackup`：基于 `embed.FS` 加载 `migrations/NNN_*.sql`，按序应用、SHA-256 checksum 校验、单 `BEGIN IMMEDIATE` 事务原子提交；未知提交结果 fail-closed（丢弃连接后重读核实，无法判定则返回 `ErrMigrationOutcomeUnknown`）。
-  - 当前 schema：`migrations/001_initial.sql` + `002_ledger_decisions.sql`（**v2**：13 表、16 索引、20 触发器；`LatestSchemaVersion = 2`）。
+  - 当前 schema：`migrations/001_initial.sql` + `002_ledger_decisions.sql`（**v2**：13 表、16 索引、21 触发器；`LatestSchemaVersion = 2`）。
 - **内核账本读写**：
   - `NewLedgerStore(db)`（`ledger.go`）：基于 `RunIdempotent` 的事务读写（音乐人、别名、显示偏好+历史、发行版本+署名、版次确认、收藏认领、非身份字段更新、来源证据、外部身份映射），以及带 cursor 分页的只读查询。
 - **备份与恢复**：

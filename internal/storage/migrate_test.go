@@ -28,8 +28,8 @@ func TestMigrationLifecycle(t *testing.T) {
 		}
 
 		triggerCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'`)
-		if triggerCount != 20 {
-			t.Fatalf("trigger count = %d, want 20", triggerCount)
+		if triggerCount != 21 {
+			t.Fatalf("trigger count = %d, want 21", triggerCount)
 		}
 		indexCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
 		if indexCount != 16 {

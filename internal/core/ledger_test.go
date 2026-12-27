@@ -134,6 +134,12 @@ func TestValidateAddAndUpdateItem(t *testing.T) {
 	if err := ValidateUpdateItem(UpdateItemInput{ItemID: "i1", PriceCents: int64Ptr(100)}); err != nil {
 		t.Fatalf("valid update: %v", err)
 	}
+	if err := ValidateUpdateItem(UpdateItemInput{ItemID: "i1", ExpectedVersion: intPtr(1)}); err != nil {
+		t.Fatalf("valid expected_version update: %v", err)
+	}
+	if err := ValidateUpdateItem(UpdateItemInput{ItemID: "i1", ExpectedVersion: intPtr(0)}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected_version=0 err = %v, want ErrInvalidInput", err)
+	}
 	if err := ValidateUpdateItem(UpdateItemInput{ItemID: "i1", PriceCents: int64Ptr(100), ClearPrice: true}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("conflicting price update err = %v", err)
 	}

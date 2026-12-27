@@ -2,11 +2,16 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
@@ -277,5 +282,67 @@ func TestCLIErrorPathsAndBackupDefaults(t *testing.T) {
 	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunBackup(a, o, e) },
 		"--db", dbPath); code != ExitOK {
 		t.Fatalf("default backup exit=%d stderr=%s", code, errOut)
+	}
+}
+
+func TestCLIStatsRefusesV1WithoutMigrating(t *testing.T) {
+	ctx := context.Background()
+	v1Path := filepath.Join(t.TempDir(), "v1.db")
+	content, err := fs.ReadFile(storage.EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatalf("read 001_initial.sql: %v", err)
+	}
+	v1FS := fstest.MapFS{"001_initial.sql": &fstest.MapFile{Data: content}}
+
+	dsn, err := storage.DSN(v1Path)
+	if err != nil {
+		t.Fatalf("DSN: %v", err)
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("open v1 db: %v", err)
+	}
+	if err := storage.Migrate(ctx, db, v1FS); err != nil {
+		_ = db.Close()
+		t.Fatalf("migrate v1: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close v1 db: %v", err)
+	}
+
+	assertUpgradeRequired := func(label string, code int, errOut string) {
+		t.Helper()
+		if code != ExitValidation {
+			t.Fatalf("%s exit=%d, want %d; stderr=%s", label, code, ExitValidation, errOut)
+		}
+		var payload struct {
+			Error CLIError `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(errOut), &payload); err != nil {
+			t.Fatalf("%s invalid stderr json %q: %v", label, errOut, err)
+		}
+		if payload.Error.Code != "SCHEMA_UPGRADE_REQUIRED" {
+			t.Fatalf("%s error code=%q, want SCHEMA_UPGRADE_REQUIRED", label, payload.Error.Code)
+		}
+		if !strings.Contains(payload.Error.Hint, "musiclib init --db") || !strings.Contains(payload.Error.Hint, "--with-backup") {
+			t.Fatalf("%s hint=%q missing init --db / --with-backup guidance", label, payload.Error.Hint)
+		}
+	}
+
+	code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunStats(a, o, e) },
+		"--db", v1Path, "--json")
+	assertUpgradeRequired("stats", code, errOut)
+
+	code2, _, errOut2 := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunCollection(a, o, e) },
+		"list", "--db", v1Path, "--json")
+	assertUpgradeRequired("collection list", code2, errOut2)
+
+	checkDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("reopen v1 db: %v", err)
+	}
+	defer checkDB.Close()
+	if ver, err := storage.SchemaVersion(ctx, checkDB); err != nil || ver != 1 {
+		t.Fatalf("schema_version after CLI calls = (%d, %v), want 1", ver, err)
 	}
 }

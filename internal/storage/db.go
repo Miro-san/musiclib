@@ -65,6 +65,34 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenNoMigrate opens an existing SQLite database at path, applies database
+// settings, and validates checksums and schema compatibility without applying
+// any pending migrations. If migrations are pending it closes the pool and
+// returns ErrSchemaUpgradeRequired so ordinary commands cannot silently
+// upgrade a ledger without an explicit backup.
+func OpenNoMigrate(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := openRaw(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := planMigrations(ctx, db, EmbeddedMigrations())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if len(plan.pending) > 0 {
+		curVer, verErr := readSchemaVersion(ctx, db)
+		_ = db.Close()
+		if verErr != nil {
+			return nil, fmt.Errorf("%w: could not read schema_version (%v); requires %d",
+				ErrSchemaUpgradeRequired, verErr, LatestSchemaVersion)
+		}
+		return nil, fmt.Errorf("%w: database schema_version is %d, requires %d",
+			ErrSchemaUpgradeRequired, curVer, LatestSchemaVersion)
+	}
+	return db, nil
+}
+
 // openRaw opens the database and applies the database-level PRAGMAs without
 // running migrations. It exists so tests can exercise Migrate with synthetic
 // migration fixtures.

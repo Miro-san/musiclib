@@ -32,6 +32,10 @@ var (
 	// than the migrations this application embeds.
 	ErrSchemaTooNew = errors.New("storage: database schema is newer than this application supports")
 
+	// ErrSchemaUpgradeRequired is returned by OpenNoMigrate when the database
+	// has pending forward migrations that must be applied explicitly with backup.
+	ErrSchemaUpgradeRequired = errors.New("storage: database schema upgrade required")
+
 	// ErrMigrationChecksumMismatch is returned when an already-applied
 	// migration's file content no longer matches its recorded SHA-256 checksum.
 	ErrMigrationChecksumMismatch = errors.New("storage: migration checksum mismatch")
@@ -385,7 +389,7 @@ func applyPending(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		return rollback(nil)
 	}
 
-	appliedAt := time.Now().UTC().Format(time.RFC3339)
+	appliedAt := formatTimestamp(time.Now())
 	for _, m := range plan.pending {
 		if _, err := conn.ExecContext(ctx, m.sql); err != nil {
 			return rollback(fmt.Errorf("storage: apply migration %d (%s): %w", m.version, m.name, err))

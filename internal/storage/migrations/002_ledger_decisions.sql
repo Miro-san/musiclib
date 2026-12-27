@@ -64,3 +64,9 @@ BEGIN
       THEN RAISE(ABORT, 'collection_item referenced by ledger_decisions')
   END;
 END;
+
+CREATE TRIGGER trg_collection_items_immutable_identity
+BEFORE UPDATE OF kind, release_id ON collection_items
+BEGIN
+  SELECT RAISE(ABORT, 'collection_items.kind and release_id are immutable');
+END;

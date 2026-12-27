@@ -19,7 +19,7 @@ flowchart LR
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v2：13 表 / 16 索引 / 20 触发器）、迁移、备份/恢复、幂等事务 | ✅ 已实现并接入 CLI（`init` / `backup` / `restore`） |
+| SQLite 账本 schema（v2：13 表 / 16 索引 / 21 触发器）、迁移、备份/恢复、幂等事务 | ✅ 已实现并接入 CLI（`init` / `backup` / `restore`） |
 | **内核 v1（K-1～K-5）：登记、查询、修改、版次确认、统计收藏** | ✅ 已完成（分支 `feat/core-v1`，待审计合入；含 20 条记录端到端验收测试） |
 | 归档分支：只读扫描 + ffprobe + SHA-256 + 提案 + 审阅验证（零写入） | ✅ CLI `plan` / `apply` 可用（回归 0 字节差异） |
 | 架构门禁：core / branches / adapters / 零中文四组防线 | ✅ `internal/architecture` 测试 |
@@ -44,6 +44,7 @@ flowchart LR
 | K-3 | 内核写命令（`internal/app/ledger_service.go` + `internal/storage/ledger.go`） | ✅ 已完成（`496ec1c`） |
 | K-4 | CLI：`init`、`artist`、`release`、`collection`、`stats`、`version --json` | ✅ 已完成（`6deafec`） |
 | K-5 | CLI：`backup` / `restore` + 20 条记录端到端验收测试 | ✅ 已完成（`3a87d0a`） |
+| K-6 | 内核维护与检索增强（B3 / 唱片墙开工前完成）：修改 Release 元数据、修改音乐人规范名、撤销/移除收藏件（追加式审计，不物理删除）、按音乐人或标题检索收藏件 | 📋 规划中（B3 前） |
 
 **验收**：只用 CLI，从空目录建库，手工登记 20 张唱片（含同版两张、实体+另购数字、pending 版次），重启后查询与统计全部正确；统计口径每条有测试数据与预期值。
 
