@@ -135,6 +135,7 @@ func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
 	if tr0.SourceSHA256 != fakeHash('a') {
 		t.Fatalf("track0 sha = %q", tr0.SourceSHA256)
 	}
+	// Q-C whitelist in fixed order with planned values.
 	wantWrites := []TagWrite{
 		{Field: "Title", PlannedValue: "雨 (Intro)", Present: true},
 		{Field: "Artist", PlannedValue: "宋冬野", Present: true},
@@ -148,6 +149,7 @@ func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
 	if !reflect.DeepEqual(tr0.PreservedTagKeys, []string{"album_artist", "disc"}) {
 		t.Fatalf("preserved keys = %v", tr0.PreservedTagKeys)
 	}
+	// Sources: 2 audio then 1 cover, deterministic order.
 	if len(p.Sources) != 3 {
 		t.Fatalf("sources = %d, want 3", len(p.Sources))
 	}
@@ -165,6 +167,7 @@ func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
 		t.Fatalf("skipped = %v", p.SkippedFiles)
 	}
 
+	// Deterministic: a second build yields identical data, hash and ID.
 	p2, err := BuildProposal(context.Background(), in, cat)
 	if err != nil {
 		t.Fatalf("second BuildProposal: %v", err)
@@ -205,6 +208,7 @@ func TestBuildProposalExistingMatchAndDisplayPreference(t *testing.T) {
 	if !p.Identity.Artist.DisplayNameUsed || p.Identity.Artist.EffectiveName != "宋冬野（民谣）" {
 		t.Fatalf("display preference not applied: %+v", p.Identity.Artist)
 	}
+	// Target path uses the display preference; tag write keeps the source tag.
 	if p.Tracks[0].TargetPath != "宋冬野（民谣）/2026 - 再想想/01 - 雨 (Intro).m4a" {
 		t.Fatalf("target with display pref = %q", p.Tracks[0].TargetPath)
 	}
@@ -283,7 +287,9 @@ func TestBuildProposalMissingFieldsAndProbeError(t *testing.T) {
 	if p.Status != ProposalNeedsReview {
 		t.Fatalf("overall status = %q, want needs_review", p.Status)
 	}
+	// Album tag derived from the track that has one; year still parsed.
 	if p.Identity.AlbumTag != "" {
+		// Both tracks lack album ("OK" has no album), so album identity is missing.
 		t.Fatalf("album tag = %q, want empty", p.Identity.AlbumTag)
 	}
 	if p.Identity.Release.Status != StatusNeedsReview {
@@ -306,6 +312,8 @@ func TestBuildProposalMissingFieldsAndProbeError(t *testing.T) {
 	if broken.Status != StatusNeedsReview || !strings.Contains(strings.Join(broken.PendingQuestions, " | "), "文件探测失败") {
 		t.Fatalf("broken track = %+v", broken)
 	}
+	// Placeholders in target: year from the good track's date, album/title
+	// unknown, track number missing → 00.
 	if broken.TargetPath != "歌手/2020 - Unknown/00 - Unknown.m4a" {
 		t.Fatalf("broken target = %q", broken.TargetPath)
 	}
@@ -326,6 +334,7 @@ func TestBuildProposalConflictsDoNotOverwrite(t *testing.T) {
 	b := mkTrack(dir, "01b. dup.m4a", ".m4a", "同名", "歌手", "专辑", "2021-05-06", "1", "")
 	album := core.AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, Tracks: []core.TrackCandidate{a, b}}
 	in := baseInput(album)
+	// Pre-existing archive target collides too.
 	in.ExistingTargets = []string{"歌手/2021 - 专辑/01 - 同名.m4a"}
 	cat := &fakeCatalog{artists: map[string]core.ArtistLookup{}, releases: map[string]core.ReleaseLookup{}}
 
@@ -337,6 +346,7 @@ func TestBuildProposalConflictsDoNotOverwrite(t *testing.T) {
 		t.Fatalf("overall status = %q, want needs_review", p.Status)
 	}
 	target := "歌手/2021 - 专辑/01 - 同名.m4a"
+	// Duplicate within proposal (2) + existing target for each file (2) = 4 conflicts.
 	dupCount, existingCount := 0, 0
 	for _, c := range p.Conflicts {
 		if c.TargetPath != target {
@@ -403,6 +413,7 @@ func TestRenderTemplateSanitizesAndRejectsDangerousPaths(t *testing.T) {
 	if got != "A_B/2026 - Unknown/03 - x_______.m4a" {
 		t.Fatalf("sanitized path = %q", got)
 	}
+	// Trailing dots/spaces trimmed; ".." becomes placeholder (never traversal).
 	got, err = renderTemplate("{artist}/{album}/{title}.{ext}", map[string]string{
 		"artist": "歌手", "album": "..", "title": ". .", "ext": "flac",
 	}, opts)
@@ -412,11 +423,13 @@ func TestRenderTemplateSanitizesAndRejectsDangerousPaths(t *testing.T) {
 	if got != "歌手/Unknown/Unknown.flac" {
 		t.Fatalf("dots path = %q", got)
 	}
+	// Unmatched brace / empty segment / bad width rejected.
 	for _, tmpl := range []string{"{artist", "artist}/x", "{artist}//{title}", "{track:99} - {title}", "{title:x}", ""} {
 		if _, err := renderTemplate(tmpl, toks, opts); err == nil {
 			t.Fatalf("template %q accepted", tmpl)
 		}
 	}
+	// Width padding and non-numeric fallback.
 	got, err = renderTemplate("{track:03} - {title}", map[string]string{"track": "7", "title": "t"}, opts)
 	if err != nil || got != "007 - t" {
 		t.Fatalf("width pad = %q err=%v", got, err)
@@ -429,11 +442,13 @@ func TestRenderTemplateSanitizesAndRejectsDangerousPaths(t *testing.T) {
 	if err != nil || got != "00 - t" {
 		t.Fatalf("missing track = %q err=%v", got, err)
 	}
+	// Literal backslash / control characters are rejected at template level.
 	for _, tmpl := range []string{`..\{title}`, "{artist}/{title}\x01", `{artist}\{title}`} {
 		if _, err := renderTemplate(tmpl, toks, opts); err == nil {
 			t.Fatalf("forbidden literal template %q accepted", tmpl)
 		}
 	}
+	// canonicalTarget collapses ./ and case for collision checks.
 	if localfs.CanonicalTargetPath("./A/B.M4A") != localfs.CanonicalTargetPath("a/b.m4a") || localfs.CanonicalTargetPath(`a\b.m4a`) != "a/b.m4a" {
 		t.Fatalf("canonicalTarget mismatch: %q / %q", localfs.CanonicalTargetPath("./A/B.M4A"), localfs.CanonicalTargetPath("a/b.m4a"))
 	}
@@ -545,6 +560,7 @@ func TestBuildProposalCaseInsensitiveTargetConflict(t *testing.T) {
 	b := mkTrack(dir, "01b.m4a", ".m4a", "song", "歌手", "专辑", "2021-05-06", "1", "")
 	album := core.AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []core.TrackCandidate{a, b}}
 	in := baseInput(album)
+	// Existing target differs only by case from the generated targets.
 	in.ExistingTargets = []string{"歌手/2021 - 专辑/01 - SONG.m4a"}
 	p, err := BuildProposal(context.Background(), in, &fakeCatalog{})
 	if err != nil {
@@ -578,6 +594,7 @@ func TestBuildProposalCaseInsensitiveTargetConflict(t *testing.T) {
 	if existing != 2 {
 		t.Fatalf("existing-target conflicts = %d, want 2: %+v", existing, p.Conflicts)
 	}
+	// Canonical equality of the two raw targets is the reason they collide.
 	if localfs.CanonicalTargetPath("歌手/2021 - 专辑/01 - Song.m4a") != localfs.CanonicalTargetPath("歌手/2021 - 专辑/01 - song.m4a") {
 		t.Fatal("canonicalTarget failed to fold case")
 	}
@@ -749,6 +766,7 @@ func TestBuildProposalLookupErrorsAndInputImmutability(t *testing.T) {
 		t.Fatalf("release lookup error = %v", err)
 	}
 
+	// Input must not be mutated by proposal building.
 	before := cloneProposalInput(in)
 	if _, err := BuildProposal(context.Background(), in, &fakeCatalog{}); err != nil {
 		t.Fatalf("BuildProposal: %v", err)
@@ -848,6 +866,7 @@ func TestBuildProposalChooseReleaseResolvesAmbiguity(t *testing.T) {
 	if err := VerifyProposalHash(p); err != nil {
 		t.Fatalf("VerifyProposalHash chosen: %v", err)
 	}
+	// Choosing a different candidate changes the hash too (forces re-approval).
 	inOther := in
 	inOther.ChooseReleaseID = "r1"
 	pOther, err := BuildProposal(context.Background(), inOther, twoVersionCatalog())
@@ -868,6 +887,7 @@ func TestBuildProposalChooseReleaseErrors(t *testing.T) {
 	if _, err := BuildProposal(context.Background(), bad, twoVersionCatalog()); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "不在专辑级候选列表 [r1, r2]") {
 		t.Fatalf("unknown candidate error = %v", err)
 	}
+	// pending_confirmation candidates may not be confirmed by manual selection.
 	if _, err := BuildProposal(context.Background(), in, &fakeCatalog{
 		artists: map[string]core.ArtistLookup{"宋冬野": {Matches: []core.ArtistMatch{{ID: "a1", CanonicalName: "宋冬野"}}}},
 		releases: map[string]core.ReleaseLookup{
@@ -890,6 +910,7 @@ func TestBuildProposalChooseReleaseErrors(t *testing.T) {
 	}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "pending_confirmation") {
 		t.Fatalf("pending_confirmation choice error = %v", err)
 	}
+	// No candidates at all.
 	noCand := in
 	noCand.ChooseReleaseID = "r1"
 	if _, err := BuildProposal(context.Background(), noCand, &fakeCatalog{
@@ -897,9 +918,11 @@ func TestBuildProposalChooseReleaseErrors(t *testing.T) {
 	}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "无已有发行物候选") {
 		t.Fatalf("no-candidates error = %v", err)
 	}
+	// Artist not uniquely matched.
 	if _, err := BuildProposal(context.Background(), bad, &fakeCatalog{}); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "需要 Artist 已唯一匹配") {
 		t.Fatalf("artist-not-matched error = %v", err)
 	}
+	// No album tag at all.
 	dir := "/albums/noalbum"
 	tr := mkTrack(dir, "01.m4a", ".m4a", "T", "宋冬野", "", "2026-06-29", "1", "")
 	noAlbum := baseInput(core.AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []core.TrackCandidate{tr}})

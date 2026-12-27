@@ -83,7 +83,7 @@ const (
 )
 
 // NamingOptions configures target-path rendering (Q-B draft defaults; D3–D5
-// are still pending confirmation and may change).
+// are still pending Copilot confirmation and may change).
 type NamingOptions struct {
 	Template      string
 	UnknownText   string
@@ -241,6 +241,10 @@ type Proposal struct {
 	Conflicts        []Conflict         `json:"conflicts"`
 	PendingQuestions []PendingQuestion  `json:"pending_questions"`
 }
+
+// whitelistKeys are no longer defined here: alias coverage now lives in
+// scan.go's tagFieldAliases so NormalizeTags and preserved-tag filtering share
+// one source of truth (PR #6 review P2).
 
 // BuildProposal builds a deterministic review proposal from a scan result.
 // It never writes to the catalog, never touches files. An error is returned
@@ -464,6 +468,9 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 	}
 
 	// Track-level proposals.
+	// seenTargets groups targets by canonicalTarget (cleaned, case-folded), so
+	// two files whose target paths differ only by case still collide on
+	// case-insensitive filesystems (PR #6 review P1).
 	seenTargets := map[string]map[string]string{} // canonical -> fileName -> original target
 	for _, tr := range sortedTracks {
 		h, _ := trackHash(tr) // already validated above
@@ -491,6 +498,9 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			tp.Status = StatusNeedsReview
 		} else {
 			basis = append(basis, "首批本地标签完整")
+			// A track whose own Artist/Album/Date differs from the album
+			// majority is not safe to confirm: it would inherit the majority
+			// target path while carrying different tags.
 			var mismatches []string
 			if artistTag != "" && tr.Tags.Artist != artistTag {
 				mismatches = append(mismatches, "Artist="+tr.Tags.Artist+"（专辑多数值 "+artistTag+"）")
@@ -506,6 +516,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 				qs = append(qs, "本曲标签与专辑多数值不一致（"+strings.Join(mismatches, "；")+"）；请确认以哪个为准")
 				tp.Status = StatusNeedsReview
 			} else {
+				// Inherit album-level ambiguity/new-candidate status.
 				switch identityStatus {
 				case StatusNeedsReview:
 					tp.Status = StatusNeedsReview
@@ -528,6 +539,10 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		}
 		tp.PreservedTagKeys = preservedTagKeys(tr.RawTags)
 
+		// Planned tag writes for the archive copy (Q-C whitelist). When a
+		// track lacks an Artist tag, fall back to the album-level LOCAL tag
+		// value (never the display preference: credited_names/tags keep the
+		// original name; only the target path uses the display name).
 		artistForWrite := tr.Tags.Artist
 		if artistForWrite == "" && artistID.TagValue != "" {
 			artistForWrite = artistID.TagValue
@@ -552,6 +567,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			{Field: "Date", PlannedValue: dateForWrite, Present: dateForWrite != ""},
 		}
 
+		// Target path from the effective album identity + this track's tags.
 		tokens := map[string]string{
 			"artist": artistID.EffectiveName,
 			"album":  albumTag,
@@ -563,6 +579,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		}
 		target, terr := renderTemplate(opts.Template, tokens, opts)
 		if terr != nil {
+			// A value-level rendering failure is a review problem, not a crash.
 			qs = append(qs, "无法生成目标路径："+terr.Error())
 			tp.Status = StatusNeedsReview
 			target = ""
@@ -586,6 +603,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			for _, q := range qs {
 				p.PendingQuestions = append(p.PendingQuestions, PendingQuestion{TrackFileName: tr.FileName, Question: q})
 			}
+			// Any open question on a track means it must not be confirmed.
 			tp.Status = StatusNeedsReview
 		}
 		p.Tracks = append(p.Tracks, tp)
@@ -649,6 +667,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		sort.Strings(p.Tracks[i].Identity.Basis)
 	}
 
+	// Overall status: any needs_review track/conflict/question → needs_review.
 	p.Status = ProposalReady
 	if len(p.Conflicts) > 0 || len(p.PendingQuestions) > 0 || identityStatus == StatusNeedsReview {
 		p.Status = ProposalNeedsReview
@@ -659,6 +678,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		}
 	}
 
+	// Request hash binds everything that was reviewed (excluding derived IDs).
 	hash, err := ComputeRequestHash(p)
 	if err != nil {
 		return Proposal{}, err
@@ -703,6 +723,8 @@ func VerifyProposalHash(p Proposal) error {
 	return nil
 }
 
+// validateTemplate checks placeholder syntax, token names and literal
+// characters before use, with the caller's own placeholder options.
 func validateTemplate(tmpl string, opts NamingOptions) error {
 	_, err := renderTemplate(tmpl, map[string]string{
 		"artist": "x", "album": "x", "year": "2000", "track": "1", "disc": "1", "title": "x", "ext": "m4a",
@@ -710,6 +732,13 @@ func validateTemplate(tmpl string, opts NamingOptions) error {
 	return err
 }
 
+// renderTemplate renders the Q-B template. Supported tokens: {artist},
+// {album}, {year}, {disc}, {track}, {title}, {ext}; {track:NN} and {disc:NN}
+// left-pad the number to NN digits. Missing values use the placeholders
+// (UnknownText / UnknownNumber). Interpolated values are sanitized: path
+// separators, control characters and /\:*?"<>| become '_', leading/trailing
+// spaces and dots are trimmed, and "." / ".." are rejected. Unknown tokens or
+// malformed placeholders return an error.
 func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (string, error) {
 	if strings.TrimSpace(tmpl) == "" {
 		return "", errors.New("naming template is empty")
@@ -785,6 +814,7 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 	return strings.Join(outSegs, "/"), nil
 }
 
+// sanitizeSegment makes one interpolated value safe for a single path segment.
 func sanitizeSegment(v, placeholder string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
@@ -821,6 +851,9 @@ func preservedTagKeys(raw map[string]string) []string {
 	keys := make([]string, 0, len(raw))
 	for k := range raw {
 		if core.IsFirstBatchTagAlias(k) {
+			// This raw key was consumed by normalization into a first-batch
+			// whitelist field (e.g. tracknumber → Track); it is written via
+			// tag_writes and must not also be reported as a preserved key.
 			continue
 		}
 		if strings.TrimSpace(k) == "" {
