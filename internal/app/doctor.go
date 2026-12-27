@@ -314,9 +314,26 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 
 		if !skipDecode && tr.FormatMismatchError == "" && runner != nil {
 			if derr := runner.DecodeCheck(ctx, full); derr != nil {
-				tr.DecodeError = derr.Error()
+				// For FLAC files with a non-zero STREAMINFO MD5, verify whether
+				// decoded raw PCM is bit-for-bit intact (e.g. non-standard
+				// trailing QMCI/APETAGEX watermark). Only exact MD5 match
+				// downgrades H-101 to auto-fixable H-010; otherwise fail closed.
+				verifiedTrailing := false
+				if ext == ".flac" && rm.BitsPerSample > 0 && rm.StreamInfoMD5 != "" && rm.StreamInfoMD5 != "00000000000000000000000000000000" {
+					if decMD5, md5Err := runner.FLACRawMD5(ctx, full, rm.BitsPerSample); md5Err == nil && strings.EqualFold(decMD5, rm.StreamInfoMD5) {
+						marker := rm.TrailingTag
+						if marker == "" {
+							marker = "trailing_bytes"
+						}
+						tr.FLACTrailingData = marker
+						verifiedTrailing = true
+					}
+				}
+				if !verifiedTrailing {
+					tr.DecodeError = derr.Error()
+				}
 			}
-			if ext == ".flac" && tr.DecodeError == "" {
+			if ext == ".flac" && tr.DecodeError == "" && tr.FLACTrailingData == "" {
 				if ferr := ffmpeg.CheckFLAC(ctx, full); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
 					tr.FLACCheckError = ferr.Error()
 				}

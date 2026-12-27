@@ -139,6 +139,62 @@ func (r *Runner) PCMHash(ctx context.Context, path string) (string, error) {
 	return hash, nil
 }
 
+// FLACRawMD5 decodes a FLAC audio stream into raw little-endian PCM matching
+// bitsPerSample and computes its lowercase 32-hex MD5 for direct comparison
+// against the FLAC STREAMINFO MD5 signature.
+//
+// Note: stderr warnings (such as non-standard trailing bytes after the last
+// audio frame) are intentionally ignored here ONLY when ffmpeg exits 0 and
+// emits a valid MD5 line; callers MUST verify exact equality with the non-zero
+// STREAMINFO MD5 before treating the audio stream as bit-perfect.
+func (r *Runner) FLACRawMD5(ctx context.Context, path string, bitsPerSample int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("ffmpeg flac md5 canceled for %q: %w", path, err)
+	}
+	var codec string
+	switch bitsPerSample {
+	case 8:
+		codec = "pcm_u8"
+	case 16:
+		codec = "pcm_s16le"
+	case 24:
+		codec = "pcm_s24le"
+	case 32:
+		codec = "pcm_s32le"
+	default:
+		return "", fmt.Errorf("unsupported flac bits_per_sample: %d", bitsPerSample)
+	}
+	cmd := exec.CommandContext(ctx, r.bin,
+		"-v", "error",
+		"-nostdin",
+		"-i", safeArg(path),
+		"-map", "0:a",
+		"-f", "md5",
+		"-c:a", codec,
+		"-",
+	)
+	var stdout bytes.Buffer
+	stderr := &cappedBuffer{limit: 4096}
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", fmt.Errorf("ffmpeg flac md5 canceled for %q: %w", path, ctxErr)
+		}
+		msg := truncateRunes(strings.ToValidUTF8(strings.TrimSpace(stderr.buf.String()), "\uFFFD"), 300)
+		if msg != "" {
+			return "", fmt.Errorf("ffmpeg flac md5 failed for %q: %w: %s", path, err, msg)
+		}
+		return "", fmt.Errorf("ffmpeg flac md5 failed for %q: %w", path, err)
+	}
+	md5Hex, err := parseMD5HashOutput(stdout.String())
+	if err != nil {
+		return "", fmt.Errorf("ffmpeg flac md5 for %q: %w", path, err)
+	}
+	return md5Hex, nil
+}
+
 // CheckFLAC runs "flac -t --silent {file}" when the flac binary is installed.
 // Missing flac returns ErrFLACUnavailable so read-only callers can skip it.
 func CheckFLAC(ctx context.Context, path string) error {
@@ -220,6 +276,19 @@ func parsePCMHashOutput(out string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("unexpected hash output %q", strings.TrimSpace(out))
+}
+
+func parseMD5HashOutput(out string) (string, error) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "MD5=") {
+			h := strings.ToLower(strings.TrimPrefix(line, "MD5="))
+			if len(h) == 32 {
+				return h, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("unexpected md5 output %q", strings.TrimSpace(out))
 }
 
 type cappedBuffer struct {

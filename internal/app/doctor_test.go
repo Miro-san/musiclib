@@ -150,4 +150,69 @@ func TestRunDoctorReadOnlySyntheticSuite(t *testing.T) {
 	if code := RunDoctor(nil, &stdout, &stderr); code != ExitUsage {
 		t.Fatalf("RunDoctor(nil) exit=%d, want %d", code, ExitUsage)
 	}
+
+	// Trailing non-standard QMCI/APETAGEX on valid FLAC -> ExitOK (0) with H-010, no H-101.
+	trailDir := t.TempDir()
+	cleanFLAC := filepath.Join(trailDir, "01.flac")
+	genSyntheticAudio(t, runner.Binary(), cleanFLAC, map[string]string{
+		"title": "OK", "artist": "A", "album": "B", "album_artist": "A", "date": "2026", "track": "1/1",
+	})
+	rawBytes, err := os.ReadFile(cleanFLAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanFLAC, append(rawBytes, []byte(" QMCI QQMusic APETAGEX")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--json", trailDir}, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("RunDoctor(trailing) exit=%d, want %d (out=%s err=%s)", code, ExitOK, stdout.String(), stderr.String())
+	}
+	var trailRep hygiene.Report
+	if err := json.Unmarshal(stdout.Bytes(), &trailRep); err != nil {
+		t.Fatalf("unmarshal trail report: %v", err)
+	}
+	if trailRep.Summary.Errors != 0 {
+		t.Fatalf("trailing FLAC produced errors: %+v", trailRep.Albums[0].Findings)
+	}
+	foundH010 := false
+	for _, f := range trailRep.Albums[0].Findings {
+		if f.RuleID == hygiene.RuleFLACTrailingData {
+			foundH010 = true
+		}
+	}
+	if !foundH010 {
+		t.Fatalf("expected H-010 in findings: %+v", trailRep.Albums[0].Findings)
+	}
+
+	// Real mid-frame corruption in FLAC (corrupt near the end of audio frames,
+	// past the 8KB FLAC metadata PADDING block) -> ExitValidation (4) with H-101.
+	corruptDir := t.TempDir()
+	corruptFLAC := filepath.Join(corruptDir, "01.flac")
+	genSyntheticAudio(t, runner.Binary(), corruptFLAC, map[string]string{
+		"title": "Bad", "artist": "A", "album": "B", "album_artist": "A", "date": "2026", "track": "1/1",
+	})
+	corruptBytes, err := os.ReadFile(corruptFLAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(corruptBytes) < 100 {
+		t.Fatalf("synthetic flac unexpectedly small: %d", len(corruptBytes))
+	}
+	pos := len(corruptBytes) - 64
+	if pos < 0 {
+		pos = 0
+	}
+	for i := pos; i < pos+32 && i < len(corruptBytes); i++ {
+		corruptBytes[i] ^= 0xFF
+	}
+	if err := os.WriteFile(corruptFLAC, corruptBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{corruptDir}, &stdout, &stderr); code != ExitValidation {
+		t.Fatalf("RunDoctor(corrupt) exit=%d, want %d (out=%s err=%s)", code, ExitValidation, stdout.String(), stderr.String())
+	}
 }

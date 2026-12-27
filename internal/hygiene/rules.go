@@ -121,6 +121,8 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 	var progressiveCovers []string
 	maxCoverPx := 0
 	var yuvj444pCovers []string
+	var trailingFLACs []string
+	trailingTags := map[string]bool{}
 
 	// Per-track checks: H-101, H-002, H-006/H-007 collection.
 	for _, tr := range tracks {
@@ -165,6 +167,11 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 				MessageUser: fmt.Sprintf("无法读取音频信息: %s", tr.FileName),
 				DetailTech:  tr.ProbeError,
 			})
+		}
+
+		if tr.FLACTrailingData != "" {
+			trailingFLACs = append(trailingFLACs, tr.FileName)
+			trailingTags[tr.FLACTrailingData] = true
 		}
 
 		// H-002: filename sanitization via injected archive.SanitizeFileName.
@@ -295,6 +302,19 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 			AutoFix:     false,
 			MessageUser: fmt.Sprintf("提示：%d 首音频的内嵌封面为 yuvj444p 格式（数播实测前仅提示，不阻断）", len(yuvj444pCovers)),
 			DetailTech:  "pixel_format=yuvj444p count=" + strconv.Itoa(len(yuvj444pCovers)),
+		})
+	}
+
+	// H-010: FLAC trailing non-standard data verified bit-perfect via STREAMINFO MD5.
+	if len(trailingFLACs) > 0 {
+		tags := sortedKeys(trailingTags)
+		tagDesc := strings.Join(tags, ", ")
+		findings = append(findings, Finding{
+			RuleID:      RuleFLACTrailingData,
+			Severity:    SeverityWarn,
+			AutoFix:     true,
+			MessageUser: fmt.Sprintf("%d 首 FLAC 尾部含非标准附加数据（%s），音频无损 MD5 校验完全完好，整理副本时将自动清理", len(trailingFLACs), tagDesc),
+			DetailTech:  fmt.Sprintf("count=%d markers=%s streaminfo_md5_verified=true", len(trailingFLACs), tagDesc),
 		})
 	}
 

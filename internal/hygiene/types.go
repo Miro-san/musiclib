@@ -35,6 +35,7 @@ const (
 	RuleYUVJ444PInfo     = "H-007"
 	RuleSidecarLRC       = "H-008"
 	RuleBookletAttach    = "H-009"
+	RuleFLACTrailingData = "H-010"
 
 	RuleAudioCorrupt     = "H-101"
 	RuleTrackSequenceGap = "H-102"
@@ -112,6 +113,9 @@ type TrackInput struct {
 	FormatMismatchError string
 	DecodeError         string
 	FLACCheckError      string
+	// FLACTrailingData is set ONLY after decoded raw PCM MD5 has been verified
+	// bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
+	FLACTrailingData string
 }
 
 // CoverFileInput describes one external cover file in an album directory.

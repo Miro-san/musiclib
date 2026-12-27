@@ -113,6 +113,7 @@ func TestReadFLACStreamInfoVorbisAndPicture(t *testing.T) {
 
 	// Block 0: STREAMINFO (34 bytes).
 	si := make([]byte, 34)
+	si[13] = 0xF0 // 16-bit per sample (((0&1)<<4)|(0xF)) + 1 = 16
 	wantMD5, _ := hex.DecodeString("00112233445566778899aabbccddeeff")
 	copy(si[18:34], wantMD5)
 	buf.Write([]byte{0x00, 0x00, 0x00, 34})
@@ -146,6 +147,8 @@ func TestReadFLACStreamInfoVorbisAndPicture(t *testing.T) {
 	pic.Write(png)
 	buf.Write([]byte{0x86, byte(pic.Len() >> 16), byte(pic.Len() >> 8), byte(pic.Len())})
 	buf.Write(pic.Bytes())
+	// Append non-standard trailing watermark/tag marker.
+	buf.WriteString(" QMCI QQMusic APETAGEX")
 
 	p := filepath.Join(t.TempDir(), "03.flac")
 	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
@@ -157,6 +160,12 @@ func TestReadFLACStreamInfoVorbisAndPicture(t *testing.T) {
 	}
 	if info.StreamInfoMD5 != "00112233445566778899aabbccddeeff" {
 		t.Fatalf("StreamInfoMD5 = %q", info.StreamInfoMD5)
+	}
+	if info.BitsPerSample != 16 {
+		t.Fatalf("BitsPerSample = %d, want 16", info.BitsPerSample)
+	}
+	if info.TrailingTag != "QMCI/APETAGEX" {
+		t.Fatalf("TrailingTag = %q, want QMCI/APETAGEX", info.TrailingTag)
 	}
 	if !info.HasTrackAtom || info.TrackNumber != 3 || info.TrackTotal != 10 {
 		t.Fatalf("track = (%v, %d, %d)", info.HasTrackAtom, info.TrackNumber, info.TrackTotal)

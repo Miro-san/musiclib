@@ -102,6 +102,32 @@ func TestExtractCoverAndSingleFileImageAndGap(t *testing.T) {
 	}
 }
 
+func TestFLACTrailingDataRule(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "TrailingAlbum"},
+		Tracks: []TrackInput{
+			{
+				FileName: "01.flac", Ext: ".flac", SizeBytes: 500, SHA256: strings.Repeat("d", 64),
+				Tags:        core.Tags{Title: "T", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "1", TrackTotal: "1"},
+				HasRawTrack: true, RawTrackNum: 1, RawTrackTotal: 1,
+				FLACTrailingData: "QMCI/APETAGEX",
+			},
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{alb}, DefaultConfig(), nil, "2026-12-27T00:00:00Z")
+	fs := rep.Albums[0].Findings
+	f, ok := hasRule(fs, RuleFLACTrailingData)
+	if !ok {
+		t.Fatalf("missing H-010 finding: %+v", fs)
+	}
+	if f.Severity != SeverityWarn || !f.AutoFix {
+		t.Fatalf("H-010 severity/autofix = (%s, %v), want (warn, true)", f.Severity, f.AutoFix)
+	}
+	if _, hasErr := hasRule(fs, RuleAudioCorrupt); hasErr {
+		t.Fatalf("unexpected H-101 when H-010 verified bit-perfect: %+v", fs)
+	}
+}
+
 func TestAlbumFingerprintSensitiveToChanges(t *testing.T) {
 	base := []TrackInput{
 		{FileName: "01.flac", RelPath: "01.flac", SizeBytes: 100, SHA256: "aaa"},

@@ -47,6 +47,8 @@ type Info struct {
 	DiscTotal      int               `json:"disc_total,omitempty"`
 	Compilation    bool              `json:"compilation,omitempty"`
 	StreamInfoMD5  string            `json:"stream_info_md5,omitempty"` // FLAC 16-byte raw audio MD5 (hex)
+	BitsPerSample  int               `json:"bits_per_sample,omitempty"` // FLAC STREAMINFO bits per sample
+	TrailingTag    string            `json:"trailing_tag,omitempty"`    // Non-standard trailing markers (e.g. QMCI/APETAGEX)
 	VorbisComments map[string]string `json:"vorbis_comments,omitempty"`
 	CustomAtoms    []string          `json:"custom_atoms,omitempty"`
 	EmbeddedCovers []EmbeddedCover   `json:"embedded_covers,omitempty"`
@@ -415,6 +417,7 @@ func parseFLAC(rs io.ReadSeeker, fileSize int64, info *Info) error {
 			if blockLen >= 34 {
 				raw, err := readRangeCapped(rs, dataStart, dataStart+34)
 				if err == nil && len(raw) == 34 {
+					info.BitsPerSample = int(((raw[12]&1)<<4)|(raw[13]>>4)) + 1
 					info.StreamInfoMD5 = hex.EncodeToString(raw[18:34])
 				}
 			}
@@ -436,7 +439,36 @@ func parseFLAC(rs io.ReadSeeker, fileSize int64, info *Info) error {
 			break
 		}
 	}
+	info.TrailingTag = detectFLACTrailingTag(rs, fileSize)
 	return nil
+}
+
+// detectFLACTrailingTag inspects the last 256 bytes of a FLAC file read-only
+// for known non-standard appended tags or watermarks (e.g. QQ Music QMCI /
+// APETAGEX / ID3v1).
+func detectFLACTrailingTag(rs io.ReadSeeker, fileSize int64) string {
+	tailLen := int64(256)
+	if fileSize < tailLen {
+		tailLen = fileSize
+	}
+	if tailLen <= 0 {
+		return ""
+	}
+	tail, err := readRangeCapped(rs, fileSize-tailLen, fileSize)
+	if err != nil {
+		return ""
+	}
+	var markers []string
+	if bytes.Contains(tail, []byte("QMCI")) || bytes.Contains(tail, []byte("QQMusic")) {
+		markers = append(markers, "QMCI")
+	}
+	if bytes.Contains(tail, []byte("APETAGEX")) {
+		markers = append(markers, "APETAGEX")
+	}
+	if len(tail) >= 128 && string(tail[len(tail)-128:len(tail)-125]) == "TAG" {
+		markers = append(markers, "ID3v1")
+	}
+	return strings.Join(markers, "/")
 }
 
 func parseVorbisComments(data []byte, info *Info) {

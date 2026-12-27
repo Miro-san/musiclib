@@ -60,4 +60,25 @@ func TestDecodeCheckAndPCMHashSynthetic(t *testing.T) {
 	if err := r.DecodeCheck(ctx, bad); err == nil {
 		t.Fatal("DecodeCheck(bad) succeeded, want error")
 	}
+
+	// Trailing non-standard tag keeps raw PCM MD5 identical.
+	origMD5, err := r.FLACRawMD5(ctx, good, 16)
+	if err != nil || len(origMD5) != 32 {
+		t.Fatalf("FLACRawMD5(good) = (%q, %v)", origMD5, err)
+	}
+	raw, err := os.ReadFile(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := filepath.Join(dir, "trailing.flac")
+	if err := os.WriteFile(trailing, append(raw, []byte(" QMCI QQMusic APETAGEX dummy")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DecodeCheck(ctx, trailing); err == nil {
+		t.Fatal("DecodeCheck(trailing) expected stderr error")
+	}
+	trailMD5, err := r.FLACRawMD5(ctx, trailing, 16)
+	if err != nil || trailMD5 != origMD5 {
+		t.Fatalf("FLACRawMD5(trailing) = (%q, %v), want %q", trailMD5, err, origMD5)
+	}
 }
