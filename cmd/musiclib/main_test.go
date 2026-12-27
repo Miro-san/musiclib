@@ -31,3 +31,16 @@ func TestRunUnknownArg(t *testing.T) {
 		t.Fatalf("run(bogus) output = %q, want usage line", out.String())
 	}
 }
+
+func TestRunVersionJSON(t *testing.T) {
+	var out bytes.Buffer
+	if code := run([]string{"version", "--json"}, &out); code != 0 {
+		t.Fatalf("run(version --json) exit code = %d, want 0", code)
+	}
+	got := out.String()
+	for _, want := range []string{`"app": "MusicLib"`, `"schema_version": 2`, `"core_ledger_v1"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("version --json missing %s:\n%s", want, got)
+		}
+	}
+}

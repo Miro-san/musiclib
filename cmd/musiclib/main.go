@@ -6,12 +6,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"runtime"
 
 	"github.com/Miro-san/musiclib/internal/app"
+	"github.com/Miro-san/musiclib/internal/storage"
 )
 
 const appName = "MusicLib"
@@ -25,7 +27,7 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-const usageLine = "usage: musiclib version | --version | plan --dir <专辑目录> [--db <目录库>] [--archive-root <目录>] [--template <模板>] [--choose-release <候选ID>] [--out <提案.json>] [--json] | apply --plan <提案.json> [--approve --confirm-hash <hash> | --reject | --cancel]"
+const usageLine = "usage: musiclib version [--json] | init --db <db> [--with-backup] [--json] | artist <add|alias|display-name|list> ... | release <add|confirm|list|show> ... | collection <add|update|list|show> ... | stats --db <db> [--json] | plan ... | apply ..."
 
 // runWithIO executes the command line with args (without the program name)
 // and writes stdout/stderr. It returns the process exit code.
@@ -37,6 +39,38 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stdout, versionLine())
 				return 0
 			}
+			if len(args) == 2 && args[1] == "--json" {
+				payload := struct {
+					App           string   `json:"app"`
+					Version       string   `json:"version"`
+					GoVersion     string   `json:"go_version"`
+					GOOS          string   `json:"goos"`
+					GOARCH        string   `json:"goarch"`
+					SchemaVersion int      `json:"schema_version"`
+					Capabilities  []string `json:"capabilities"`
+				}{
+					App:           appName,
+					Version:       version,
+					GoVersion:     runtime.Version(),
+					GOOS:          runtime.GOOS,
+					GOARCH:        runtime.GOARCH,
+					SchemaVersion: storage.LatestSchemaVersion,
+					Capabilities:  []string{"core_ledger_v1", "archive_plan_dryrun"},
+				}
+				b, _ := json.MarshalIndent(payload, "", "  ")
+				_, _ = stdout.Write(append(b, '\n'))
+				return 0
+			}
+		case "init":
+			return app.RunInit(args[1:], stdout, stderr)
+		case "artist":
+			return app.RunArtist(args[1:], stdout, stderr)
+		case "release":
+			return app.RunRelease(args[1:], stdout, stderr)
+		case "collection":
+			return app.RunCollection(args[1:], stdout, stderr)
+		case "stats":
+			return app.RunStats(args[1:], stdout, stderr)
 		case "plan":
 			return app.RunPlan(args[1:], stdout, stderr)
 		case "apply":
