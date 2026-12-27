@@ -23,6 +23,7 @@
 | 14 | 2026-12-27 | 文档精简：删除历史任务卡、验收报告、过时设计稿；以后任务说明写在 PR 里，`docs/` 只保留当前有效的产品、内核、架构、路线、决策与分支文档。 |
 | 15 | 2026-12-27 | 内部主键方案定为随机 **UUID v4 `TEXT`**（Go 标准库 `crypto/rand`，零新依赖，多设备同步不撞号）。 |
 | 16 | 2026-12-27 | 新增与分支无关的追加式裁决审计表 `ledger_decisions`（迁移 `002_ledger_decisions.sql`），记录 `claim_collection` 与 `confirm_release`，不耦合任何分支提案字段。 |
+| 17 | 2026-12-27 | 正式前端（B3 Web / PWA）采用 **React + TypeScript + Vite**，视觉遵循 Material 3 动态色彩体系（配合 `@material/material-color-utilities` 封面取色）；前端构建的静态产物通过 Go `embed` 打入单个二进制部署至 Linux NAS，NAS 端不依赖 Node.js。数字收藏首版视觉与交互设计基线见 [branches/ui-digital.md](branches/ui-digital.md)。 |
 
 ## 待决
 
