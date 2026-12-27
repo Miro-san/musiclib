@@ -37,8 +37,8 @@ func TestOpenWithBackupFreshDatabaseBacksUpVersion0ThenMigrates(t *testing.T) {
 	if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables after OpenWithBackup = %v, want %v", got, expectedTables)
 	}
-	if v := queryInt(t, db, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != 1 {
-		t.Fatalf("schema version after OpenWithBackup = %d, want 1", v)
+	if v := queryInt(t, db, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != LatestSchemaVersion {
+		t.Fatalf("schema version after OpenWithBackup = %d, want %d", v, LatestSchemaVersion)
 	}
 
 	entries := readDirNames(t, backupDir)
@@ -142,8 +142,8 @@ func TestOpenWithBackupNoPendingIsNoOp(t *testing.T) {
 	if got := tableNames(t, opened); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables = %v, want %v", got, expectedTables)
 	}
-	if n := queryInt(t, opened, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1 (re-applied?)", n)
+	if n := queryInt(t, opened, `SELECT COUNT(*) FROM schema_migrations`); n != LatestSchemaVersion {
+		t.Fatalf("schema_migrations rows = %d, want %d (re-applied?)", n, LatestSchemaVersion)
 	}
 	if _, statErr := os.Lstat(DefaultBackupDir(dbPath)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("backup dir was created on no-op call: %v", statErr)
@@ -245,8 +245,8 @@ func TestOpenWithBackupSameSecondCollisionRetriesNextSecond(t *testing.T) {
 		t.Fatalf("retry backup %q missing: %v", filepath.Base(second), statErr)
 	}
 	// Migration ran after the verified retry backup.
-	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", n)
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != LatestSchemaVersion {
+		t.Fatalf("schema_migrations rows = %d, want %d", n, LatestSchemaVersion)
 	}
 	if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables after OpenWithBackup = %v, want %v", got, expectedTables)

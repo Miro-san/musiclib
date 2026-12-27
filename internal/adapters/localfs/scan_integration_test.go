@@ -199,7 +199,7 @@ func TestProposalFromRealAlbumFixture(t *testing.T) {
 	catalogTables := []string{
 		"artist_aliases", "artists", "collection_items", "display_preference_history",
 		"display_preferences", "external_identities", "idempotency_keys",
-		"identity_decisions", "release_artists", "releases", "schema_migrations", "source_metadata",
+		"identity_decisions", "ledger_decisions", "release_artists", "releases", "schema_migrations", "source_metadata",
 	}
 	countRows := func() map[string]int {
 		out := map[string]int{}

@@ -71,6 +71,7 @@ func TestVACUUMINTOSnapshot(t *testing.T) {
 		"external_identities",
 		"display_preference_history",
 		"identity_decisions",
+		"ledger_decisions",
 		"idempotency_keys",
 	}
 	for _, table := range tables {
@@ -91,7 +92,7 @@ func TestVACUUMINTOSnapshot(t *testing.T) {
 	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM collection_items WHERE kind = 'digital'`); got != 1 {
 		t.Fatalf("snapshot digital_items = %d, want 1", got)
 	}
-	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM schema_migrations`); got != 1 {
-		t.Fatalf("snapshot schema_migrations rows = %d, want 1", got)
+	if got := queryInt(t, snapshot, `SELECT COUNT(*) FROM schema_migrations`); got != LatestSchemaVersion {
+		t.Fatalf("snapshot schema_migrations rows = %d, want %d", got, LatestSchemaVersion)
 	}
 }

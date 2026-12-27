@@ -28,7 +28,23 @@ const (
 	fixtureContentHash = "sha256:fixture-hash-1"
 )
 
-// expectedTables is the approved P0 table set from DEV-003 §3: 12 tables.
+// expectedV1Tables is the initial P0 table set from 001_initial.sql: 12 tables.
+var expectedV1Tables = []string{
+	"artist_aliases",
+	"artists",
+	"collection_items",
+	"display_preference_history",
+	"display_preferences",
+	"external_identities",
+	"idempotency_keys",
+	"identity_decisions",
+	"release_artists",
+	"releases",
+	"schema_migrations",
+	"source_metadata",
+}
+
+// expectedTables is the full current table set after migration 002: 13 tables.
 var expectedTables = []string{
 	"artist_aliases",
 	"artists",
@@ -38,6 +54,7 @@ var expectedTables = []string{
 	"external_identities",
 	"idempotency_keys",
 	"identity_decisions",
+	"ledger_decisions",
 	"release_artists",
 	"releases",
 	"schema_migrations",

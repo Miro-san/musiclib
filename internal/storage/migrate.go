@@ -19,6 +19,14 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// LatestSchemaVersion is the highest schema migration version embedded in this build.
+const LatestSchemaVersion = 2
+
+// SchemaVersion returns the current applied schema version (0 when empty).
+func SchemaVersion(ctx context.Context, db *sql.DB) (int, error) {
+	return readSchemaVersion(ctx, db)
+}
+
 var (
 	// ErrSchemaTooNew is returned when the database has a schema version newer
 	// than the migrations this application embeds.

@@ -43,7 +43,14 @@ func fixtureMigrationsWith002(t *testing.T, sql002 string) fstest.MapFS {
 // (initial only) and seeds a small deterministic fixture.
 func openV1FixtureWithData(t *testing.T) (*sql.DB, string) {
 	t.Helper()
-	db, path := openFixtureDB(t)
+	db, path := openRawFixtureDB(t)
+	initial, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatalf("read embedded 001_initial.sql: %v", err)
+	}
+	if err := Migrate(context.Background(), db, fstest.MapFS{"001_initial.sql": &fstest.MapFile{Data: initial}}); err != nil {
+		t.Fatalf("Migrate v1 fixture: %v", err)
+	}
 	insertArtist(t, db, fixtureArtistID, "David Tao")
 	insertRelease(t, db, fixtureRelease1ID, "David Tao", 1997)
 	insertCollectionItem(t, db, fixtureItem1ID, fixtureRelease1ID, "physical")
@@ -189,8 +196,8 @@ func TestB1BackupFailureBlocksMigration(t *testing.T) {
 		if v := queryInt(t, db, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); v != 1 {
 			t.Fatalf("fresh db schema version after migration = %d, want 1", v)
 		}
-		if got := tableNames(t, db); len(got) != len(expectedTables) {
-			t.Fatalf("fresh db tables = %v, want %d approved tables", got, len(expectedTables))
+		if got := tableNames(t, db); len(got) != len(expectedV1Tables) {
+			t.Fatalf("fresh db tables = %v, want %d approved v1 tables", got, len(expectedV1Tables))
 		}
 
 		snapshot := openSnapshotForTest(t, backupPath)
@@ -240,8 +247,8 @@ func TestB2MigrationFailureAfterBackup(t *testing.T) {
 	if n := queryInt(t, snapshot, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`); n != 1 {
 		t.Fatalf("backup schema version = %d, want 1", n)
 	}
-	if got := tableNames(t, snapshot); len(got) != len(expectedTables) {
-		t.Fatalf("backup tables = %v, want %d approved tables", got, len(expectedTables))
+	if got := tableNames(t, snapshot); len(got) != len(expectedV1Tables) {
+		t.Fatalf("backup tables = %v, want %d approved v1 tables", got, len(expectedV1Tables))
 	}
 	if n := queryInt(t, snapshot, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'should_rollback'`); n != 0 {
 		t.Fatalf("backup should not contain should_rollback, count = %d", n)
@@ -346,8 +353,8 @@ func TestB4MultiMigrationBatchAtomic(t *testing.T) {
 		if n := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('migration_probe', 'third_step')`); n != 0 {
 			t.Fatalf("partial tables survived rollback: %d", n)
 		}
-		if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
-			t.Fatalf("tables after batch rollback = %v, want %v", got, expectedTables)
+		if got := tableNames(t, db); !reflect.DeepEqual(got, expectedV1Tables) {
+			t.Fatalf("tables after batch rollback = %v, want %v", got, expectedV1Tables)
 		}
 		if got := queryString(t, db, `PRAGMA integrity_check`); got != "ok" {
 			t.Fatalf("source integrity_check after rollback = %q, want ok", got)
