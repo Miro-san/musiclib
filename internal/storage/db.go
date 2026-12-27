@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 
 	// modernc.org/sqlite is the approved pure-Go SQLite driver (no CGo).
@@ -64,6 +65,43 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	return db, nil
 }
+
+// OpenVerifiedCurrent opens an EXISTING SQLite database for R-003b claim
+// writes without applying any migration. The database must already be at the
+// schema version supported by the embedded migrations (all applied, checksums
+// valid); otherwise ErrMigrationRequired (or the migration validation error)
+// is returned and nothing is written. Missing paths are never created.
+func OpenVerifiedCurrent(ctx context.Context, path string) (*sql.DB, error) {
+	if path == "" {
+		return nil, errors.New("storage: database path is empty")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("storage: inspect database %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("storage: database %q is not a regular file", path)
+	}
+	db, err := openRaw(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := planMigrations(ctx, db, EmbeddedMigrations())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if len(plan.pending) > 0 {
+		_ = db.Close()
+		return nil, fmt.Errorf("%w: database %q has %d pending migration(s); run migration before R-003b claim writes", ErrMigrationRequired, path, len(plan.pending))
+	}
+	return db, nil
+}
+
+// ErrMigrationRequired is returned by OpenVerifiedCurrent when the database
+// still has pending embedded migrations. Claim apply never migrates
+// implicitly; it fails closed instead.
+var ErrMigrationRequired = errors.New("storage: database requires migration")
 
 // openRaw opens the database and applies the database-level PRAGMAs without
 // running migrations. It exists so tests can exercise Migrate with synthetic

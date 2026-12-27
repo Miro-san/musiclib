@@ -19,7 +19,7 @@ import (
 func TestMigrationLifecycle(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("fresh database applies 001 with 12 tables and checksum row", func(t *testing.T) {
+	t.Run("fresh database applies 001 and 002 with 13 tables and checksum rows", func(t *testing.T) {
 		db, _ := openFixtureDB(t)
 
 		gotTables := tableNames(t, db)
@@ -28,12 +28,12 @@ func TestMigrationLifecycle(t *testing.T) {
 		}
 
 		triggerCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'`)
-		if triggerCount != 16 {
-			t.Fatalf("trigger count = %d, want 16", triggerCount)
+		if triggerCount != 19 {
+			t.Fatalf("trigger count = %d, want 19", triggerCount)
 		}
 		indexCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
-		if indexCount != 12 {
-			t.Fatalf("index count = %d, want 12", indexCount)
+		if indexCount != 14 {
+			t.Fatalf("index count = %d, want 14", indexCount)
 		}
 
 		content, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
@@ -42,6 +42,12 @@ func TestMigrationLifecycle(t *testing.T) {
 		}
 		sum := sha256.Sum256(content)
 		wantChecksum := hex.EncodeToString(sum[:])
+		content2, err := fs.ReadFile(EmbeddedMigrations(), "002_collection_claim_decisions.sql")
+		if err != nil {
+			t.Fatalf("read embedded 002: %v", err)
+		}
+		sum2 := sha256.Sum256(content2)
+		wantChecksum2 := hex.EncodeToString(sum2[:])
 
 		var version int
 		var name, checksum, appliedAt string
@@ -59,8 +65,22 @@ func TestMigrationLifecycle(t *testing.T) {
 		if appliedAt == "" {
 			t.Fatal("applied_at is empty")
 		}
-		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-			t.Fatalf("schema_migrations rows = %d, want 1", n)
+		if err := db.QueryRow(
+			`SELECT version, name, checksum, applied_at FROM schema_migrations WHERE version = 2`).
+			Scan(&version, &name, &checksum, &appliedAt); err != nil {
+			t.Fatalf("query schema_migrations 002: %v", err)
+		}
+		if version != 2 || name != "collection_claim_decisions" {
+			t.Fatalf("migration row 2 = (version=%d, name=%q), want (2, \"collection_claim_decisions\")", version, name)
+		}
+		if checksum != wantChecksum2 {
+			t.Fatalf("002 checksum = %q, want SHA-256 %q", checksum, wantChecksum2)
+		}
+		if appliedAt == "" {
+			t.Fatal("002 applied_at is empty")
+		}
+		if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+			t.Fatalf("schema_migrations rows = %d, want 2", n)
 		}
 	})
 
@@ -80,8 +100,8 @@ func TestMigrationLifecycle(t *testing.T) {
 			t.Fatalf("second Open: %v", err)
 		}
 		defer db2.Close()
-		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-			t.Fatalf("schema_migrations rows after reopen = %d, want 1", n)
+		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+			t.Fatalf("schema_migrations rows after reopen = %d, want 2", n)
 		}
 		if got := queryString(t, db2, `SELECT applied_at FROM schema_migrations WHERE version = 1`); got != appliedAt {
 			t.Fatalf("applied_at changed on reopen: got %q, want %q", got, appliedAt)
@@ -93,8 +113,8 @@ func TestMigrationLifecycle(t *testing.T) {
 		if err := Migrate(ctx, db2, EmbeddedMigrations()); err != nil {
 			t.Fatalf("Migrate on up-to-date db: %v", err)
 		}
-		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-			t.Fatalf("schema_migrations rows after extra Migrate = %d, want 1", n)
+		if n := queryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+			t.Fatalf("schema_migrations rows after extra Migrate = %d, want 2", n)
 		}
 	})
 
@@ -266,8 +286,11 @@ func TestMigrateConcurrentAppliesOnce(t *testing.T) {
 	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 1`); n != 1 {
 		t.Fatalf("schema_migrations version 1 rows = %d, want 1", n)
 	}
-	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", n)
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations WHERE version = 2`); n != 1 {
+		t.Fatalf("schema_migrations version 2 rows = %d, want 1", n)
+	}
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+		t.Fatalf("schema_migrations rows = %d, want 2", n)
 	}
 	if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables after concurrent Migrate = %v, want %v", got, expectedTables)
@@ -332,8 +355,8 @@ INSERT INTO missing_table_for_failure (id) VALUES ('boom');
 	if got := tableNames(t, db); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables after clean migration = %v, want %v", got, expectedTables)
 	}
-	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", n)
+	if n := queryInt(t, db, `SELECT COUNT(*) FROM schema_migrations`); n != 2 {
+		t.Fatalf("schema_migrations rows = %d, want 2", n)
 	}
 }
 

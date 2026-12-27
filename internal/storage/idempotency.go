@@ -16,6 +16,33 @@ var _ DBTX = (*sql.Conn)(nil)
 // business rows are written.
 var ErrIdempotencyConflict = errors.New("storage: idempotency key conflict")
 
+// ErrIdempotencyOutcomeUnknown is returned when COMMIT of an idempotent write
+// transaction returned an error and the post-commit verification could not
+// prove either the complete target state or the complete pre-state. Callers
+// must not retry automatically or switch to a different key; retrying the
+// same proposal/key/hash is safe.
+var ErrIdempotencyOutcomeUnknown = errors.New("storage: idempotency transaction outcome unknown")
+
+// postCommitIdempotencyVerifyTimeout bounds the read-only outcome verification
+// after a COMMIT error (same 5s contract as migration post-commit checks).
+const postCommitIdempotencyVerifyTimeout = 5 * time.Second
+
+// Test-only seams (production leaves them nil). Tests that set them must not
+// run in parallel.
+var (
+	// idempotencyCommitHook replaces COMMIT inside the idempotent transaction.
+	idempotencyCommitHook func(conn *sql.Conn) error
+	// idempotencyRollbackHook replaces the best-effort ROLLBACK after a COMMIT error.
+	idempotencyRollbackHook func(conn *sql.Conn) error
+	// idempotencyBeforeInsertHook runs after the write callback succeeded and
+	// before the idempotency row is inserted; a non-nil error rolls back.
+	idempotencyBeforeInsertHook func() error
+	// idempotencyVerifyQueryHook is invoked before every post-commit
+	// verification SELECT; a non-nil error simulates a query failure
+	// (timeout, BUSY, connection loss) and must force the unknown outcome.
+	idempotencyVerifyQueryHook func(ctx context.Context, query string) error
+)
+
 // DBTX is the subset of *sql.Conn used inside an idempotent write callback.
 // All statements executed on it participate in the helper's BEGIN IMMEDIATE
 // transaction.
@@ -49,6 +76,26 @@ type IdempotencyResult struct {
 // validation and response construction belong to the caller.
 type IdempotentWriteFunc func(ctx context.Context, tx DBTX) (responseJSON string, entityID *string, err error)
 
+type idempotencyOutcomeClass int
+
+const (
+	outcomeUnknown idempotencyOutcomeClass = iota
+	outcomeCommitted
+	outcomeNotCommitted
+)
+
+type idempotencyWritten struct {
+	responseJSON string
+	entityID     *string
+}
+
+// idempotencyOutcomeCheck is implemented by domain-specific callers (the
+// R-003b claim writer) to strictly classify a COMMIT error outcome using
+// read-only queries on a fresh connection. It must never write or repair rows.
+type idempotencyOutcomeCheck interface {
+	checkIdempotencyOutcome(ctx context.Context, q DBTX, req IdempotencyRequest, written idempotencyWritten) (idempotencyOutcomeClass, IdempotencyResult, string)
+}
+
 // RunIdempotent implements the storage-layer idempotent transaction pattern
 // (DEV-003 §4.7):
 //
@@ -63,7 +110,16 @@ type IdempotentWriteFunc func(ctx context.Context, tx DBTX) (responseJSON string
 //     the transaction committed.
 //  4. Any callback or insert error rolls the entire transaction back, so no
 //     business rows and no idempotency row remain.
+//  5. If COMMIT returns an error, the connection is discarded (never returned
+//     to the pool) and the outcome is verified read-only on a fresh
+//     connection under a detached 5s context: a verified target state is
+//     reported as success, a verified pre-state as an error wrapping the
+//     commit error, and anything else as ErrIdempotencyOutcomeUnknown.
 func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, write IdempotentWriteFunc) (IdempotencyResult, error) {
+	return runIdempotent(ctx, db, req, nil, write)
+}
+
+func runIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, check idempotencyOutcomeCheck, write IdempotentWriteFunc) (IdempotencyResult, error) {
 	if db == nil {
 		return IdempotencyResult{}, errors.New("storage: idempotent transaction: nil database")
 	}
@@ -99,6 +155,20 @@ func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, writ
 		return IdempotencyResult{}, fmt.Errorf("storage: begin immediate transaction: %w", err)
 	}
 	inTx := true
+	doRollback := func() error {
+		if idempotencyRollbackHook != nil {
+			return idempotencyRollbackHook(conn)
+		}
+		_, err := conn.ExecContext(context.Background(), `ROLLBACK`)
+		return err
+	}
+	doCommit := func() error {
+		if idempotencyCommitHook != nil {
+			return idempotencyCommitHook(conn)
+		}
+		_, err := conn.ExecContext(ctx, `COMMIT`)
+		return err
+	}
 	defer func() {
 		if inTx {
 			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
@@ -110,17 +180,10 @@ func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, writ
 			return cause
 		}
 		inTx = false
-		if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+		if rbErr := doRollback(); rbErr != nil {
 			return errors.Join(cause, fmt.Errorf("storage: rollback idempotent transaction: %w", rbErr))
 		}
 		return cause
-	}
-	commit := func() error {
-		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-			return rollback(fmt.Errorf("storage: commit idempotent transaction: %w", err))
-		}
-		inTx = false
-		return nil
 	}
 
 	// Re-check inside the write lock: another writer may have committed the
@@ -133,9 +196,15 @@ func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, writ
 		if row.requestHash != req.RequestHash {
 			return IdempotencyResult{}, rollback(conflictError(req))
 		}
-		if err := commit(); err != nil {
-			return IdempotencyResult{}, err
+		if commitErr := doCommit(); commitErr != nil {
+			inTx = false
+			// COMMIT outcome is not assumed: discard the suspect connection
+			// and verify on a fresh read-only connection. No business write
+			// callback ran in this branch, so verify only the idempotency row.
+			discardConn(conn)
+			return resolveIdempotentCommitOutcome(ctx, db, req, nil, idempotencyWritten{}, commitErr)
 		}
+		inTx = false
 		return IdempotencyResult{
 			ResponseJSON: row.responseJSON,
 			EntityID:     row.entityID,
@@ -155,22 +224,114 @@ func RunIdempotent(ctx context.Context, db *sql.DB, req IdempotencyRequest, writ
 		entityArg = v
 		entityOut = &v
 	}
+	if idempotencyBeforeInsertHook != nil {
+		if err := idempotencyBeforeInsertHook(); err != nil {
+			return IdempotencyResult{}, rollback(fmt.Errorf("storage: record idempotency key: %w", err))
+		}
+	}
 	createdAt := time.Now().UTC().Format(time.RFC3339)
-	if _, err := conn.ExecContext(ctx,
-		`INSERT INTO idempotency_keys (scope, key, request_hash, response_json, entity_id, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+	insertQuery := `INSERT INTO idempotency_keys (scope, key, request_hash, response_json, entity_id, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`
+	claimTrace(insertQuery, req.Scope, req.Key, req.RequestHash, responseJSON, entityArg, createdAt)
+	if _, err := conn.ExecContext(ctx, insertQuery,
 		req.Scope, req.Key, req.RequestHash, responseJSON, entityArg, createdAt); err != nil {
 		return IdempotencyResult{}, rollback(fmt.Errorf("storage: record idempotency key: %w", err))
 	}
 
-	if err := commit(); err != nil {
-		return IdempotencyResult{}, err
+	if commitErr := doCommit(); commitErr != nil {
+		inTx = false
+		// Best-effort rollback on the suspect connection; its result is not
+		// trusted as evidence of the outcome. Never return this connection to
+		// the pool.
+		if idempotencyRollbackHook != nil {
+			_ = idempotencyRollbackHook(conn)
+		} else {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+		discardConn(conn)
+		written := idempotencyWritten{responseJSON: responseJSON, entityID: entityOut}
+		return resolveIdempotentCommitOutcome(ctx, db, req, check, written, commitErr)
 	}
+	inTx = false
 	return IdempotencyResult{
 		ResponseJSON: responseJSON,
 		EntityID:     entityOut,
 		Replayed:     false,
 	}, nil
+}
+
+func verifyGuard(ctx context.Context, query string) error {
+	if idempotencyVerifyQueryHook != nil {
+		return idempotencyVerifyQueryHook(ctx, query)
+	}
+	return nil
+}
+
+// resolveIdempotentCommitOutcome re-reads the committed state on a fresh
+// connection from the pool using read-only SELECTs under a detached bounded
+// context. Any verification query error/timeout/BUSY/connection failure is
+// classified as unknown (fail-closed), never as "not committed".
+func resolveIdempotentCommitOutcome(ctx context.Context, db *sql.DB, req IdempotencyRequest, check idempotencyOutcomeCheck, written idempotencyWritten, commitErr error) (IdempotencyResult, error) {
+	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postCommitIdempotencyVerifyTimeout)
+	defer cancel()
+
+	conn, err := db.Conn(verifyCtx)
+	if err != nil {
+		return IdempotencyResult{}, fmt.Errorf("%w: commit error (%w); post-commit verification connection failed (%v); retry the same proposal or inspect the backup",
+			ErrIdempotencyOutcomeUnknown, commitErr, err)
+	}
+	defer conn.Close()
+
+	var (
+		class  idempotencyOutcomeClass
+		result IdempotencyResult
+		detail string
+	)
+	if check != nil {
+		class, result, detail = check.checkIdempotencyOutcome(verifyCtx, conn, req, written)
+	} else {
+		class, result, detail = verifyGenericIdempotencyOutcome(verifyCtx, conn, req, written)
+	}
+	switch class {
+	case outcomeCommitted:
+		return result, nil
+	case outcomeNotCommitted:
+		return IdempotencyResult{}, fmt.Errorf("storage: commit idempotent transaction failed; verified no rows were committed (retry with the same key): %w", commitErr)
+	default:
+		if detail == "" {
+			detail = "state matches neither complete target nor complete pre-state"
+		}
+		return IdempotencyResult{}, fmt.Errorf("%w: commit error (%w); post-commit verification failed (%s); retry the same proposal or inspect the backup",
+			ErrIdempotencyOutcomeUnknown, commitErr, detail)
+	}
+}
+
+// verifyGenericIdempotencyOutcome classifies a COMMIT error for callers that
+// did not provide a domain-specific checker: only the idempotency row is
+// verified. The claim writer always supplies its own strict checker.
+func verifyGenericIdempotencyOutcome(ctx context.Context, q DBTX, req IdempotencyRequest, written idempotencyWritten) (idempotencyOutcomeClass, IdempotencyResult, string) {
+	query := `SELECT request_hash, response_json, entity_id FROM idempotency_keys WHERE scope = ? AND key = ?`
+	if err := verifyGuard(ctx, query); err != nil {
+		return outcomeUnknown, IdempotencyResult{}, fmt.Sprintf("verification query failed: %v", err)
+	}
+	var requestHash, responseJSON string
+	var entityID sql.NullString
+	err := q.QueryRowContext(ctx, query, req.Scope, req.Key).Scan(&requestHash, &responseJSON, &entityID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return outcomeNotCommitted, IdempotencyResult{}, "idempotency row absent"
+	}
+	if err != nil {
+		return outcomeUnknown, IdempotencyResult{}, fmt.Sprintf("lookup idempotency row: %v", err)
+	}
+	if requestHash != req.RequestHash {
+		return outcomeUnknown, IdempotencyResult{}, "idempotency row exists with a different request_hash"
+	}
+	var entity *string
+	if entityID.Valid {
+		v := entityID.String
+		entity = &v
+	}
+	return outcomeCommitted, IdempotencyResult{ResponseJSON: responseJSON, EntityID: entity, Replayed: false}, ""
 }
 
 type idempotencyRow struct {
