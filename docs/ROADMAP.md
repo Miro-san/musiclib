@@ -15,17 +15,15 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-27，`main` = `a58b621`）
+## 1. 当前状态（2026-12-27，分支 `feat/core-v1`，基线 `main` = `6d55434`）
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（12 表）、迁移、备份/恢复、幂等事务 | ✅ 已实现，仅库内部可用，无 CLI |
-| 归档分支：只读扫描 + ffprobe + SHA-256（R-001） | ✅ CLI `plan` 可用 |
-| 归档分支：本地标签识别 + 确定性提案（R-002） | ✅ CLI `plan` 可用 |
-| 归档分支：中文审阅、人工选版、`apply` 审批验证（R-003a，零写入） | ✅ CLI `apply` 可用 |
-| 架构门禁：core 禁止 IO/DB/网络 import | ✅ `internal/architecture` 测试 |
-| **往账本登记一张唱片** | ❌ 未实现 ← 下一步 |
-| 归档复制、写标签、备份状态、唱片墙、外部源、播放 | ❌ 未开始 |
+| SQLite 账本 schema（v2：13 表 / 16 索引 / 20 触发器）、迁移、备份/恢复、幂等事务 | ✅ 已实现并接入 CLI（`init` / `backup` / `restore`） |
+| **内核 v1（K-1～K-5）：登记、查询、修改、版次确认、统计收藏** | ✅ 已完成（分支 `feat/core-v1`，待审计合入；含 20 条记录端到端验收测试） |
+| 归档分支：只读扫描 + ffprobe + SHA-256 + 提案 + 审阅验证（零写入） | ✅ CLI `plan` / `apply` 可用（回归 0 字节差异） |
+| 架构门禁：core / branches / adapters / 零中文四组防线 | ✅ `internal/architecture` 测试 |
+| 归档分支接上入库、归档复制、写标签、备份状态、唱片墙、外部源、播放 | ❌ 待 B 阶段推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -35,17 +33,17 @@ flowchart LR
 | --- | --- | --- |
 | T1 | 把 `internal/core/proposal.go` 中的归档逻辑（命名模板、路径净化、拟写标签、提案组装）与中文文案迁到 `internal/branches/archive`；core 只保留纯身份匹配规则 | ✅ 已合入（`1fcb580`） |
 | T2 | 架构门禁扩展：core 禁止 import `internal/branches`/`internal/app` 与中文文案；branches 禁止直接 import `storage`/SQLite；adapters 禁止反向 import `branches`/`storage`/`app`/SQLite；并清理 T1 审查 P3-1～P3-5 | ✅ 已合入（`e961ce9`） |
-| T3 | Go module path 从 `example.com/musiclib` 改为 `github.com/Miro-san/musiclib`（同时处理 T2 审查 P3-6～P3-10） | ✅ 已完成（分支 `chore/t3-module-path`，待审计合入） |
+| T3 | Go module path 从 `example.com/musiclib` 改为 `github.com/Miro-san/musiclib`（同时处理 T2 审查 P3-6～P3-10） | ✅ 已合入（`6d55434`） |
 
 ## 3. K — 内核 v1：能用的收藏账本
 
-| # | 内容 |
-| --- | --- |
-| K-1 | `internal/core` 内核领域类型与不变量规则 K1–K8（纯函数 + 测试） |
-| K-2 | 收藏入库/版次确认审计表重新设计（迁移 `002`，与分支无关） |
-| K-3 | 内核写命令（`internal/app` 应用服务 + `internal/storage` 事务/幂等） |
-| K-4 | CLI：`init`（建库/迁移）、`artist add`、`release add`、`collection add / list / show`、`release confirm`、`stats`，均支持 `--json` |
-| K-5 | CLI：`backup` / `restore`（接上已有存储能力） |
+| # | 内容 | 状态 |
+| --- | --- | --- |
+| K-1 | `internal/core` 内核领域类型、UUID v4 与不变量规则 K1–K8（纯函数 + 测试） | ✅ 已完成（`0bdf43c`） |
+| K-2 | 收藏入库/版次确认审计表（迁移 `002_ledger_decisions.sql`，与分支无关） | ✅ 已完成（`679ab6d`） |
+| K-3 | 内核写命令（`internal/app/ledger_service.go` + `internal/storage/ledger.go`） | ✅ 已完成（`496ec1c`） |
+| K-4 | CLI：`init`、`artist`、`release`、`collection`、`stats`、`version --json` | ✅ 已完成（`6deafec`） |
+| K-5 | CLI：`backup` / `restore` + 20 条记录端到端验收测试 | ✅ 已完成（`3a87d0a`） |
 
 **验收**：只用 CLI，从空目录建库，手工登记 20 张唱片（含同版两张、实体+另购数字、pending 版次），重启后查询与统计全部正确；统计口径每条有测试数据与预期值。
 

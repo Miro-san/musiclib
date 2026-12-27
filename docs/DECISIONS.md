@@ -21,13 +21,13 @@
 | 12 | 2026-12-27 | 旧 R-003b 方案（`plan --collect` + `collection_claim_decisions` 绑定归档提案）作废；收藏入库改为内核命令 `AddItem`，归档分支调用它。 |
 | 13 | 2026-12-27 | 开发环境改为 macOS（Apple Silicon）直接开发；原 Linux VM 流程与 Hermes 多模型分工不再作为项目规范。 |
 | 14 | 2026-12-27 | 文档精简：删除历史任务卡、验收报告、过时设计稿；以后任务说明写在 PR 里，`docs/` 只保留当前有效的产品、内核、架构、路线、决策与分支文档。 |
+| 15 | 2026-12-27 | 内部主键方案定为随机 **UUID v4 `TEXT`**（Go 标准库 `crypto/rand`，零新依赖，多设备同步不撞号）。 |
+| 16 | 2026-12-27 | 新增与分支无关的追加式裁决审计表 `ledger_decisions`（迁移 `002_ledger_decisions.sql`），记录 `claim_collection` 与 `confirm_release`，不耦合任何分支提案字段。 |
 
 ## 待决
 
 | 问题 | 当前倾向 | 何时决定 |
 | --- | --- | --- |
-| 内部主键方案 | UUID v4 `TEXT`（`crypto/rand`） | K-1 开工前 |
-| 收藏入库 / 版次确认审计表结构 | 与分支无关的追加式裁决记录 | K-2 |
 | 误合并身份的处理时机（原 Q7） | merge/split 只改映射 + 审计，不删证据 | 首次需要 merge 时 |
 | `File` 归属基数（原 Q4） | N:1 单一归属 | B2 开工前 |
 | 归档分支细节 D1～D12（配置文件、模板语法、多碟、写标签实现、歌词等） | 见 [branches/archive.md](branches/archive.md) | 对应功能开工前 |

@@ -23,7 +23,7 @@
 | `Release` | 某一具体发行版本；状态 `confirmed` / `pending_confirmation` | `releases`、`release_artists` |
 | `CollectionItem` | 一次独立拥有/取得的实例；`kind = physical / digital`；引用一个 `Release` | `collection_items` |
 | 证据与外部映射 | 来源原文（追加式）、外部 ID 映射；**是挂载点，不是事实** | `source_metadata`、`external_identities` |
-| 裁决记录 | 追加式人工裁决审计 | `identity_decisions`（外部身份）；收藏入库/版次确认审计【待决，见 §7】 |
+| 裁决记录 | 追加式人工裁决审计 | `identity_decisions`（外部身份）；`ledger_decisions`（收藏入库/版次确认，迁移 `002`）【现状】 |
 | 幂等 | 写请求去重与重放 | `idempotency_keys` |
 
 **不在内核里**（由分支负责，可引用内核表）：`File`、`Digital Copy`、`File Set`、`Storage Location`、`Provenance`、`Box` / `Tag`、`Work` / `Recording` / `Track`、归档提案与操作日志。
@@ -45,7 +45,7 @@
 | K8 | **写入原子且幂等。** 一次内核写命令 = 一个事务（业务行 + 审计行 + 幂等行）；同一请求重放返回原结果；未知提交结果不自动重试。有意再加一份同版收藏必须是新的人工请求。 |
 | K9 | **原始文件只读。** 内核从不触碰音乐文件；文件相关写入只发生在分支，且只作用于经审批的副本。 |
 
-## 4. 内核接口（v1）【目标】
+## 4. 内核接口（v1）【现状】
 
 内核对外只暴露命令与查询。CLI、未来的 HTTP API / PWA、各分支都调用同一套接口，不各写一套判断。
 
@@ -83,11 +83,11 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 内核表 | 【现状】`001_initial.sql` 已建 12 表 |
-| 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询 |
-| 内核 Go 领域类型与不变量规则（K1–K8） | 【目标】尚无；目前只存在于 SQL 与文档 |
-| 内核写命令与 CLI | 【目标】尚无；当前用户无法往账本加一张唱片 |
-| `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描类型（`scan.go`）与身份匹配规则（`match.go`） |
-| core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文 |
-| 收藏入库 / 版次确认审计表 | 【待决】旧方案 `collection_claim_decisions` 绑定归档提案（`proposal_id`、`request_hash`），不符合本宪章；需重新设计为与分支无关的裁决记录 |
-| 内部 ID 方案 | 【待决】表为 `TEXT` 主键；UUID v4 为推荐值，尚未正式批准 |
+| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql`（13 表 / 16 索引 / 20 触发器，schema v2） |
+| 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询、`LedgerStore` |
+| 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（含纯函数单测） |
+| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（待审计合入） |
+| `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描（`scan.go`）、匹配（`match.go`）、ID（`id.go`）与账本规则（`ledger.go`） |
+| core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文/全角标点（由 `TestCoreNoChineseText` 强制） |
+| 收藏入库 / 版次确认审计表 | 【现状】`002_ledger_decisions.sql`（与分支无关的追加式 `ledger_decisions` 表） |
+| 内部 ID 方案 | 【现状】随机 UUID v4 `TEXT`（`crypto/rand`，零新依赖，DECISIONS #15） |

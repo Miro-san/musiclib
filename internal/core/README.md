@@ -10,3 +10,5 @@ MusicLib 的核心领域层：自研 Go，只包含纯领域模型与业务规�
 
 - `scan.go`：只读扫描的领域类型与规范化规则（`AlbumCandidate`、`TrackCandidate`、`Tags`、`TagProber` 接口、`NormalizeTags`、`MissingFirstBatch`、`IsFirstBatchTagAlias`）。
 - `match.go`：纯身份匹配规则与只读目录接口（`CatalogReader`、`ArtistMatch`、`ReleaseMatch`、`ResolveArtist`、`ResolveRelease`、`ExtractYear`、`WorstIdentityStatus`）。
+- `id.go`：随机 UUID v4 生成与校验（`crypto/rand`，零第三方依赖）。
+- `ledger.go`：内核 v1 领域实体与 K1–K8 不变量纯校验规则（`Artist`、`Release`、`CollectionItem`、`LedgerDecision`、`CollectionStats`、`Validate*`、`ComputeCollectionStats`、`CanonicalRequestHash`）。

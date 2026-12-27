@@ -14,7 +14,9 @@ MusicLib 的持久化层：SQLite 是唯一权威收藏账本。
   - `OpenReadOnly(ctx, path)`：以 `mode=ro&immutable=1` 只读打开；仅接受无 `-wal`/`-shm` 伴随文件的干净库，不创建、不迁移、不修改。
 - **迁移（forward-only）**：
   - `Migrate` / `MigrateWithBackup`：基于 `embed.FS` 加载 `migrations/NNN_*.sql`，按序应用、SHA-256 checksum 校验、单 `BEGIN IMMEDIATE` 事务原子提交；未知提交结果 fail-closed（丢弃连接后重读核实，无法判定则返回 `ErrMigrationOutcomeUnknown`）。
-  - 当前初始 schema：`migrations/001_initial.sql`（12 表、12 索引、16 触发器）。
+  - 当前 schema：`migrations/001_initial.sql` + `002_ledger_decisions.sql`（**v2**：13 表、16 索引、20 触发器；`LatestSchemaVersion = 2`）。
+- **内核账本读写**：
+  - `NewLedgerStore(db)`（`ledger.go`）：基于 `RunIdempotent` 的事务读写（音乐人、别名、显示偏好+历史、发行版本+署名、版次确认、收藏认领、非身份字段更新、来源证据、外部身份映射），以及带 cursor 分页的只读查询。
 - **备份与恢复**：
   - `Backup` / `BackupFileName`：`VACUUM INTO` 生成在线一致性快照到私有临时目录，只读全量验证（integrity_check、schema 定义、版本、逐表行数与内容）后通过 `os.Link` 原子发布到不存在的新路径（绝不覆盖；目标文件系统需支持硬链接）。
   - `Restore`：从一致性备份恢复到不存在的新路径并做全面只读校验，任一步失败报错且不宣称可用。
@@ -26,4 +28,3 @@ MusicLib 的持久化层：SQLite 是唯一权威收藏账本。
 ## 尚未实现
 
 - 备份保留/清理策略、原地覆盖恢复、SHA-256 sidecar 落盘。
-- 建库/迁移/备份/恢复的 CLI 入口（计划见 [docs/ROADMAP.md](../../docs/ROADMAP.md) K-4 / K-5）。

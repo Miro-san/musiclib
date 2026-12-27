@@ -40,7 +40,7 @@ flowchart TD
 
 ## 3. 数据与迁移
 
-- 当前 schema：`internal/storage/migrations/001_initial.sql`（12 表、12 索引、16 触发器）。
+- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql`（**v2**：13 表、16 索引、20 触发器）。
 - 迁移 forward-only：按序、单事务、SHA-256 checksum、迁移前备份；无自动 DOWN；未知提交结果 fail-closed。撤销迁移用迁移前备份恢复（需人工批准）或前向补偿迁移。
 - 迁移文件命名：内核 `NNN_<描述>.sql`；分支 `NNN_<分支>_<描述>.sql`，分支表名带分支前缀。
 - 只读打开 `OpenReadOnly` 仅接受无 `-wal` / `-shm` 的干净库，不创建、不迁移。
@@ -53,8 +53,8 @@ flowchart TD
 | TD-1b | core 仍有中文展示文案与中文错误信息（`matchedViaCN`、`releaseStatusCN`、`Err*`） | — | 已还（T1） |
 | TD-2 | `internal/core/proposal.go`（约 1,000 行）主要是归档分支逻辑 | — | 已还（T1：迁至 `internal/branches/archive`） |
 | TD-3 | 缺自动化依赖门禁 | — | 已还 |
-| TD-4 | 业务不变量部分只在 SQL 触发器中，core 无对应规则 | 内核 v1（K-1） | 未还 |
+| TD-4 | 业务不变量部分只在 SQL 触发器中，core 无对应规则 | — | 已还（K-1：`internal/core/ledger.go`） |
 | TD-5 | module path 仍为占位 `example.com/musiclib` | — | 已还（T3：`github.com/Miro-san/musiclib`） |
-| TD-6 | storage 能力（建库、迁移、备份、恢复）无 CLI 入口 | 内核 v1（K-4 / K-5） | 未还 |
+| TD-6 | storage 能力（建库、迁移、备份、恢复）无 CLI 入口 | — | 已还（K-4 / K-5：`init` / `backup` / `restore`） |
 
 规则：边界、目录、迁移有变化时，同一 PR 内同步本文与 [DECISIONS.md](DECISIONS.md)。
