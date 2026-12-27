@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 // EnvBinary is the environment variable that can point at the ffprobe binary

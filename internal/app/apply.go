@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"example.com/musiclib/internal/adapters/localfs"
-	"example.com/musiclib/internal/branches/archive"
+	"github.com/Miro-san/musiclib/internal/adapters/localfs"
+	"github.com/Miro-san/musiclib/internal/branches/archive"
 )
 
 // ApplyOptions are the CLI flags for `musiclib apply` (R-003a).

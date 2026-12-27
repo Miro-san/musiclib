@@ -33,10 +33,10 @@ flowchart TD
 | `internal/architecture` | 依赖门禁与纯度测试 | — |
 
 **依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：
-- `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app` 以及 `database/sql`、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
-- `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/storage`、`database/sql`、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
-- `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`database/sql`、`modernc.org/sqlite`（防止反向依赖）。
-- `TestCoreNoChineseText`：`internal/core` 非测试文件禁止出现中文字符（`U+4E00..U+9FFF`），确保展示文案留在 `app`/`branches`。
+- `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app` 以及 `database/sql`（含子包如 `database/sql/driver`）、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
+- `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/storage`、`database/sql`（含子包）、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
+- `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`database/sql`（含子包）、`modernc.org/sqlite`（防止反向依赖）。
+- `TestCoreNoChineseText`：`internal/core` 非测试文件（**含代码与注释**）禁止出现中文/CJK 汉字（`unicode.Han`，含扩展 A 区等）及中文/全角标点（`U+3000..U+303F`、`U+FF00..U+FFEF`），确保展示文案留在 `app`/`branches`。
 
 ## 3. 数据与迁移
 
@@ -54,7 +54,7 @@ flowchart TD
 | TD-2 | `internal/core/proposal.go`（约 1,000 行）主要是归档分支逻辑 | — | 已还（T1：迁至 `internal/branches/archive`） |
 | TD-3 | 缺自动化依赖门禁 | — | 已还 |
 | TD-4 | 业务不变量部分只在 SQL 触发器中，core 无对应规则 | 内核 v1（K-1） | 未还 |
-| TD-5 | module path 仍为占位 `example.com/musiclib` | ROADMAP T3 | 未还 |
+| TD-5 | module path 仍为占位 `example.com/musiclib` | — | 已还（T3：`github.com/Miro-san/musiclib`） |
 | TD-6 | storage 能力（建库、迁移、备份、恢复）无 CLI 入口 | 内核 v1（K-4 / K-5） | 未还 |
 
 规则：边界、目录、迁移有变化时，同一 PR 内同步本文与 [DECISIONS.md](DECISIONS.md)。

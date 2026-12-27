@@ -11,7 +11,7 @@ import (
 	"os"
 	"runtime"
 
-	"example.com/musiclib/internal/app"
+	"github.com/Miro-san/musiclib/internal/app"
 )
 
 const appName = "MusicLib"

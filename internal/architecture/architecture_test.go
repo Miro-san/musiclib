@@ -15,21 +15,15 @@ import (
 )
 
 // forbiddenCoreExactImports lists standard-library packages that would pull
-// IO, database, network or process concerns into internal/core.
+// IO, network or process concerns into internal/core. database/sql (and all
+// subpackages such as database/sql/driver) is checked via prefix matching.
 var forbiddenCoreExactImports = map[string]bool{
-	"database/sql": true,
-	"net":          true,
-	"net/http":     true,
-	"os":           true,
-	"os/exec":      true,
-	"io/ioutil":    true,
-	"syscall":      true,
-}
-
-// forbiddenSQLExactImports lists SQL/driver packages that branches and
-// adapters must never import directly (all DB access goes through app/storage).
-var forbiddenSQLExactImports = map[string]bool{
-	"database/sql": true,
+	"net":       true,
+	"net/http":  true,
+	"os":        true,
+	"os/exec":   true,
+	"io/ioutil": true,
+	"syscall":   true,
 }
 
 // boundaryViolation describes one forbidden import or text rule violation.
@@ -103,6 +97,7 @@ func scanCoreImports(root, modulePath, coreDir string) (int, []boundaryViolation
 		modulePath + "/internal/adapters",
 		modulePath + "/internal/branches",
 		modulePath + "/internal/app",
+		"database/sql",
 	}
 	return scanImports(root, coreDir, "internal/core", forbiddenCoreExactImports, prefixes)
 }
@@ -110,9 +105,10 @@ func scanCoreImports(root, modulePath, coreDir string) (int, []boundaryViolation
 func scanBranchImports(root, modulePath, branchesDir string) (int, []boundaryViolation, error) {
 	prefixes := []string{
 		modulePath + "/internal/storage",
+		"database/sql",
 		"modernc.org/sqlite",
 	}
-	return scanImports(root, branchesDir, "internal/branches", forbiddenSQLExactImports, prefixes)
+	return scanImports(root, branchesDir, "internal/branches", nil, prefixes)
 }
 
 func scanAdapterImports(root, modulePath, adaptersDir string) (int, []boundaryViolation, error) {
@@ -120,14 +116,25 @@ func scanAdapterImports(root, modulePath, adaptersDir string) (int, []boundaryVi
 		modulePath + "/internal/branches",
 		modulePath + "/internal/storage",
 		modulePath + "/internal/app",
+		"database/sql",
 		"modernc.org/sqlite",
 	}
-	return scanImports(root, adaptersDir, "internal/adapters", forbiddenSQLExactImports, prefixes)
+	return scanImports(root, adaptersDir, "internal/adapters", nil, prefixes)
 }
 
-// scanCoreNoChinese recursively scans non-test Go files under coreDir and
-// reports any file containing CJK Unified Ideographs (U+4E00..U+9FFF).
-// Presentation text belongs in app/branches, not core.
+// isDisallowedCoreRune reports CJK Han ideographs (including Extension A and
+// other Han blocks), CJK Symbols and Punctuation (U+3000..U+303F), and
+// Halfwidth/Fullwidth Forms (U+FF00..U+FFEF).
+func isDisallowedCoreRune(r rune) bool {
+	return unicode.Is(unicode.Han, r) ||
+		(r >= 0x3000 && r <= 0x303f) ||
+		(r >= 0xff00 && r <= 0xffef)
+}
+
+// scanCoreNoChinese recursively scans non-test Go files (both code and
+// comments) under coreDir and reports any file containing Chinese/CJK Han
+// characters or CJK/fullwidth punctuation. Presentation text belongs in
+// app/branches, not core.
 func scanCoreNoChinese(root, coreDir string) (int, []boundaryViolation, error) {
 	checked := 0
 	var violations []boundaryViolation
@@ -154,10 +161,10 @@ func scanCoreNoChinese(root, coreDir string) (int, []boundaryViolation, error) {
 		checked++
 		for lineNo, line := range strings.Split(string(data), "\n") {
 			for _, r := range line {
-				if r >= 0x4e00 && r <= 0x9fff && unicode.Is(unicode.Han, r) {
+				if isDisallowedCoreRune(r) {
 					violations = append(violations, boundaryViolation{
 						File:   rel,
-						Detail: fmt.Sprintf("line %d contains Chinese character %q", lineNo+1, r),
+						Detail: fmt.Sprintf("line %d contains disallowed CJK/fullwidth character %q (U+%04X)", lineNo+1, r, r),
 					})
 					break
 				}
@@ -263,7 +270,7 @@ func assertViolations(t *testing.T, got, want []boundaryViolation) {
 }
 
 func TestScanCoreImportsFailClosed(t *testing.T) {
-	const modulePath = "example.com/musiclib"
+	const modulePath = "github.com/Miro-san/musiclib"
 
 	t.Run("clean tree including subpackages", func(t *testing.T) {
 		root := newTestTree(t, map[string]string{
@@ -293,35 +300,45 @@ func TestScanCoreImportsFailClosed(t *testing.T) {
 			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "database/sql"}},
 		},
 		{
+			name:  "database/sql/driver subpackage forbidden",
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"database/sql/driver\"\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "database/sql/driver"}},
+		},
+		{
+			name:  "database/sqlx lookalike is not flagged",
+			files: map[string]string{"internal/core/ok.go": "package core\n\nimport _ \"database/sqlx\"\n"},
+			want:  nil,
+		},
+		{
 			name:  "top-level aliased adapters import",
-			files: map[string]string{"internal/core/bad.go": "package core\n\nimport ax \"example.com/musiclib/internal/adapters/localfs\"\n\nvar _ = ax.X\n"},
-			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/adapters/localfs"}},
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport ax \"github.com/Miro-san/musiclib/internal/adapters/localfs\"\n\nvar _ = ax.X\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "github.com/Miro-san/musiclib/internal/adapters/localfs"}},
 		},
 		{
 			name:  "top-level branches import",
-			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n"},
-			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"github.com/Miro-san/musiclib/internal/branches/archive\"\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "github.com/Miro-san/musiclib/internal/branches/archive"}},
 		},
 		{
 			name: "subpackage aliased branches import",
 			files: map[string]string{
 				"internal/core/core.go":    "package core\n\nconst X = 1\n",
-				"internal/core/sub/sub.go": "package sub\n\nimport ar \"example.com/musiclib/internal/branches/archive\"\n\nvar _ = ar.X\n",
+				"internal/core/sub/sub.go": "package sub\n\nimport ar \"github.com/Miro-san/musiclib/internal/branches/archive\"\n\nvar _ = ar.X\n",
 			},
-			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "github.com/Miro-san/musiclib/internal/branches/archive"}},
 		},
 		{
 			name:  "top-level app import",
-			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"example.com/musiclib/internal/app\"\n"},
-			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/app"}},
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
 		},
 		{
 			name: "subpackage forbidden storage import",
 			files: map[string]string{
 				"internal/core/core.go":    "package core\n\nconst X = 1\n",
-				"internal/core/sub/sub.go": "package sub\n\nimport st \"example.com/musiclib/internal/storage\"\n\nvar _ = st.X\n",
+				"internal/core/sub/sub.go": "package sub\n\nimport st \"github.com/Miro-san/musiclib/internal/storage\"\n\nvar _ = st.X\n",
 			},
-			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "example.com/musiclib/internal/storage"}},
+			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "github.com/Miro-san/musiclib/internal/storage"}},
 		},
 		{
 			name: "nested subpackage aliased os/exec import",
@@ -333,7 +350,7 @@ func TestScanCoreImportsFailClosed(t *testing.T) {
 		},
 		{
 			name:  "storage and branches prefix lookalikes are not flagged",
-			files: map[string]string{"internal/core/sub/sub.go": "package sub\n\nimport (\n\t_ \"example.com/musiclib/internal/storagex\"\n\t_ \"example.com/musiclib/internal/branchesx\"\n)\n"},
+			files: map[string]string{"internal/core/sub/sub.go": "package sub\n\nimport (\n\t_ \"github.com/Miro-san/musiclib/internal/storagex\"\n\t_ \"github.com/Miro-san/musiclib/internal/branchesx\"\n)\n"},
 			want:  nil,
 		},
 	}
@@ -376,11 +393,11 @@ func TestScanCoreImportsFailClosed(t *testing.T) {
 }
 
 func TestScanBranchImportsFailClosed(t *testing.T) {
-	const modulePath = "example.com/musiclib"
+	const modulePath = "github.com/Miro-san/musiclib"
 
 	t.Run("clean tree allows core and adapters", func(t *testing.T) {
 		root := newTestTree(t, map[string]string{
-			"internal/branches/archive/a.go":      "package archive\n\nimport (\n\t_ \"example.com/musiclib/internal/core\"\n\t_ \"example.com/musiclib/internal/adapters/localfs\"\n)\n",
+			"internal/branches/archive/a.go":      "package archive\n\nimport (\n\t_ \"github.com/Miro-san/musiclib/internal/core\"\n\t_ \"github.com/Miro-san/musiclib/internal/adapters/localfs\"\n)\n",
 			"internal/branches/archive/a_test.go": "package archive\n\nimport _ \"database/sql\"\n",
 		})
 		checked, violations, err := scanBranchImports(root, modulePath, filepath.Join(root, "internal", "branches"))
@@ -400,13 +417,18 @@ func TestScanBranchImportsFailClosed(t *testing.T) {
 	}{
 		{
 			name:  "storage import forbidden",
-			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport st \"example.com/musiclib/internal/storage\"\n\nvar _ = st.X\n"},
-			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "example.com/musiclib/internal/storage"}},
+			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport st \"github.com/Miro-san/musiclib/internal/storage\"\n\nvar _ = st.X\n"},
+			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "github.com/Miro-san/musiclib/internal/storage"}},
 		},
 		{
 			name:  "database/sql forbidden in nested subpackage",
 			files: map[string]string{"internal/branches/b/sub/s.go": "package sub\n\nimport _ \"database/sql\"\n"},
 			want:  []boundaryViolation{{File: "internal/branches/b/sub/s.go", Detail: "database/sql"}},
+		},
+		{
+			name:  "database/sql/driver subpackage forbidden",
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"database/sql/driver\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/b/s.go", Detail: "database/sql/driver"}},
 		},
 		{
 			name:  "modernc.org/sqlite forbidden",
@@ -415,7 +437,7 @@ func TestScanBranchImportsFailClosed(t *testing.T) {
 		},
 		{
 			name:  "storagex lookalike allowed",
-			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"example.com/musiclib/internal/storagex\"\n"},
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"github.com/Miro-san/musiclib/internal/storagex\"\n"},
 			want:  nil,
 		},
 	} {
@@ -442,12 +464,12 @@ func TestScanBranchImportsFailClosed(t *testing.T) {
 }
 
 func TestScanAdapterImportsFailClosed(t *testing.T) {
-	const modulePath = "example.com/musiclib"
+	const modulePath = "github.com/Miro-san/musiclib"
 
 	t.Run("clean tree allows core", func(t *testing.T) {
 		root := newTestTree(t, map[string]string{
-			"internal/adapters/localfs/a.go":      "package localfs\n\nimport _ \"example.com/musiclib/internal/core\"\n",
-			"internal/adapters/localfs/a_test.go": "package localfs_test\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n",
+			"internal/adapters/localfs/a.go":      "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/core\"\n",
+			"internal/adapters/localfs/a_test.go": "package localfs_test\n\nimport _ \"github.com/Miro-san/musiclib/internal/branches/archive\"\n",
 		})
 		checked, violations, err := scanAdapterImports(root, modulePath, filepath.Join(root, "internal", "adapters"))
 		if err != nil {
@@ -466,23 +488,33 @@ func TestScanAdapterImportsFailClosed(t *testing.T) {
 	}{
 		{
 			name:  "branches import forbidden",
-			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n"},
-			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/branches/archive\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/branches/archive"}},
 		},
 		{
 			name:  "storage import forbidden",
-			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/storage\"\n"},
-			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/storage"}},
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/storage\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/storage"}},
 		},
 		{
 			name:  "app import forbidden",
-			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/app\"\n"},
-			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/app"}},
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
 		},
 		{
 			name:  "database/sql import forbidden",
 			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"database/sql\"\n"},
 			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "database/sql"}},
+		},
+		{
+			name:  "database/sql/driver subpackage forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"database/sql/driver\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "database/sql/driver"}},
+		},
+		{
+			name:  "modernc.org/sqlite forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"modernc.org/sqlite\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "modernc.org/sqlite"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -534,6 +566,21 @@ func TestScanCoreNoChineseFailClosed(t *testing.T) {
 		}
 		if len(violations) != 2 || violations[0].File != "internal/core/a.go" || violations[1].File != "internal/core/sub/sub.go" {
 			t.Fatalf("violations = %+v, want 2 violations naming both files", violations)
+		}
+	})
+
+	t.Run("detects CJK Extension A and CJK/fullwidth punctuation", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/core/ext_a.go":     "package core\n\nconst Msg = \"㐀\"\n",
+			"internal/core/cjk_punct.go": "package core\n\n// end。\n",
+			"internal/core/fullwidth.go": "package core\n\nconst Sep = \"，\"\n",
+		})
+		_, violations, err := scanCoreNoChinese(root, filepath.Join(root, "internal", "core"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 3 {
+			t.Fatalf("violations = %+v, want 3 violations (ext A, CJK punct, fullwidth)", violations)
 		}
 	})
 

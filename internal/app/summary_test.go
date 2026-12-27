@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/musiclib/internal/branches/archive"
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/branches/archive"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 type summaryFakeCatalog struct {

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 // Catalog is a strictly read-only view over the catalog tables used by the

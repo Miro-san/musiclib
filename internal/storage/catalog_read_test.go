@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 // addAliasAndDisplayPref seeds an alias and a custom display preference for an

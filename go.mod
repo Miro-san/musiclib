@@ -1,4 +1,4 @@
-module example.com/musiclib
+module github.com/Miro-san/musiclib
 
 go 1.27.5
 

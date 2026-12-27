@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"example.com/musiclib/internal/adapters/ffprobe"
-	"example.com/musiclib/internal/adapters/localfs"
-	"example.com/musiclib/internal/branches/archive"
-	"example.com/musiclib/internal/core"
-	"example.com/musiclib/internal/storage"
+	"github.com/Miro-san/musiclib/internal/adapters/ffprobe"
+	"github.com/Miro-san/musiclib/internal/adapters/localfs"
+	"github.com/Miro-san/musiclib/internal/branches/archive"
+	"github.com/Miro-san/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/storage"
 )
 
 // TestScanRealAlbumFixture is the R-001 acceptance check against the isolated,

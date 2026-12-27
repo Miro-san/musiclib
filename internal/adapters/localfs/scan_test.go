@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 type fakeProber struct {

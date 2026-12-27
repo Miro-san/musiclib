@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/musiclib/internal/adapters/localfs"
-	"example.com/musiclib/internal/branches/archive"
-	"example.com/musiclib/internal/core"
-	"example.com/musiclib/internal/storage"
+	"github.com/Miro-san/musiclib/internal/adapters/localfs"
+	"github.com/Miro-san/musiclib/internal/branches/archive"
+	"github.com/Miro-san/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/storage"
 )
 
 // stubProber returns fixed tags for synthetic audio files (no external tools).

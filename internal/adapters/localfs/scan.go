@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 var audioExts = map[string]bool{

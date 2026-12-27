@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"example.com/musiclib/internal/branches/archive"
+	"github.com/Miro-san/musiclib/internal/branches/archive"
 )
 
 // CleanText makes user/tag supplied text safe for the single-line review

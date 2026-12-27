@@ -44,4 +44,4 @@ make sample         # 生成合成测试专辑
 
 ## 模块路径
 
-`go.mod` 仍为占位 `example.com/musiclib`，计划改为 `github.com/Miro-san/musiclib`（ROADMAP T3）。
+`github.com/Miro-san/musiclib`（已于 T3 从占位路径更新）。

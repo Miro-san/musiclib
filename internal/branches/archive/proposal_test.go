@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/musiclib/internal/adapters/localfs"
-	"example.com/musiclib/internal/core"
+	"github.com/Miro-san/musiclib/internal/adapters/localfs"
+	"github.com/Miro-san/musiclib/internal/core"
 )
 
 type fakeCatalog struct {
