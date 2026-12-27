@@ -10,7 +10,7 @@
 
 | 能力 | 状态 |
 | --- | --- |
-| 内核账本（建库、登记音乐人/发行版本/收藏件、查询、修改、版次确认、统计、备份恢复） | ✅ `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore`（分支 `feat/core-v1`） |
+| 内核账本（建库、登记/修改音乐人与发行版本、认领/修改/撤销/检索收藏件、版次确认、统计、备份恢复） | ✅ `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore`（K-1～K-5 已合入 `main`；K-6 在 `feat/core-k6`） |
 | 归档分支：扫描专辑目录 → 生成提案 → 中文审阅 / 人工选版 → 审批验证（零写入） | ✅ `musiclib plan` / `apply` |
 | 分支扩展：归档入库与复制、写标签、数字资产状态、唱片墙 PWA、外部源、播放 | ❌ 待 B 阶段推进 |
 

@@ -40,7 +40,7 @@ flowchart TD
 
 ## 3. 数据与迁移
 
-- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql`（**v2**：13 表、16 索引、21 触发器）。
+- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（**v3**：13 表、18 索引、23 触发器）。
 - 迁移 forward-only：按序、单事务、SHA-256 checksum、迁移前备份；无自动 DOWN；未知提交结果 fail-closed。撤销迁移用迁移前备份恢复（需人工批准）或前向补偿迁移。
 - 迁移文件命名：内核 `NNN_<描述>.sql`；分支 `NNN_<分支>_<描述>.sql`，分支表名带分支前缀。
 - 只读打开 `OpenReadOnly` 仅接受无 `-wal` / `-shm` 的干净库，不创建、不迁移。

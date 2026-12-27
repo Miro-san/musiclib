@@ -53,14 +53,15 @@
 
 | 命令 | 说明 |
 | --- | --- |
-| `CreateArtist` / `AddAlias` / `SetDisplayName` | 音乐人身份与个人显示偏好 |
-| `CreateRelease` | 默认 `pending_confirmation` |
-| `AddItem` | 加入收藏：`release`、`kind`、可选购买信息/位置/备注；返回已有同版数量，"再加一份"需显式意图；CLI 调用本身即显式人工动作（`--reason` 默认 `"cli: owner explicit add"`） |
-| `UpdateItem` | 只改非身份字段（位置、品相、备注等）；支持可选 `ExpectedVersion` 乐观锁 |
+| `CreateArtist` / `UpdateArtist` / `AddAlias` / `SetDisplayName` | 音乐人身份、规范名修订（不改原文署名 `credited_name`）与个人显示偏好；支持可选 `ExpectedVersion` 乐观锁 |
+| `CreateRelease` / `UpdateRelease` | 新建默认 `pending_confirmation`；修订时 `pending` 可直接改错字，`confirmed` 改关键身份字段须填 `reason`/`decided_by` 并追加 `amend_confirmed_release` 审计 |
+| `AddItem` | 加入收藏：`release`、`kind`、可选购买信息/位置/备注；返回已有同版 active 数量，"再加一份"需显式意图；CLI 调用本身即显式人工动作（`--reason` 默认 `"cli: owner explicit add"`） |
+| `UpdateItem` | 只改非身份字段（位置、品相、备注等）；支持可选 `ExpectedVersion` 乐观锁；已撤销项不可修改 |
+| `RevokeItem` | 软撤销收藏件（`status = 'revoked'` + `revoked_at`），绝不物理删除，写 `revoke_collection` 追加式审计；不可反撤销 |
 | `ConfirmRelease` | pending → confirmed，必须附证据与理由 |
 | `RecordEvidence` / `LinkExternalIdentity` | 挂载来源证据与外部映射（分支提交候选时使用） |
 
-**查询（读）**：`GetItem`、`ListItems`（稳定排序 + cursor）、`FindArtists`、`FindReleaseCandidates`（返回候选及差异，允许 `unknown`）、`Stats`（按 K2 口径，pending 版次单列）。
+**查询（读）**：`GetItem`、`ListItems`（稳定排序 + cursor，默认仅 `active`，支持 `--query` 跨标题/艺人/别名/显示名/署名检索、`--artist`、`--status`、`--include-revoked`）、`FindArtists`、`FindReleaseCandidates`（返回候选及差异，允许 `unknown`）、`Stats`（按 K2 口径，仅计 `active`，pending 版次单列）。
 
 接口约定沿用 [PRODUCT.md](PRODUCT.md) §6.2：稳定内部 ID、`--json` 只输出 JSON、统一错误 `code/message/hint`、稳定退出码。
 
@@ -83,11 +84,11 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql`（13 表 / 16 索引 / 21 触发器，schema v2） |
+| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（13 表 / 18 索引 / 23 触发器，schema v3） |
 | 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询、`LedgerStore` |
 | 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（含纯函数单测） |
-| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（待审计合入） |
+| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（K-1～K-5 已合入，K-6 分支 `feat/core-k6` 待审计） |
 | `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描（`scan.go`）、匹配（`match.go`）、ID（`id.go`）与账本规则（`ledger.go`） |
 | core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文/全角标点（由 `TestCoreNoChineseText` 强制） |
-| 收藏入库 / 版次确认审计表 | 【现状】`002_ledger_decisions.sql`（与分支无关的追加式 `ledger_decisions` 表） |
+| 收藏入库 / 版次确认 / 撤销 / 修订审计表 | 【现状】`002_ledger_decisions.sql` + `003_core_k6.sql`（与分支无关的追加式 `ledger_decisions` 表） |
 | 内部 ID 方案 | 【现状】随机 UUID v4 `TEXT`（`crypto/rand`，零新依赖，DECISIONS #15） |
