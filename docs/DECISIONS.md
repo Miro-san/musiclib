@@ -1,0 +1,33 @@
+# 决策记录
+
+> 只记录**已做出的决定**与**明确待决的问题**。决定的完整讨论过程在 Git 历史中（清理前的完整文档见提交 `a58b621`）。
+> 新决定追加到表尾，编号不复用；推翻旧决定时新增一条并标注"取代 #N"。
+
+## 已决定
+
+| # | 日期 | 决定 |
+| --- | --- | --- |
+| 1 | 2026-12-26 | Go **模块化单体** + SQLite **唯一权威账本**；不做微服务、不做运行时插件框架；构建显式 `CGO_ENABLED=0`；部署目标 Linux NAS（amd64 / arm64）。 |
+| 2 | 2026-12-26 | 默认只用 Go 标准库；新增第三方依赖需提案批准。已批准：`modernc.org/sqlite` v1.64.0（纯 Go）。 |
+| 3 | 2026-12-26 | 迁移 forward-only：`internal/storage/migrations/NNN_*.sql` 按序、单事务、SHA-256 checksum、迁移前备份；未知提交结果 fail-closed。默认备份目录 `<db目录>/backups/` 不自动创建。 |
+| 4 | 2026-12-26 | 初始 schema 12 表（原 DEV-003 Q1）；证据/偏好/外部映射用多态引用 + SQLite 触发器写入时校验（Q6）；`Work` / `Recording` / `Track` 不在初始 schema，未来 Recording↔Work 采用 N:M（Q3）。 |
+| 5 | 2026-12-26 | **R-01 收藏口径**：按独立取得的资产计数；CD + 抓轨 = 1；另购数字版 +1；复制/备份/多位置不增加；区分 CollectionItem / Digital Copy / Provenance / File Set / Storage Location；数字化与备份状态由记录推导；未扫描 ≠ 未抓轨，仅有 FLAC ≠ 已备份。 |
+| 6 | 2026-12-26 | **R-02 版次身份分层**：本地证据匹配（候选）≠ 人工选择候选 ≠ 人工确认版次；本地新建 Release 默认 `pending_confirmation`；年份不一致需显式确认并记录理由；pending 不自动升级。 |
+| 7 | 2026-12-26 | **收藏入库合同**：仅人工显式"加入收藏"才写 `CollectionItem`；单事务写业务行 + 审计 + 幂等；重放返回原结果；有意再加一份需新请求；未知提交结果不自动重试。 |
+| 8 | 2026-12-26 | 归档分支首版基线 Q-A～Q-G（归档根可配置、默认命名模板、标签白名单 5 项、ffprobe 只读、第一阶段不联网、`plan` + `apply --approve`、只做一张样本专辑）。详见 [branches/archive.md](branches/archive.md)。 |
+| 9 | 2026-12-26 | 代码行数不是拆包指标；只在出现职责混杂、重复规则、依赖不当时做小范围重构。 |
+| 10 | 2026-12-27 | **采纳"内核 → 分支"路线**：内核只管收藏账本（[CORE.md](CORE.md)），其余功能做成分支；先完成内核 v1 再扩展分支（[ROADMAP.md](ROADMAP.md)）。 |
+| 11 | 2026-12-27 | `File` / `Digital Copy` / `File Set` / `Storage Location` / `Provenance`、`Box` / `Tag`、`Work` / `Recording` / `Track` 归分支，不进内核表；内核只保证 K2 计数口径不被它们破坏。 |
+| 12 | 2026-12-27 | 旧 R-003b 方案（`plan --collect` + `collection_claim_decisions` 绑定归档提案）作废；收藏入库改为内核命令 `AddItem`，归档分支调用它。 |
+| 13 | 2026-12-27 | 开发环境改为 macOS（Apple Silicon）直接开发；原 Linux VM 流程与 Hermes 多模型分工不再作为项目规范。 |
+| 14 | 2026-12-27 | 文档精简：删除历史任务卡、验收报告、过时设计稿；以后任务说明写在 PR 里，`docs/` 只保留当前有效的产品、内核、架构、路线、决策与分支文档。 |
+
+## 待决
+
+| 问题 | 当前倾向 | 何时决定 |
+| --- | --- | --- |
+| 内部主键方案 | UUID v4 `TEXT`（`crypto/rand`） | K-1 开工前 |
+| 收藏入库 / 版次确认审计表结构 | 与分支无关的追加式裁决记录 | K-2 |
+| 误合并身份的处理时机（原 Q7） | merge/split 只改映射 + 审计，不删证据 | 首次需要 merge 时 |
+| `File` 归属基数（原 Q4） | N:1 单一归属 | B2 开工前 |
+| 归档分支细节 D1～D12（配置文件、模板语法、多碟、写标签实现、歌词等） | 见 [branches/archive.md](branches/archive.md) | 对应功能开工前 |
