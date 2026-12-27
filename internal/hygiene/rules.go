@@ -174,6 +174,29 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 			trailingTags[tr.FLACTrailingData] = true
 		}
 
+		// H-108: suspect fake lossless / upsampled Hi-Res / zero-padded 24-bit.
+		if tr.QualitySuspectReason != "" {
+			var msg string
+			switch tr.QualitySuspectReason {
+			case "spectral_cutoff":
+				msg = fmt.Sprintf("疑似假无损（频谱在约 %.1f kHz 处一刀切，落差 %.1f dB）: %s", float64(tr.QualityCutoffHz)/1000.0, tr.QualityDropDB, tr.FileName)
+			case "upsampled_hires":
+				msg = fmt.Sprintf("疑似伪 Hi-Res（22 kHz 以上无有效高频，落差 %.1f dB）: %s", tr.QualityDropDB, tr.FileName)
+			case "zero_padded_24bit":
+				msg = fmt.Sprintf("疑似伪 24-bit（采样低 8 位全为 0，实际仅 16-bit 精度）: %s", tr.FileName)
+			default:
+				msg = fmt.Sprintf("音质疑似异常（%s）: %s", tr.QualitySuspectReason, tr.FileName)
+			}
+			findings = append(findings, Finding{
+				RuleID:      RuleSuspectQuality,
+				Severity:    SeverityWarn,
+				AutoFix:     false,
+				FileRelPath: tr.FileName,
+				MessageUser: msg,
+				DetailTech:  tr.QualityDetailTech,
+			})
+		}
+
 		// H-002: filename sanitization via injected archive.SanitizeFileName.
 		if cfg.SanitizeFileName != nil {
 			san, changed, reasons := cfg.SanitizeFileName(tr.FileName, cfg.MaxSegmentBytes)

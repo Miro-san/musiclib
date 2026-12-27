@@ -128,6 +128,42 @@ func TestFLACTrailingDataRule(t *testing.T) {
 	}
 }
 
+func TestSuspectQualityRuleH108(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "FakeLossless"},
+		Tracks: []TrackInput{
+			{
+				FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "a",
+				Tags:                 core.Tags{Title: "T1", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "1", TrackTotal: "3"},
+				QualitySuspectReason: "spectral_cutoff", QualityCutoffHz: 18000, QualityDropDB: 58.2,
+			},
+			{
+				FileName: "02.flac", Ext: ".flac", SizeBytes: 100, SHA256: "b",
+				Tags:                 core.Tags{Title: "T2", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "2", TrackTotal: "3"},
+				QualitySuspectReason: "upsampled_hires", QualityCutoffHz: 22050, QualityDropDB: 40.0,
+			},
+			{
+				FileName: "03.flac", Ext: ".flac", SizeBytes: 100, SHA256: "c",
+				Tags:                 core.Tags{Title: "T3", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "3", TrackTotal: "3"},
+				QualitySuspectReason: "zero_padded_24bit",
+			},
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{alb}, DefaultConfig(), nil, "2026-12-27T00:00:00Z")
+	count := 0
+	for _, f := range rep.Albums[0].Findings {
+		if f.RuleID == RuleSuspectQuality {
+			if f.Severity != SeverityWarn || f.AutoFix {
+				t.Fatalf("H-108 wrong severity/autofix: %+v", f)
+			}
+			count++
+		}
+	}
+	if count != 3 {
+		t.Fatalf("H-108 count = %d, want 3: %+v", count, rep.Albums[0].Findings)
+	}
+}
+
 func TestAlbumFingerprintSensitiveToChanges(t *testing.T) {
 	base := []TrackInput{
 		{FileName: "01.flac", RelPath: "01.flac", SizeBytes: 100, SHA256: "aaa"},

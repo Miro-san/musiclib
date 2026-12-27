@@ -44,6 +44,7 @@ const (
 	RuleSingleFileImage  = "H-105"
 	RuleUnknownFile      = "H-106"
 	RuleUnsafeOrCollide  = "H-107"
+	RuleSuspectQuality   = "H-108"
 )
 
 // LogicalRef identifies a path relative to a configured logical storage root.
@@ -116,6 +117,11 @@ type TrackInput struct {
 	// FLACTrailingData is set ONLY after decoded raw PCM MD5 has been verified
 	// bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
 	FLACTrailingData string
+	// Quality* fields record lossless authenticity anomalies (H-108).
+	QualitySuspectReason string
+	QualityCutoffHz      int
+	QualityDropDB        float64
+	QualityDetailTech    string
 }
 
 // CoverFileInput describes one external cover file in an album directory.

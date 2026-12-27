@@ -41,12 +41,13 @@ var doctorCoverNames = map[string]bool{
 
 // DoctorOptions are the CLI flags for `musiclib doctor`.
 type DoctorOptions struct {
-	Dir        string
-	RootID     string
-	JSON       bool
-	Verbose    bool
-	Strict     bool
-	SkipDecode bool
+	Dir         string
+	RootID      string
+	JSON        bool
+	Verbose     bool
+	Strict      bool
+	SkipDecode  bool
+	SkipQuality bool
 }
 
 func parseDoctorFlags(args []string, stderr io.Writer) (DoctorOptions, error) {
@@ -59,6 +60,7 @@ func parseDoctorFlags(args []string, stderr io.Writer) (DoctorOptions, error) {
 	fs.BoolVar(&o.Verbose, "verbose", false, "include rule IDs, technical details, tool versions and fingerprints")
 	fs.BoolVar(&o.Strict, "strict", false, "exit 3 when warnings or needs_decision items remain")
 	fs.BoolVar(&o.SkipDecode, "skip-decode", false, "skip full ffmpeg decode check (faster metadata-only inspection)")
+	fs.BoolVar(&o.SkipQuality, "skip-quality", false, "skip lossless authenticity / spectral cutoff analysis")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -170,7 +172,7 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 		}
 	}
 	if hasDirectAudio {
-		alb, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode)
+		alb, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
 			return nil, nil, nil, aerr
 		}
@@ -201,7 +203,7 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 	}
 	sort.Strings(subDirs)
 	for _, sub := range subDirs {
-		alb, aerr := scanDoctorAlbum(ctx, filepath.Join(opts.Dir, sub), opts.RootID, sub, prober, runner, opts.SkipDecode)
+		alb, aerr := scanDoctorAlbum(ctx, filepath.Join(opts.Dir, sub), opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
 			return nil, nil, nil, aerr
 		}
@@ -210,7 +212,7 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 	return rootJunk, rootErrors, albums, nil
 }
 
-func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *ffprobe.Prober, runner *ffmpeg.Runner, skipDecode bool) (hygiene.AlbumInput, error) {
+func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *ffprobe.Prober, runner *ffmpeg.Runner, skipDecode, skipQuality bool) (hygiene.AlbumInput, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return hygiene.AlbumInput{}, fmt.Errorf("read album %q: %w", dir, err)
@@ -336,6 +338,20 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			if ext == ".flac" && tr.DecodeError == "" && tr.FLACTrailingData == "" {
 				if ferr := ffmpeg.CheckFLAC(ctx, full); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
 					tr.FLACCheckError = ferr.Error()
+				}
+			}
+			if !skipQuality && tr.DecodeError == "" && tr.FLACCheckError == "" {
+				if st, serr := prober.ProbeAudioStream(ctx, full); serr == nil {
+					bps := st.BitsPerSample
+					if bps == 0 {
+						bps = rm.BitsPerSample
+					}
+					if q, qerr := runner.AnalyzeQuality(ctx, full, st.CodecName, st.SampleRate, bps, st.DurationSeconds); qerr == nil && q.SuspectFake {
+						tr.QualitySuspectReason = q.SuspectReason
+						tr.QualityCutoffHz = q.CutoffHz
+						tr.QualityDropDB = q.DropDB
+						tr.QualityDetailTech = q.DetailTech
+					}
 				}
 			}
 		}

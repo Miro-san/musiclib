@@ -27,7 +27,7 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-const usageLine = "usage: musiclib version [--json] | doctor [--dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [<dir>] | init --db <db> [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | stats --db <db> [--json] | backup --db <db> [--out <file>] [--json] | restore --backup <file> --out <new-db> [--json] | plan ... | apply ..."
+const usageLine = "usage: musiclib version [--json] | doctor [--dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | init --db <db> [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | stats --db <db> [--json] | backup --db <db> [--out <file>] [--json] | restore --backup <file> --out <new-db> [--json] | plan ... | apply ..."
 
 // runWithIO executes the command line with args (without the program name)
 // and writes stdout/stderr. It returns the process exit code.

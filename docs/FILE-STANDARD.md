@@ -76,6 +76,7 @@
 | `H-105` | `warn` | 否 | 整轨镜像（`APE+CUE` / `FLAC+CUE` / `WAV+CUE`），提示留待 B5 拆轨 |
 | `H-106` | `warn` | 否 | 未知杂项文件 / 孤立 `.lrc` / 未预期嵌套子目录 |
 | `H-107` | `error` | 否 | 符号链接 / 越界路径 / 净化截断后文件名冲突 |
+| `H-108` | `warn` | 否 | 无损音质疑似异常：假无损频谱一刀切（`spectral_cutoff`）、伪 Hi-Res（`upsampled_hires`）、或伪 24-bit（低 8 位全 0，`zero_padded_24bit`）；仅作黄灯提醒，不阻断 |
 
 ## 6. `doctor/v1` 报告格式与退出码
 

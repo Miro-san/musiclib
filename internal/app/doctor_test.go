@@ -3,9 +3,11 @@ package app
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,5 +216,69 @@ func TestRunDoctorReadOnlySyntheticSuite(t *testing.T) {
 	stderr.Reset()
 	if code := RunDoctor([]string{corruptDir}, &stdout, &stderr); code != ExitValidation {
 		t.Fatalf("RunDoctor(corrupt) exit=%d, want %d (out=%s err=%s)", code, ExitValidation, stdout.String(), stderr.String())
+	}
+
+	// Fake lossless with 16 kHz brick-wall cutoff -> ExitOK (0), --strict ExitNeedsReview (3), H-108 warning.
+	fakeDir := t.TempDir()
+	fakeWAV := filepath.Join(fakeDir, "src.wav")
+	fakeFLAC := filepath.Join(fakeDir, "01.flac")
+	sr := 44100
+	n := sr * 2
+	wavBuf := make([]byte, 44+n*2)
+	copy(wavBuf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wavBuf[4:8], uint32(36+n*2))
+	copy(wavBuf[8:12], "WAVE")
+	copy(wavBuf[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(wavBuf[16:20], 16)
+	binary.LittleEndian.PutUint16(wavBuf[20:22], 1)
+	binary.LittleEndian.PutUint16(wavBuf[22:24], 1)
+	binary.LittleEndian.PutUint32(wavBuf[24:28], uint32(sr))
+	binary.LittleEndian.PutUint32(wavBuf[28:32], uint32(sr*2))
+	binary.LittleEndian.PutUint16(wavBuf[32:34], 2)
+	binary.LittleEndian.PutUint16(wavBuf[34:36], 16)
+	copy(wavBuf[36:40], "data")
+	binary.LittleEndian.PutUint32(wavBuf[40:44], uint32(n*2))
+	freqs := []float64{1000, 3000, 5000, 10000, 14500, 15000, 15500}
+	for i := 0; i < n; i++ {
+		var s float64
+		ts := float64(i) / float64(sr)
+		for _, f := range freqs {
+			s += (0.5 / float64(len(freqs))) * math.Sin(2*math.Pi*f*ts)
+		}
+		binary.LittleEndian.PutUint16(wavBuf[44+2*i:], uint16(int16(s*32767.0)))
+	}
+	if err := os.WriteFile(fakeWAV, wavBuf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enc := exec.Command(runner.Binary(), "-nostdin", "-loglevel", "error", "-i", fakeWAV,
+		"-metadata", "title=Fake", "-metadata", "artist=A", "-metadata", "album=B",
+		"-metadata", "album_artist=A", "-metadata", "date=2026", "-metadata", "track=1/1", "-c:a", "flac", fakeFLAC)
+	if out, err := enc.CombinedOutput(); err != nil {
+		t.Fatalf("encode fake flac: %v: %s", err, out)
+	}
+	_ = os.Remove(fakeWAV)
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--json", fakeDir}, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("RunDoctor(fake lossless) exit=%d, want %d (err=%s)", code, ExitOK, stderr.String())
+	}
+	var fakeRep hygiene.Report
+	if err := json.Unmarshal(stdout.Bytes(), &fakeRep); err != nil {
+		t.Fatalf("unmarshal fake lossless report: %v", err)
+	}
+	foundH108 := false
+	for _, f := range fakeRep.Albums[0].Findings {
+		if f.RuleID == hygiene.RuleSuspectQuality {
+			foundH108 = true
+		}
+	}
+	if !foundH108 {
+		t.Fatalf("expected H-108 finding for fake lossless: %+v", fakeRep.Albums[0].Findings)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--strict", fakeDir}, &stdout, &stderr); code != ExitNeedsReview {
+		t.Fatalf("RunDoctor(--strict fake lossless) exit=%d, want %d", code, ExitNeedsReview)
 	}
 }
