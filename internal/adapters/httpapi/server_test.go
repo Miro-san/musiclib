@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -315,6 +316,152 @@ func TestAPIDetailContractAndErrors(t *testing.T) {
 			t.Errorf("%s error code = %q, want NOT_FOUND", target, code)
 		}
 	}
+}
+
+// TestAPIDegradesGracefullyOn001OnlyCatalog pins the agreed degradation
+// behavior for a catalog created before R-003b migration 002: the read model
+// and HTTP API stay 200 and omit audit_summary (the audit table is absent),
+// counts/pending badge still work, nothing is written, and `serve` refuses
+// the older schema instead of implicitly migrating it (exit 5, bytes intact).
+func TestAPIDegradesGracefullyOn001OnlyCatalog(t *testing.T) {
+	ctx := context.Background()
+	dbPath := seedHTTPTestDB(t)
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open writable: %v", err)
+	}
+	for _, q := range []string{
+		`DROP TABLE IF EXISTS collection_claim_decisions`,
+		`DELETE FROM schema_migrations WHERE version > 1`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			db.Close()
+			t.Fatalf("downgrade to 001-only (%s): %v", q, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	h := newTestHandler(t, dbPath, "")
+	beforeDB, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read bytes before: %v", err)
+	}
+	beforeDir := snapshotGalleryDir(t, filepath.Dir(dbPath))
+
+	rec := doReq(h, "GET", "/api/v1/collection/ci_1")
+	if rec.Code != 200 {
+		t.Fatalf("001-only detail status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var d map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &d); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if _, hasAudit := d["audit_summary"]; hasAudit {
+		t.Fatalf("001-only detail must omit audit_summary: %v", d["audit_summary"])
+	}
+	if d["release"].(map[string]any)["status"] != "confirmed" || d["collection_item_id"] != "ci_1" {
+		t.Fatalf("001-only detail = %v", d)
+	}
+	if rc := d["release_counts"].(map[string]any); int(rc["physical"].(float64)) != 2 || int(rc["digital"].(float64)) != 0 {
+		t.Fatalf("001-only release_counts = %v", rc)
+	}
+
+	rec = doReq(h, "GET", "/api/v1/collection/ci_2")
+	var pending map[string]any
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &pending) != nil {
+		t.Fatalf("001-only pending detail status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if pending["release"].(map[string]any)["status"] != "pending_confirmation" {
+		t.Fatalf("pending badge source status = %v", pending["release"])
+	}
+
+	rec = doReq(h, "GET", "/api/v1/collection?page=1&page_size=20")
+	if rec.Code != 200 {
+		t.Fatalf("001-only list status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var list struct {
+		Counts struct {
+			Physical int `json:"physical"`
+			Digital  int `json:"digital"`
+			Total    int `json:"total"`
+		} `json:"counts"`
+		Page struct {
+			TotalItems int `json:"total_items"`
+		} `json:"page"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if list.Counts.Physical != 2 || list.Counts.Digital != 1 || list.Counts.Total != 3 || list.Page.TotalItems != 3 {
+		t.Fatalf("001-only list counts = %+v page=%+v", list.Counts, list.Page)
+	}
+
+	rec = doReq(h, "GET", "/api/v1/health")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"schema_version":1`) {
+		t.Fatalf("001-only health status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	afterDB, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read bytes after: %v", err)
+	}
+	if string(beforeDB) != string(afterDB) {
+		t.Fatal("001-only browsing modified the database")
+	}
+	if got := snapshotGalleryDir(t, filepath.Dir(dbPath)); !equalStringMap(beforeDir, got) {
+		t.Fatalf("001-only browsing changed catalog dir: before=%v after=%v", beforeDir, got)
+	}
+
+	want, err := storage.ExpectedSchemaVersion()
+	if err != nil {
+		t.Fatalf("expected schema version: %v", err)
+	}
+	if want > 1 {
+		// Integrated build: serve refuses the older schema, never migrates it.
+		var o, e strings.Builder
+		code := RunContext(ctx, []string{"--db", dbPath, "--listen", "127.0.0.1:0"}, &o, &e)
+		if code != app.ExitRuntime {
+			t.Fatalf("serve on 001-only db exit = %d, want %d (stderr=%s)", code, app.ExitRuntime, e.String())
+		}
+		if !strings.Contains(e.String(), "不会隐式迁移") {
+			t.Fatalf("serve 001-only stderr = %q, want fail-closed message", e.String())
+		}
+		again, _ := os.ReadFile(dbPath)
+		if string(beforeDB) != string(again) {
+			t.Fatal("serve attempt on 001-only catalog modified the database")
+		}
+	}
+}
+
+func snapshotGalleryDir(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatalf("stat %s: %v", e.Name(), err)
+		}
+		out[e.Name()] = fmt.Sprintf("%s:%d", info.Mode(), info.Size())
+	}
+	return out
+}
+
+func equalStringMap(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 func TestMethodsHostOriginAndSecurityHeaders(t *testing.T) {
