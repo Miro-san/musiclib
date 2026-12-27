@@ -14,7 +14,8 @@ import (
 
 const (
 	qualityFFTSize      = 2048
-	qualitySampleWindow = 30.0 // seconds
+	qualitySingleWindow = 30.0 // seconds (short tracks)
+	qualityDualWindow   = 15.0 // seconds per window (tracks > 50 s)
 	qualityMinFrames    = 16
 	qualitySilenceRMSDB = -45.0
 )
@@ -25,6 +26,7 @@ const (
 type AudioQuality struct {
 	Codec         string  `json:"codec"`
 	SampleRate    int     `json:"sample_rate"`
+	Channels      int     `json:"channels,omitempty"`
 	BitsPerSample int     `json:"bits_per_sample"`
 	Lossless      bool    `json:"lossless"`
 	SuspectFake   bool    `json:"suspect_fake"`
@@ -43,13 +45,54 @@ func isLosslessCodec(codec string) bool {
 	return strings.HasPrefix(c, "pcm_")
 }
 
-// AnalyzeQuality decodes a representative mono slice (up to 30 s) read-only and
-// checks lossless authenticity using pure-Go FFT and 24-bit LSB inspection.
-// Lossy codecs return Lossless: false without invoking ffmpeg.
-func (r *Runner) AnalyzeQuality(ctx context.Context, path, codec string, sampleRate, bitsPerSample int, durationSeconds float64) (AudioQuality, error) {
+type sampleWindow struct {
+	startSec float64
+	durSec   float64
+}
+
+func pickSampleWindows(durationSeconds float64) []sampleWindow {
+	if durationSeconds > 50.0 {
+		w1 := durationSeconds * 0.25
+		if w1+qualityDualWindow > durationSeconds {
+			w1 = 0
+		}
+		w2 := durationSeconds * 0.65
+		if w2+qualityDualWindow > durationSeconds {
+			w2 = durationSeconds - qualityDualWindow
+		}
+		if w2 < 0 {
+			w2 = 0
+		}
+		if math.Abs(w2-w1) >= 5.0 {
+			return []sampleWindow{
+				{startSec: w1, durSec: qualityDualWindow},
+				{startSec: w2, durSec: qualityDualWindow},
+			}
+		}
+	}
+	dur := qualitySingleWindow
+	if durationSeconds > 0 && durationSeconds < dur {
+		dur = durationSeconds
+	}
+	return []sampleWindow{{startSec: 0, durSec: dur}}
+}
+
+// AnalyzeQuality decodes one or two representative slices read-only WITHOUT
+// ffmpeg "-ac 1" downmixing (so native 24-bit per-channel LSB bytes remain
+// untouched for exact zero-padded 24-bit detection). Channels are averaged to
+// mono in Go solely for FFT spectral analysis.
+//
+// For tracks longer than 50 s, two 15 s windows (at 25% and 65%) are examined:
+// if ANY valid active window shows healthy high-frequency content, the track
+// is NOT flagged, preventing false positives on quiet classical/jazz passages.
+func (r *Runner) AnalyzeQuality(ctx context.Context, path, codec string, sampleRate, channels, bitsPerSample int, durationSeconds float64) (AudioQuality, error) {
+	if channels <= 0 {
+		channels = 1
+	}
 	q := AudioQuality{
 		Codec:         strings.ToLower(strings.TrimSpace(codec)),
 		SampleRate:    sampleRate,
+		Channels:      channels,
 		BitsPerSample: bitsPerSample,
 		Lossless:      isLosslessCodec(codec),
 	}
@@ -60,14 +103,6 @@ func (r *Runner) AnalyzeQuality(ctx context.Context, path, codec string, sampleR
 		return q, fmt.Errorf("ffmpeg quality check canceled for %q: %w", path, err)
 	}
 
-	startSec := 0.0
-	if durationSeconds > 45.0 {
-		startSec = durationSeconds * 0.25
-		if startSec > 35.0 {
-			startSec = 35.0
-		}
-	}
-
 	use24 := bitsPerSample == 24
 	outCodec := "pcm_s16le"
 	outFmt := "s16le"
@@ -76,87 +111,100 @@ func (r *Runner) AnalyzeQuality(ctx context.Context, path, codec string, sampleR
 		outFmt = "s24le"
 	}
 
-	args := []string{"-v", "error", "-nostdin"}
-	if startSec > 0 {
-		args = append(args, "-ss", strconv.FormatFloat(startSec, 'f', 2, 64))
-	}
-	args = append(args,
-		"-t", strconv.FormatFloat(qualitySampleWindow, 'f', 1, 64),
-		"-i", safeArg(path),
-		"-map", "0:a:0",
-		"-ac", "1",
-		"-c:a", outCodec,
-		"-f", outFmt,
-		"-",
-	)
+	windows := pickSampleWindows(durationSeconds)
+	totalNonSilent := 0
+	totalNonZeroLSB := 0
+	var windowResults []spectralResult
 
-	cmd := exec.CommandContext(ctx, r.bin, args...)
-	var stdout bytes.Buffer
-	stderr := &cappedBuffer{limit: 4096}
-	cmd.Stdout = &stdout
-	cmd.Stderr = stderr
-	cmd.WaitDelay = 500 * time.Millisecond
-	if err := cmd.Run(); err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return q, fmt.Errorf("ffmpeg quality check canceled for %q: %w", path, ctxErr)
+	for _, w := range windows {
+		args := []string{"-v", "error", "-nostdin"}
+		if w.startSec > 0 {
+			args = append(args, "-ss", strconv.FormatFloat(w.startSec, 'f', 2, 64))
 		}
-		// Leave suspect=false when decoding fails; H-101 handles corrupt streams.
-		return q, fmt.Errorf("ffmpeg quality decode failed for %q: %w", path, err)
-	}
-
-	raw := stdout.Bytes()
-	var samples []float64
-	zeroPadded24 := false
-	if use24 {
-		n := len(raw) / 3
-		samples = make([]float64, n)
-		nonSilent := 0
-		nonZeroLSB := 0
-		for i := 0; i < n; i++ {
-			b0 := raw[3*i]
-			b1 := raw[3*i+1]
-			b2 := raw[3*i+2]
-			v := int32(uint32(b0) | uint32(b1)<<8 | uint32(b2)<<16)
-			if v&0x00800000 != 0 {
-				v |= ^0x00FFFFFF
+		args = append(args,
+			"-t", strconv.FormatFloat(w.durSec, 'f', 1, 64),
+			"-i", safeArg(path),
+			"-map", "0:a:0",
+			"-c:a", outCodec,
+			"-f", outFmt,
+			"-",
+		)
+		cmd := exec.CommandContext(ctx, r.bin, args...)
+		var stdout bytes.Buffer
+		stderr := &cappedBuffer{limit: 4096}
+		cmd.Stdout = &stdout
+		cmd.Stderr = stderr
+		cmd.WaitDelay = 500 * time.Millisecond
+		if err := cmd.Run(); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return q, fmt.Errorf("ffmpeg quality check canceled for %q: %w", path, ctxErr)
 			}
-			f := float64(v) / 8388608.0
-			samples[i] = f
-			if v > 256 || v < -256 {
-				nonSilent++
-				if b0 != 0 {
-					nonZeroLSB++
-				}
-			}
+			// Leave suspect=false when decoding fails; H-101 handles corrupt streams.
+			return q, fmt.Errorf("ffmpeg quality decode failed for %q: %w", path, err)
 		}
-		if nonSilent >= 1000 && nonZeroLSB == 0 {
-			zeroPadded24 = true
-		}
-	} else {
-		n := len(raw) / 2
-		samples = make([]float64, n)
-		for i := 0; i < n; i++ {
-			v := int16(binary.LittleEndian.Uint16(raw[2*i : 2*i+2]))
-			samples[i] = float64(v) / 32768.0
-		}
+
+		raw := stdout.Bytes()
+		mono, nonSilent, nonZeroLSB := decodeInterleavedToMono(raw, channels, use24)
+		totalNonSilent += nonSilent
+		totalNonZeroLSB += nonZeroLSB
+		windowResults = append(windowResults, analyzeSpectrum(mono, sampleRate))
 	}
 
-	specRes := analyzeSpectrum(samples, sampleRate)
+	zeroPadded24 := use24 && totalNonSilent >= 1000 && totalNonZeroLSB == 0
+
+	// Combine spectral windows: only flag if EVERY valid (sufficiently active)
+	// window flags a cutoff/empty-shelf anomaly. If any valid window is clean,
+	// pick the richest clean window.
+	var specFinal spectralResult
+	validCount := 0
+	flaggedCount := 0
+	var bestClean *spectralResult
+	var leastSevereFlag *spectralResult
+	for i := range windowResults {
+		res := &windowResults[i]
+		if !res.valid {
+			if specFinal.detail == "" && res.detail != "" {
+				specFinal.detail = res.detail
+			}
+			continue
+		}
+		validCount++
+		if res.suspectReason == "" {
+			if bestClean == nil || res.hiDB > bestClean.hiDB {
+				bestClean = res
+			}
+		} else {
+			flaggedCount++
+			if leastSevereFlag == nil || res.dropDB < leastSevereFlag.dropDB {
+				leastSevereFlag = res
+			}
+		}
+	}
+	switch {
+	case bestClean != nil:
+		specFinal = *bestClean
+	case validCount > 0 && flaggedCount == validCount && leastSevereFlag != nil:
+		specFinal = *leastSevereFlag
+	}
+
 	var notes []string
 	if zeroPadded24 {
-		notes = append(notes, "zero_padded_24bit=true")
+		notes = append(notes, fmt.Sprintf("zero_padded_24bit=true(ch=%d,samples=%d)", channels, totalNonSilent))
 	}
-	if specRes.detail != "" {
-		notes = append(notes, specRes.detail)
+	if len(windows) > 1 {
+		notes = append(notes, fmt.Sprintf("windows=%d/%d", validCount, len(windows)))
+	}
+	if specFinal.detail != "" {
+		notes = append(notes, specFinal.detail)
 	}
 	q.DetailTech = strings.Join(notes, " ")
 
 	switch {
-	case specRes.suspectReason != "":
+	case specFinal.suspectReason != "":
 		q.SuspectFake = true
-		q.SuspectReason = specRes.suspectReason
-		q.CutoffHz = specRes.cutoffHz
-		q.DropDB = specRes.dropDB
+		q.SuspectReason = specFinal.suspectReason
+		q.CutoffHz = specFinal.cutoffHz
+		q.DropDB = specFinal.dropDB
 	case zeroPadded24:
 		q.SuspectFake = true
 		q.SuspectReason = "zero_padded_24bit"
@@ -164,10 +212,67 @@ func (r *Runner) AnalyzeQuality(ctx context.Context, path, codec string, sampleR
 	return q, nil
 }
 
+// decodeInterleavedToMono checks original per-channel 24-bit LSB bytes BEFORE
+// averaging channels to mono for FFT. Removing ffmpeg's "-ac 1" avoids
+// downmix rounding/averaging turning (L+R)/2 into non-zero 0x80 LSB bytes on
+// stereo zero-padded 24-bit files.
+func decodeInterleavedToMono(raw []byte, channels int, use24 bool) (mono []float64, nonSilent int, nonZeroLSB int) {
+	if channels <= 0 {
+		channels = 1
+	}
+	if use24 {
+		frameBytes := channels * 3
+		frames := len(raw) / frameBytes
+		mono = make([]float64, frames)
+		invCh := 1.0 / float64(channels)
+		for f := 0; f < frames; f++ {
+			base := f * frameBytes
+			var sum float64
+			for c := 0; c < channels; c++ {
+				off := base + c*3
+				b0 := raw[off]
+				b1 := raw[off+1]
+				b2 := raw[off+2]
+				v := int32(uint32(b0) | uint32(b1)<<8 | uint32(b2)<<16)
+				if v&0x00800000 != 0 {
+					v |= ^0x00FFFFFF
+				}
+				if v > 256 || v < -256 {
+					nonSilent++
+					if b0 != 0 {
+						nonZeroLSB++
+					}
+				}
+				sum += float64(v) / 8388608.0
+			}
+			mono[f] = sum * invCh
+		}
+		return mono, nonSilent, nonZeroLSB
+	}
+
+	frameBytes := channels * 2
+	frames := len(raw) / frameBytes
+	mono = make([]float64, frames)
+	invCh := 1.0 / float64(channels)
+	for f := 0; f < frames; f++ {
+		base := f * frameBytes
+		var sum float64
+		for c := 0; c < channels; c++ {
+			off := base + c*2
+			v := int16(binary.LittleEndian.Uint16(raw[off : off+2]))
+			sum += float64(v) / 32768.0
+		}
+		mono[f] = sum * invCh
+	}
+	return mono, 0, 0
+}
+
 type spectralResult struct {
+	valid         bool
 	suspectReason string
 	cutoffHz      int
 	dropDB        float64
+	hiDB          float64
 	detail        string
 }
 
@@ -240,6 +345,7 @@ func analyzeSpectrum(samples []float64, sr int) spectralResult {
 	}
 
 	nyquist := float64(sr) / 2.0
+	hiDB := bandDB(18000, math.Min(21500, nyquist-300))
 	bestFC := 0
 	bestDrop := 0.0
 	var bestDetail string
@@ -263,9 +369,11 @@ func analyzeSpectrum(samples []float64, sr int) spectralResult {
 	}
 	if bestFC > 0 {
 		return spectralResult{
+			valid:         true,
 			suspectReason: "spectral_cutoff",
 			cutoffHz:      bestFC,
 			dropDB:        math.Round(bestDrop*10) / 10,
+			hiDB:          hiDB,
 			detail:        bestDetail,
 		}
 	}
@@ -280,9 +388,11 @@ func analyzeSpectrum(samples []float64, sr int) spectralResult {
 		drop := below - above
 		if below > -48.0 && drop >= 24.0 && above <= -60.0 {
 			return spectralResult{
+				valid:         true,
 				suspectReason: "upsampled_hires",
 				cutoffHz:      22050,
 				dropDB:        math.Round(drop*10) / 10,
+				hiDB:          hiDB,
 				detail: fmt.Sprintf("frames=%d sr=%d mid=%.1fdB hi_below=%.1fdB hi_above=%.1fdB drop=%.1fdB",
 					frames, sr, refMid, below, above, drop),
 			}
@@ -290,7 +400,9 @@ func analyzeSpectrum(samples []float64, sr int) spectralResult {
 	}
 
 	return spectralResult{
-		detail: fmt.Sprintf("frames=%d sr=%d mid=%.1fdB hi=%.1fdB", frames, sr, refMid, bandDB(18000, math.Min(21500, nyquist-300))),
+		valid:  true,
+		hiDB:   hiDB,
+		detail: fmt.Sprintf("frames=%d sr=%d mid=%.1fdB hi=%.1fdB", frames, sr, refMid, hiDB),
 	}
 }
 

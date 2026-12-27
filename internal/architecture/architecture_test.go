@@ -92,13 +92,10 @@ func scanImports(root, dir, label string, exact map[string]bool, prefixes []stri
 }
 
 var forbiddenHygieneExactImports = map[string]bool{
-	"net":       true,
-	"net/http":  true,
-	"os":        true,
-	"os/exec":   true,
-	"io/fs":     true,
-	"io/ioutil": true,
-	"syscall":   true,
+	"io/fs":         true,
+	"io/ioutil":     true,
+	"path/filepath": true,
+	"C":             true,
 }
 
 func scanCoreImports(root, modulePath, coreDir string) (int, []boundaryViolation, error) {
@@ -121,12 +118,16 @@ func scanHygieneImports(root, modulePath, hygieneDir string) (int, []boundaryVio
 		modulePath + "/internal/app",
 		"database/sql",
 		"modernc.org/sqlite",
+		"os",
+		"net",
+		"syscall",
 	}
 	return scanImports(root, hygieneDir, "internal/hygiene", forbiddenHygieneExactImports, prefixes)
 }
 
 func scanBranchImports(root, modulePath, branchesDir string) (int, []boundaryViolation, error) {
 	prefixes := []string{
+		modulePath + "/internal/app",
 		modulePath + "/internal/storage",
 		"database/sql",
 		"modernc.org/sqlite",
@@ -139,6 +140,7 @@ func scanAdapterImports(root, modulePath, adaptersDir string) (int, []boundaryVi
 		modulePath + "/internal/branches",
 		modulePath + "/internal/storage",
 		modulePath + "/internal/app",
+		modulePath + "/internal/hygiene",
 		"database/sql",
 		"modernc.org/sqlite",
 	}
@@ -297,8 +299,14 @@ func TestScanHygieneImportsFailClosed(t *testing.T) {
 	for _, pkg := range []string{
 		"os",
 		"os/exec",
+		"os/user",
 		"io/fs",
+		"path/filepath",
+		"syscall",
+		"net",
 		"net/http",
+		"net/url",
+		"C",
 		"database/sql",
 		"modernc.org/sqlite",
 		modulePath + "/internal/adapters/localfs",
@@ -492,6 +500,16 @@ func TestScanBranchImportsFailClosed(t *testing.T) {
 		want  []boundaryViolation
 	}{
 		{
+			name:  "app import forbidden",
+			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
+			name:  "app import forbidden",
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/b/s.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
 			name:  "storage import forbidden",
 			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport st \"github.com/Miro-san/musiclib/internal/storage\"\n\nvar _ = st.X\n"},
 			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "github.com/Miro-san/musiclib/internal/storage"}},
@@ -576,6 +594,11 @@ func TestScanAdapterImportsFailClosed(t *testing.T) {
 			name:  "app import forbidden",
 			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
 			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
+			name:  "hygiene import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/hygiene\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/hygiene"}},
 		},
 		{
 			name:  "database/sql import forbidden",

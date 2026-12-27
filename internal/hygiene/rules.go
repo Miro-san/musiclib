@@ -123,6 +123,7 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 	var yuvj444pCovers []string
 	var trailingFLACs []string
 	trailingTags := map[string]bool{}
+	trailingDetails := map[string]bool{}
 
 	// Per-track checks: H-101, H-002, H-006/H-007 collection.
 	for _, tr := range tracks {
@@ -172,6 +173,9 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 		if tr.FLACTrailingData != "" {
 			trailingFLACs = append(trailingFLACs, tr.FileName)
 			trailingTags[tr.FLACTrailingData] = true
+			if tr.FLACTrailingDetail != "" {
+				trailingDetails[tr.FLACTrailingDetail] = true
+			}
 		}
 
 		// H-108: suspect fake lossless / upsampled Hi-Res / zero-padded 24-bit.
@@ -181,7 +185,7 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 			case "spectral_cutoff":
 				msg = fmt.Sprintf("疑似假无损（频谱在约 %.1f kHz 处一刀切，落差 %.1f dB）: %s", float64(tr.QualityCutoffHz)/1000.0, tr.QualityDropDB, tr.FileName)
 			case "upsampled_hires":
-				msg = fmt.Sprintf("疑似伪 Hi-Res（22 kHz 以上无有效高频，落差 %.1f dB）: %s", tr.QualityDropDB, tr.FileName)
+				msg = fmt.Sprintf("22 kHz 以上无有效高频，落差 %.1f dB（可能是升频，或原始录音高频本就有限）: %s", tr.QualityDropDB, tr.FileName)
 			case "zero_padded_24bit":
 				msg = fmt.Sprintf("疑似伪 24-bit（采样低 8 位全为 0，实际仅 16-bit 精度）: %s", tr.FileName)
 			default:
@@ -332,12 +336,20 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 	if len(trailingFLACs) > 0 {
 		tags := sortedKeys(trailingTags)
 		tagDesc := strings.Join(tags, ", ")
+		detail := fmt.Sprintf("count=%d markers=%s streaminfo_md5_verified=true", len(trailingFLACs), tagDesc)
+		if len(trailingDetails) > 0 {
+			rawSample := sortedKeys(trailingDetails)[0]
+			if len(rawSample) > 240 {
+				rawSample = rawSample[:240] + "…"
+			}
+			detail += " raw_err=" + rawSample
+		}
 		findings = append(findings, Finding{
 			RuleID:      RuleFLACTrailingData,
 			Severity:    SeverityWarn,
 			AutoFix:     true,
 			MessageUser: fmt.Sprintf("%d 首 FLAC 尾部含非标准附加数据（%s），音频无损 MD5 校验完全完好，整理副本时将自动清理", len(trailingFLACs), tagDesc),
-			DetailTech:  fmt.Sprintf("count=%d markers=%s streaminfo_md5_verified=true", len(trailingFLACs), tagDesc),
+			DetailTech:  detail,
 		})
 	}
 

@@ -110,7 +110,8 @@ func TestFLACTrailingDataRule(t *testing.T) {
 				FileName: "01.flac", Ext: ".flac", SizeBytes: 500, SHA256: strings.Repeat("d", 64),
 				Tags:        core.Tags{Title: "T", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "1", TrackTotal: "1"},
 				HasRawTrack: true, RawTrackNum: 1, RawTrackTotal: 1,
-				FLACTrailingData: "QMCI/APETAGEX",
+				FLACTrailingData:   "QMCI/APETAGEX",
+				FLACTrailingDetail: "invalid sync code at EOF",
 			},
 		},
 	}
@@ -122,6 +123,9 @@ func TestFLACTrailingDataRule(t *testing.T) {
 	}
 	if f.Severity != SeverityWarn || !f.AutoFix {
 		t.Fatalf("H-010 severity/autofix = (%s, %v), want (warn, true)", f.Severity, f.AutoFix)
+	}
+	if !strings.Contains(f.DetailTech, "raw_err=invalid sync code at EOF") {
+		t.Fatalf("H-010 missing raw_err detail: %q", f.DetailTech)
 	}
 	if _, hasErr := hasRule(fs, RuleAudioCorrupt); hasErr {
 		t.Fatalf("unexpected H-101 when H-010 verified bit-perfect: %+v", fs)
@@ -161,6 +165,13 @@ func TestSuspectQualityRuleH108(t *testing.T) {
 	}
 	if count != 3 {
 		t.Fatalf("H-108 count = %d, want 3: %+v", count, rep.Albums[0].Findings)
+	}
+	for _, f := range rep.Albums[0].Findings {
+		if f.RuleID == RuleSuspectQuality && f.FileRelPath == "02.flac" {
+			if strings.Contains(f.MessageUser, "伪 Hi-Res") || !strings.Contains(f.MessageUser, "原始录音高频本就有限") {
+				t.Fatalf("upsampled_hires message should be restrained: %q", f.MessageUser)
+			}
+		}
 	}
 }
 

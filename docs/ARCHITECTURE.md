@@ -37,10 +37,10 @@ flowchart TD
 
 **依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：
 - `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app`、`internal/hygiene` 以及 `database/sql`（含子包如 `database/sql/driver`）、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
-- `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/storage`、`database/sql`（含子包）、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
-- `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`database/sql`（含子包）、`modernc.org/sqlite`（防止反向依赖）。
+- `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/app`、`internal/storage`、`database/sql`（含子包）、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表或反向依赖编排层）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
+- `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`internal/hygiene`、`database/sql`（含子包）、`modernc.org/sqlite`（防止反向依赖）。
 - `TestCoreNoChineseText`：`internal/core` 非测试文件（**含代码与注释**）禁止出现中文/CJK 汉字（`unicode.Han`，含扩展 A 区等）及中文/全角标点（`U+3000..U+303F`、`U+FF00..U+FFEF`），确保展示文案留在 `app`/`branches`。
-- `TestHygieneImportBoundaries`：`internal/hygiene` 禁止 import `internal/storage`、`internal/app`、`internal/branches`、`internal/adapters`、`database/sql`（含子包）、`modernc.org/sqlite` 以及 `os`、`os/exec`、`io/fs`、`io/ioutil`、`syscall`、`net`、`net/http`（确保规则包零 IO、零外部进程、零网络、零数据库依赖）。
+- `TestHygieneImportBoundaries`：`internal/hygiene` 禁止 import `internal/storage`、`internal/app`、`internal/branches`、`internal/adapters`、`database/sql`（含子包）、`modernc.org/sqlite` 以及 `os`（含子包）、`net`（含子包）、`syscall`（含子包）、`io/fs`、`io/ioutil`、`path/filepath`、`"C"`（确保规则包零 IO、零外部进程、零网络、零数据库、零 CGo、零宿主路径依赖）。
 
 ## 3. 数据与迁移
 

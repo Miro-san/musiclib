@@ -116,7 +116,8 @@ type TrackInput struct {
 	FLACCheckError      string
 	// FLACTrailingData is set ONLY after decoded raw PCM MD5 has been verified
 	// bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
-	FLACTrailingData string
+	FLACTrailingData   string
+	FLACTrailingDetail string
 	// Quality* fields record lossless authenticity anomalies (H-108).
 	QualitySuspectReason string
 	QualityCutoffHz      int

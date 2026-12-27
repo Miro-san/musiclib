@@ -154,7 +154,7 @@ func (r *Runner) FLACRawMD5(ctx context.Context, path string, bitsPerSample int)
 	var codec string
 	switch bitsPerSample {
 	case 8:
-		codec = "pcm_u8"
+		codec = "pcm_s8"
 	case 16:
 		codec = "pcm_s16le"
 	case 24:

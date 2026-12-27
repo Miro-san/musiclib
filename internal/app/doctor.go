@@ -316,28 +316,21 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 
 		if !skipDecode && tr.FormatMismatchError == "" && runner != nil {
 			if derr := runner.DecodeCheck(ctx, full); derr != nil {
-				// For FLAC files with a non-zero STREAMINFO MD5, verify whether
-				// decoded raw PCM is bit-for-bit intact (e.g. non-standard
-				// trailing QMCI/APETAGEX watermark). Only exact MD5 match
-				// downgrades H-101 to auto-fixable H-010; otherwise fail closed.
-				verifiedTrailing := false
-				if ext == ".flac" && rm.BitsPerSample > 0 && rm.StreamInfoMD5 != "" && rm.StreamInfoMD5 != "00000000000000000000000000000000" {
-					if decMD5, md5Err := runner.FLACRawMD5(ctx, full, rm.BitsPerSample); md5Err == nil && strings.EqualFold(decMD5, rm.StreamInfoMD5) {
-						marker := rm.TrailingTag
-						if marker == "" {
-							marker = "trailing_bytes"
-						}
-						tr.FLACTrailingData = marker
-						verifiedTrailing = true
-					}
-				}
-				if !verifiedTrailing {
+				if marker, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+					tr.FLACTrailingData = marker
+					tr.FLACTrailingDetail = derr.Error()
+				} else {
 					tr.DecodeError = derr.Error()
 				}
 			}
 			if ext == ".flac" && tr.DecodeError == "" && tr.FLACTrailingData == "" {
 				if ferr := ffmpeg.CheckFLAC(ctx, full); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
-					tr.FLACCheckError = ferr.Error()
+					if marker, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+						tr.FLACTrailingData = marker
+						tr.FLACTrailingDetail = ferr.Error()
+					} else {
+						tr.FLACCheckError = ferr.Error()
+					}
 				}
 			}
 			if !skipQuality && tr.DecodeError == "" && tr.FLACCheckError == "" {
@@ -346,7 +339,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 					if bps == 0 {
 						bps = rm.BitsPerSample
 					}
-					if q, qerr := runner.AnalyzeQuality(ctx, full, st.CodecName, st.SampleRate, bps, st.DurationSeconds); qerr == nil && q.SuspectFake {
+					if q, qerr := runner.AnalyzeQuality(ctx, full, st.CodecName, st.SampleRate, st.Channels, bps, st.DurationSeconds); qerr == nil && q.SuspectFake {
 						tr.QualitySuspectReason = q.SuspectReason
 						tr.QualityCutoffHz = q.CutoffHz
 						tr.QualityDropDB = q.DropDB
@@ -358,6 +351,24 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		alb.Tracks = append(alb.Tracks, tr)
 	}
 	return alb, nil
+}
+
+// verifyFLACBitPerfect checks whether a FLAC file with a decode or flac -t
+// warning still matches its non-zero STREAMINFO raw PCM MD5 bit-for-bit.
+// Shared by both ffmpeg DecodeCheck and flac -t branches for consistent H-010
+// vs H-101 classification regardless of whether flac CLI is installed.
+func verifyFLACBitPerfect(ctx context.Context, runner *ffmpeg.Runner, ext, full string, rm rawmeta.Info) (string, bool) {
+	if ext != ".flac" || rm.BitsPerSample <= 0 || rm.StreamInfoMD5 == "" || rm.StreamInfoMD5 == "00000000000000000000000000000000" {
+		return "", false
+	}
+	decMD5, err := runner.FLACRawMD5(ctx, full, rm.BitsPerSample)
+	if err != nil || !strings.EqualFold(decMD5, rm.StreamInfoMD5) {
+		return "", false
+	}
+	if rm.TrailingTag != "" {
+		return rm.TrailingTag, true
+	}
+	return "trailing_bytes", true
 }
 
 // RenderDoctorReport formats a doctor/v1 report into human-readable Chinese.

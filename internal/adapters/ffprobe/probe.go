@@ -88,6 +88,7 @@ func parseVersionLine(out string) string {
 type AudioStreamInfo struct {
 	CodecName       string
 	SampleRate      int
+	Channels        int
 	BitsPerSample   int
 	DurationSeconds float64
 }
@@ -107,7 +108,7 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 		"-v", "error",
 		"-select_streams", "a:0",
 		"-print_format", "json",
-		"-show_entries", "stream=codec_name,sample_rate,bits_per_raw_sample,bits_per_sample:format=duration",
+		"-show_entries", "stream=codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample:format=duration",
 		arg,
 	)
 	var stdout bytes.Buffer
@@ -129,6 +130,7 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 		Streams []struct {
 			CodecName        string `json:"codec_name"`
 			SampleRate       string `json:"sample_rate"`
+			Channels         int    `json:"channels"`
 			BitsPerRawSample string `json:"bits_per_raw_sample"`
 			BitsPerSample    int    `json:"bits_per_sample"`
 		} `json:"streams"`
@@ -145,6 +147,11 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 		info.CodecName = strings.ToLower(strings.TrimSpace(s.CodecName))
 		if sr, err := strconv.Atoi(strings.TrimSpace(s.SampleRate)); err == nil && sr > 0 {
 			info.SampleRate = sr
+		}
+		if s.Channels > 0 {
+			info.Channels = s.Channels
+		} else {
+			info.Channels = 1
 		}
 		if rawBps, err := strconv.Atoi(strings.TrimSpace(s.BitsPerRawSample)); err == nil && rawBps > 0 {
 			info.BitsPerSample = rawBps
