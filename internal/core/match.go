@@ -114,7 +114,7 @@ func ResolveArtist(ctx context.Context, artistTag string, catalog CatalogReader)
 	if err != nil {
 		return ArtistResolution{}, fmt.Errorf("lookup artist %q: %w", artistTag, err)
 	}
-	matches := DedupeAndSortArtistMatches(lookup.Matches)
+	matches := dedupeAndSortArtistMatches(lookup.Matches)
 	res.Matches = matches
 	switch len(matches) {
 	case 0:
@@ -192,7 +192,7 @@ func ResolveRelease(ctx context.Context, title, year string, artist ArtistResolu
 	if err != nil {
 		return ReleaseResolution{}, fmt.Errorf("lookup release %q: %w", title, err)
 	}
-	matches := DedupeAndSortReleaseMatches(lookup.Matches)
+	matches := dedupeAndSortReleaseMatches(lookup.Matches)
 	res.Matches = matches
 
 	if chooseReleaseID != "" {
@@ -253,8 +253,8 @@ func ExtractYear(date string) string {
 	return ""
 }
 
-// DedupeAndSortArtistMatches deduplicates matches by ID and sorts by ID.
-func DedupeAndSortArtistMatches(in []ArtistMatch) []ArtistMatch {
+// dedupeAndSortArtistMatches deduplicates matches by ID and sorts by ID.
+func dedupeAndSortArtistMatches(in []ArtistMatch) []ArtistMatch {
 	seen := map[string]bool{}
 	out := make([]ArtistMatch, 0, len(in))
 	for _, m := range in {
@@ -268,8 +268,8 @@ func DedupeAndSortArtistMatches(in []ArtistMatch) []ArtistMatch {
 	return out
 }
 
-// DedupeAndSortReleaseMatches deduplicates matches by ID and sorts by ID.
-func DedupeAndSortReleaseMatches(in []ReleaseMatch) []ReleaseMatch {
+// dedupeAndSortReleaseMatches deduplicates matches by ID and sorts by ID.
+func dedupeAndSortReleaseMatches(in []ReleaseMatch) []ReleaseMatch {
 	seen := map[string]bool{}
 	out := make([]ReleaseMatch, 0, len(in))
 	for _, m := range in {

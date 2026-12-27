@@ -33,8 +33,8 @@ flowchart LR
 
 | # | 内容 | 完成标准 |
 | --- | --- | --- |
-| T1 | 把 `internal/core/proposal.go` 中的归档逻辑（命名模板、路径净化、拟写标签、提案组装）与中文文案迁到 `internal/branches/archive`；core 只保留纯身份匹配规则 | ✅ 已完成（分支 `refactor/t1-extract-archive-branch`，待审计合入）：CLI 输出字节不变；全部测试通过；core 无中文展示文案 |
-| T2 | 架构门禁扩展：core 不得 import `internal/branches/...`；内核表不被分支直接写（以代码审查 + 测试约束） | `internal/architecture` 测试覆盖 |
+| T1 | 把 `internal/core/proposal.go` 中的归档逻辑（命名模板、路径净化、拟写标签、提案组装）与中文文案迁到 `internal/branches/archive`；core 只保留纯身份匹配规则 | ✅ 已合入（`1fcb580`） |
+| T2 | 架构门禁扩展：core 禁止 import `internal/branches`/`internal/app` 与中文文案；branches 禁止直接 import `storage`/SQLite；adapters 禁止反向 import `branches`/`storage`/`app`/SQLite；并清理 T1 审查 P3-1～P3-5 | ✅ 已完成（分支 `chore/t2-architecture-guards`，待审计合入） |
 | T3 | Go module path 从 `example.com/musiclib` 改为 `github.com/Miro-san/musiclib` | 全部 import 更新，门禁通过 |
 
 ## 3. K — 内核 v1：能用的收藏账本

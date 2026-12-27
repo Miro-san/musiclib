@@ -76,6 +76,22 @@ const (
 	StatusNeedsReview  ProposalStatus = "needs_review"
 )
 
+// proposalStatusFromIdentity explicitly maps core.IdentityStatus to
+// archive.ProposalStatus so the two packages never rely on accidental string
+// identity. Unknown values fail closed with a panic.
+func proposalStatusFromIdentity(s core.IdentityStatus) ProposalStatus {
+	switch s {
+	case core.IdentityConfirmed:
+		return StatusConfirmed
+	case core.IdentityNewCandidate:
+		return StatusNewCandidate
+	case core.IdentityNeedsReview:
+		return StatusNeedsReview
+	default:
+		panic(fmt.Sprintf("archive: unknown core.IdentityStatus %q", s))
+	}
+}
+
 // Overall proposal statuses.
 const (
 	ProposalReady       = "ready_for_approval"
@@ -320,7 +336,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		return Proposal{}, fmt.Errorf("proposal: %w", err)
 	}
 	artistID := ArtistIdentity{
-		Status:          ProposalStatus(artistRes.Status),
+		Status:          proposalStatusFromIdentity(artistRes.Status),
 		TagValue:        artistRes.TagValue,
 		EffectiveName:   artistRes.EffectiveName,
 		MatchedID:       artistRes.MatchedID,
@@ -369,7 +385,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		}
 	}
 	relID := ReleaseIdentity{
-		Status:    ProposalStatus(relRes.Status),
+		Status:    proposalStatusFromIdentity(relRes.Status),
 		Title:     relRes.Title,
 		MatchedID: relRes.MatchedID,
 		Matches:   relRes.Matches,
@@ -406,7 +422,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		albumQuestions = append(albumQuestions, fmt.Sprintf("Album 标题+Artist 匹配到 %d 个已有发行物（同名不同版本）；请人工确认具体发行版本（--choose-release <候选ID>）", len(relRes.Matches)))
 	}
 
-	identityStatus := ProposalStatus(core.WorstIdentityStatus(artistRes.Status, relRes.Status))
+	identityStatus := proposalStatusFromIdentity(core.WorstIdentityStatus(artistRes.Status, relRes.Status))
 	p.Identity = AlbumIdentity{
 		Status:      identityStatus,
 		ArtistTag:   artistTag,

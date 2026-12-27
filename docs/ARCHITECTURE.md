@@ -28,11 +28,15 @@ flowchart TD
 | `internal/core` | 内核领域类型与不变量规则（纯函数） | 任何 IO / DB / 网络 / 外部进程；展示文案；import storage / adapters / branches |
 | `internal/storage` | SQLite：迁移、事务、幂等 `RunIdempotent`、备份/恢复、只读查询、结构约束（FK / CHECK / 追加式触发器） | 自行裁决业务规则（业务语义必须在 core 有规则与测试） |
 | `internal/app` | 内核应用服务（组合 core 规则 + storage）；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe |
-| `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（已建 `internal/branches/archive`） | 直接写内核表（必须调用内核应用服务） |
-| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决 |
-| `internal/architecture` | 依赖门禁测试 | — |
+| `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（已建 `internal/branches/archive`）；允许调用 `internal/core` 与 `internal/adapters`（例如归档分支复用 `localfs.CanonicalTargetPath`） | 直接写内核表或 import `internal/storage` / `database/sql` / `modernc.org/sqlite` |
+| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / SQL 包 |
+| `internal/architecture` | 依赖门禁与纯度测试 | — |
 
-**依赖门禁**（`internal/architecture/architecture_test.go`，已实现）：递归检查 `internal/core` 及子包的非测试文件，禁止 import `internal/storage`、`internal/adapters`、`database/sql`、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`；解析失败、空目录 fail-closed。T2 将加入 `internal/branches`。
+**依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：
+- `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app` 以及 `database/sql`、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
+- `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/storage`、`database/sql`、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
+- `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`database/sql`、`modernc.org/sqlite`（防止反向依赖）。
+- `TestCoreNoChineseText`：`internal/core` 非测试文件禁止出现中文字符（`U+4E00..U+9FFF`），确保展示文案留在 `app`/`branches`。
 
 ## 3. 数据与迁移
 

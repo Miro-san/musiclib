@@ -2,11 +2,11 @@
 
 MusicLib 的核心领域层：自研 Go，只包含纯领域模型与业务规则。
 
-- 边界：禁止 IO、数据库、网络、外部进程与展示文案；禁止 import `internal/storage`、`internal/adapters`、`internal/branches`（`internal/architecture` 测试强制）。
-- 非测试文件零中文文案；归档提案逻辑已于 T1 迁至 `internal/branches/archive`。
+- 边界：禁止 IO、数据库、网络、外部进程与展示文案；禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app`（由 `internal/architecture` 测试强制）。
+- 非测试文件零中文文案（由 `TestCoreNoChineseText` 强制）；归档提案逻辑已于 T1 迁至 `internal/branches/archive`。
 - 内核契约见 [docs/CORE.md](../../docs/CORE.md)；分层与门禁见 [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md)。
 
 ## 当前文件
 
 - `scan.go`：只读扫描的领域类型与规范化规则（`AlbumCandidate`、`TrackCandidate`、`Tags`、`TagProber` 接口、`NormalizeTags`、`MissingFirstBatch`、`IsFirstBatchTagAlias`）。
-- `match.go`：纯身份匹配规则与只读目录接口（`CatalogReader`、`ArtistMatch`、`ReleaseMatch`、`ResolveArtist`、`ResolveRelease`、`ExtractYear`、`DedupeAndSort*`、`WorstIdentityStatus`）。
+- `match.go`：纯身份匹配规则与只读目录接口（`CatalogReader`、`ArtistMatch`、`ReleaseMatch`、`ResolveArtist`、`ResolveRelease`、`ExtractYear`、`WorstIdentityStatus`）。

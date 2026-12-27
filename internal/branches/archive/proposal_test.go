@@ -958,3 +958,25 @@ func TestVerifyProposalHashDetectsTampering(t *testing.T) {
 		t.Fatalf("bad schema accepted: %v", err)
 	}
 }
+
+func TestProposalStatusFromIdentity(t *testing.T) {
+	cases := []struct {
+		in   core.IdentityStatus
+		want ProposalStatus
+	}{
+		{core.IdentityConfirmed, StatusConfirmed},
+		{core.IdentityNewCandidate, StatusNewCandidate},
+		{core.IdentityNeedsReview, StatusNeedsReview},
+	}
+	for _, tc := range cases {
+		if got := proposalStatusFromIdentity(tc.in); got != tc.want {
+			t.Fatalf("proposalStatusFromIdentity(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic on unknown core.IdentityStatus")
+		}
+	}()
+	_ = proposalStatusFromIdentity(core.IdentityStatus("unexpected"))
+}

@@ -222,13 +222,13 @@ func TestMatchHelpers(t *testing.T) {
 		WorstIdentityStatus(IdentityNewCandidate, IdentityNeedsReview) != IdentityNeedsReview {
 		t.Fatal("WorstIdentityStatus returned unexpected result")
 	}
-	am := DedupeAndSortArtistMatches([]ArtistMatch{{ID: "b"}, {ID: "a"}, {ID: "b"}})
+	am := dedupeAndSortArtistMatches([]ArtistMatch{{ID: "b"}, {ID: "a"}, {ID: "b"}})
 	if !reflect.DeepEqual(am, []ArtistMatch{{ID: "a"}, {ID: "b"}}) {
-		t.Fatalf("DedupeAndSortArtistMatches = %+v", am)
+		t.Fatalf("dedupeAndSortArtistMatches = %+v", am)
 	}
-	rm := DedupeAndSortReleaseMatches([]ReleaseMatch{{ID: "r2"}, {ID: "r1"}, {ID: "r2"}})
+	rm := dedupeAndSortReleaseMatches([]ReleaseMatch{{ID: "r2"}, {ID: "r1"}, {ID: "r2"}})
 	if !reflect.DeepEqual(rm, []ReleaseMatch{{ID: "r1"}, {ID: "r2"}}) {
-		t.Fatalf("DedupeAndSortReleaseMatches = %+v", rm)
+		t.Fatalf("dedupeAndSortReleaseMatches = %+v", rm)
 	}
 	if !IsFirstBatchTagAlias("TRACKNUMBER") || !IsFirstBatchTagAlias(" title ") || !IsFirstBatchTagAlias("year") {
 		t.Fatal("expected first-batch aliases to return true")

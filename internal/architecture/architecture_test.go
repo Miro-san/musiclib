@@ -11,11 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 )
 
-// forbiddenExactImports lists standard-library packages that would pull IO,
-// database, network or process concerns into internal/core.
-var forbiddenExactImports = map[string]bool{
+// forbiddenCoreExactImports lists standard-library packages that would pull
+// IO, database, network or process concerns into internal/core.
+var forbiddenCoreExactImports = map[string]bool{
 	"database/sql": true,
 	"net":          true,
 	"net/http":     true,
@@ -25,33 +26,35 @@ var forbiddenExactImports = map[string]bool{
 	"syscall":      true,
 }
 
-// coreViolation is one forbidden import found in a non-test file under
-// internal/core. File is repo-relative with forward slashes, so violations in
-// subpackages name the exact file (e.g. internal/core/sub/file.go).
-type coreViolation struct {
-	File   string
-	Import string
+// forbiddenSQLExactImports lists SQL/driver packages that branches and
+// adapters must never import directly (all DB access goes through app/storage).
+var forbiddenSQLExactImports = map[string]bool{
+	"database/sql": true,
 }
 
-// scanCoreImports recursively walks coreDir (internal/core and every
-// subpackage) and reports non-test Go files that import forbidden packages.
-// Any traversal, read or parse problem is returned as an error so the gate
-// fails closed. Import aliases are irrelevant because the check inspects the
-// quoted import path itself.
-func scanCoreImports(root, modulePath, coreDir string) (int, []coreViolation, error) {
-	forbiddenPrefixes := []string{
-		modulePath + "/internal/storage",
-		modulePath + "/internal/adapters",
-	}
+// boundaryViolation describes one forbidden import or text rule violation.
+// File is repo-relative with forward slashes, so subpackage violations name
+// the exact file (e.g. internal/core/sub/file.go).
+type boundaryViolation struct {
+	File   string
+	Detail string
+}
+
+// scanImports walks dir recursively and reports non-test Go files that import
+// any exact package in exact or any prefix in prefixes (matching exact path or
+// subpackage). Any traversal, read or parse problem fails closed; empty dirs
+// also fail closed. Import aliases do not bypass matching because the quoted
+// import path is inspected directly.
+func scanImports(root, dir, label string, exact map[string]bool, prefixes []string) (int, []boundaryViolation, error) {
 	fset := token.NewFileSet()
 	checked := 0
-	var violations []coreViolation
-	err := filepath.WalkDir(coreDir, func(path string, d fs.DirEntry, walkErr error) error {
+	var violations []boundaryViolation
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
-			return nil // descend into subpackages
+			return nil
 		}
 		name := d.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -72,13 +75,90 @@ func scanCoreImports(root, modulePath, coreDir string) (int, []coreViolation, er
 			if err != nil {
 				return fmt.Errorf("unquote import in %s: %w", rel, err)
 			}
-			if forbiddenExactImports[pathValue] {
-				violations = append(violations, coreViolation{File: rel, Import: pathValue})
+			if exact[pathValue] {
+				violations = append(violations, boundaryViolation{File: rel, Detail: pathValue})
 				continue
 			}
-			for _, prefix := range forbiddenPrefixes {
+			for _, prefix := range prefixes {
 				if pathValue == prefix || strings.HasPrefix(pathValue, prefix+"/") {
-					violations = append(violations, coreViolation{File: rel, Import: pathValue})
+					violations = append(violations, boundaryViolation{File: rel, Detail: pathValue})
+					break
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	if checked == 0 {
+		return 0, nil, fmt.Errorf("no non-test Go files found in %s", label)
+	}
+	return checked, violations, nil
+}
+
+func scanCoreImports(root, modulePath, coreDir string) (int, []boundaryViolation, error) {
+	prefixes := []string{
+		modulePath + "/internal/storage",
+		modulePath + "/internal/adapters",
+		modulePath + "/internal/branches",
+		modulePath + "/internal/app",
+	}
+	return scanImports(root, coreDir, "internal/core", forbiddenCoreExactImports, prefixes)
+}
+
+func scanBranchImports(root, modulePath, branchesDir string) (int, []boundaryViolation, error) {
+	prefixes := []string{
+		modulePath + "/internal/storage",
+		"modernc.org/sqlite",
+	}
+	return scanImports(root, branchesDir, "internal/branches", forbiddenSQLExactImports, prefixes)
+}
+
+func scanAdapterImports(root, modulePath, adaptersDir string) (int, []boundaryViolation, error) {
+	prefixes := []string{
+		modulePath + "/internal/branches",
+		modulePath + "/internal/storage",
+		modulePath + "/internal/app",
+		"modernc.org/sqlite",
+	}
+	return scanImports(root, adaptersDir, "internal/adapters", forbiddenSQLExactImports, prefixes)
+}
+
+// scanCoreNoChinese recursively scans non-test Go files under coreDir and
+// reports any file containing CJK Unified Ideographs (U+4E00..U+9FFF).
+// Presentation text belongs in app/branches, not core.
+func scanCoreNoChinese(root, coreDir string) (int, []boundaryViolation, error) {
+	checked := 0
+	var violations []boundaryViolation
+	err := filepath.WalkDir(coreDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return fmt.Errorf("relative path for %s: %w", path, err)
+		}
+		rel = filepath.ToSlash(rel)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
+		}
+		checked++
+		for lineNo, line := range strings.Split(string(data), "\n") {
+			for _, r := range line {
+				if r >= 0x4e00 && r <= 0x9fff && unicode.Is(unicode.Han, r) {
+					violations = append(violations, boundaryViolation{
+						File:   rel,
+						Detail: fmt.Sprintf("line %d contains Chinese character %q", lineNo+1, r),
+					})
 					break
 				}
 			}
@@ -94,77 +174,146 @@ func scanCoreImports(root, modulePath, coreDir string) (int, []coreViolation, er
 	return checked, violations, nil
 }
 
-// TestCoreImportBoundaries enforces TD-3 / ARCHITECTURE.md: internal/core and
-// every package under it must stay pure domain rules with no storage, adapter,
-// database, network, process or OS filesystem dependencies.
+// TestCoreImportBoundaries enforces TD-3 / T2 / ARCHITECTURE.md: internal/core
+// and every subpackage must stay pure domain rules with no storage, adapter,
+// branch, app, database, network, process or OS filesystem dependencies.
 func TestCoreImportBoundaries(t *testing.T) {
 	root := filepath.Join("..", "..")
 	modulePath := readModulePath(t, filepath.Join(root, "go.mod"))
-	coreDir := filepath.Join(root, "internal", "core")
-	checked, violations, err := scanCoreImports(root, modulePath, coreDir)
+	checked, violations, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core"))
 	if err != nil {
 		t.Fatalf("scan internal/core: %v", err)
 	}
 	for _, v := range violations {
-		t.Errorf("%s imports forbidden package %q (core must remain pure; see ARCHITECTURE.md TD-3)", v.File, v.Import)
+		t.Errorf("%s imports forbidden package %q (core must remain pure; see ARCHITECTURE.md)", v.File, v.Detail)
 	}
 	t.Logf("checked %d non-test Go files under internal/core recursively", checked)
 }
 
-// TestScanCoreImportsFailClosed locks in the gate's own behavior: recursion
-// into subpackages, alias-insensitive path matching, _test.go exclusion, and
-// fail-closed handling of missing dirs, empty dirs and parse errors.
+// TestBranchImportBoundaries enforces CORE.md §5 / T2: branches must not
+// bypass the core/app service layer to access storage or SQLite directly.
+// Importing internal/adapters is allowed (see ARCHITECTURE.md §2).
+func TestBranchImportBoundaries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	modulePath := readModulePath(t, filepath.Join(root, "go.mod"))
+	checked, violations, err := scanBranchImports(root, modulePath, filepath.Join(root, "internal", "branches"))
+	if err != nil {
+		t.Fatalf("scan internal/branches: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("%s imports forbidden package %q (branches must not access storage/SQLite directly; see CORE.md §5)", v.File, v.Detail)
+	}
+	t.Logf("checked %d non-test Go files under internal/branches recursively", checked)
+}
+
+// TestAdapterImportBoundaries enforces ARCHITECTURE.md §2 / T2: adapters must
+// not invert dependencies by importing branches, storage, app or SQL packages.
+func TestAdapterImportBoundaries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	modulePath := readModulePath(t, filepath.Join(root, "go.mod"))
+	checked, violations, err := scanAdapterImports(root, modulePath, filepath.Join(root, "internal", "adapters"))
+	if err != nil {
+		t.Fatalf("scan internal/adapters: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("%s imports forbidden package %q (adapters must not depend on branches/storage/app/SQL; see ARCHITECTURE.md §2)", v.File, v.Detail)
+	}
+	t.Logf("checked %d non-test Go files under internal/adapters recursively", checked)
+}
+
+// TestCoreNoChineseText enforces T1/T2: non-test files under internal/core
+// must not contain localized Chinese presentation or error text.
+func TestCoreNoChineseText(t *testing.T) {
+	root := filepath.Join("..", "..")
+	checked, violations, err := scanCoreNoChinese(root, filepath.Join(root, "internal", "core"))
+	if err != nil {
+		t.Fatalf("scan internal/core for Chinese text: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("%s: %s (presentation text belongs in app/branches; see ARCHITECTURE.md)", v.File, v.Detail)
+	}
+	t.Logf("checked %d non-test Go files under internal/core for Chinese text", checked)
+}
+
+func newTestTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for rel, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	return root
+}
+
+func assertViolations(t *testing.T, got, want []boundaryViolation) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("violations = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("violation[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func TestScanCoreImportsFailClosed(t *testing.T) {
 	const modulePath = "example.com/musiclib"
 
-	newTree := func(t *testing.T, files map[string]string) (string, string) {
-		t.Helper()
-		root := t.TempDir()
-		for rel, content := range files {
-			p := filepath.Join(root, filepath.FromSlash(rel))
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatalf("mkdir %s: %v", p, err)
-			}
-			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-				t.Fatalf("write %s: %v", p, err)
-			}
-		}
-		return root, filepath.Join(root, "internal", "core")
-	}
-
 	t.Run("clean tree including subpackages", func(t *testing.T) {
-		root, core := newTree(t, map[string]string{
+		root := newTestTree(t, map[string]string{
 			"internal/core/core.go":         "package core\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n",
 			"internal/core/sub/sub.go":      "package sub\n\nimport \"strings\"\n\nvar _ = strings.TrimSpace\n",
 			"internal/core/sub/a/b/b.go":    "package b\n\nconst X = 1\n",
 			"internal/core/sub/sub_test.go": "package sub\n\nimport _ \"database/sql\"\n",
 		})
-		checked, violations, err := scanCoreImports(root, modulePath, core)
+		checked, violations, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core"))
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if checked != 3 {
 			t.Fatalf("checked = %d, want 3 (non-test files only)", checked)
 		}
-		if len(violations) != 0 {
-			t.Fatalf("violations = %+v, want none", violations)
-		}
+		assertViolations(t, violations, nil)
 	})
 
 	cases := []struct {
 		name  string
 		files map[string]string
-		want  []coreViolation
+		want  []boundaryViolation
 	}{
 		{
-			name:  "top-level forbidden import",
+			name:  "top-level forbidden stdlib import",
 			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"database/sql\"\n"},
-			want:  []coreViolation{{File: "internal/core/bad.go", Import: "database/sql"}},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "database/sql"}},
 		},
 		{
 			name:  "top-level aliased adapters import",
 			files: map[string]string{"internal/core/bad.go": "package core\n\nimport ax \"example.com/musiclib/internal/adapters/localfs\"\n\nvar _ = ax.X\n"},
-			want:  []coreViolation{{File: "internal/core/bad.go", Import: "example.com/musiclib/internal/adapters/localfs"}},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/adapters/localfs"}},
+		},
+		{
+			name:  "top-level branches import",
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+		},
+		{
+			name: "subpackage aliased branches import",
+			files: map[string]string{
+				"internal/core/core.go":    "package core\n\nconst X = 1\n",
+				"internal/core/sub/sub.go": "package sub\n\nimport ar \"example.com/musiclib/internal/branches/archive\"\n\nvar _ = ar.X\n",
+			},
+			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+		},
+		{
+			name:  "top-level app import",
+			files: map[string]string{"internal/core/bad.go": "package core\n\nimport _ \"example.com/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/core/bad.go", Detail: "example.com/musiclib/internal/app"}},
 		},
 		{
 			name: "subpackage forbidden storage import",
@@ -172,7 +321,7 @@ func TestScanCoreImportsFailClosed(t *testing.T) {
 				"internal/core/core.go":    "package core\n\nconst X = 1\n",
 				"internal/core/sub/sub.go": "package sub\n\nimport st \"example.com/musiclib/internal/storage\"\n\nvar _ = st.X\n",
 			},
-			want: []coreViolation{{File: "internal/core/sub/sub.go", Import: "example.com/musiclib/internal/storage"}},
+			want: []boundaryViolation{{File: "internal/core/sub/sub.go", Detail: "example.com/musiclib/internal/storage"}},
 		},
 		{
 			name: "nested subpackage aliased os/exec import",
@@ -180,56 +329,222 @@ func TestScanCoreImportsFailClosed(t *testing.T) {
 				"internal/core/core.go":       "package core\n\nconst X = 1\n",
 				"internal/core/sub/deep/d.go": "package deep\n\nimport ex \"os/exec\"\n\nvar _ = ex.ErrNotFound\n",
 			},
-			want: []coreViolation{{File: "internal/core/sub/deep/d.go", Import: "os/exec"}},
+			want: []boundaryViolation{{File: "internal/core/sub/deep/d.go", Detail: "os/exec"}},
 		},
 		{
-			name:  "storage prefix lookalike is not flagged",
-			files: map[string]string{"internal/core/sub/sub.go": "package sub\n\nimport st \"example.com/musiclib/internal/storagex\"\n\nvar _ = st.X\n"},
+			name:  "storage and branches prefix lookalikes are not flagged",
+			files: map[string]string{"internal/core/sub/sub.go": "package sub\n\nimport (\n\t_ \"example.com/musiclib/internal/storagex\"\n\t_ \"example.com/musiclib/internal/branchesx\"\n)\n"},
 			want:  nil,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			root, core := newTree(t, tc.files)
-			_, violations, err := scanCoreImports(root, modulePath, core)
+			root := newTestTree(t, tc.files)
+			_, violations, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core"))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if len(violations) != len(tc.want) {
-				t.Fatalf("violations = %+v, want %+v", violations, tc.want)
-			}
-			for i := range tc.want {
-				if violations[i] != tc.want[i] {
-					t.Fatalf("violation[%d] = %+v, want %+v", i, violations[i], tc.want[i])
-				}
-			}
+			assertViolations(t, violations, tc.want)
 		})
 	}
 
 	t.Run("parse error in subpackage fails closed with its path", func(t *testing.T) {
-		root, core := newTree(t, map[string]string{
+		root := newTestTree(t, map[string]string{
 			"internal/core/core.go":       "package core\n\nconst X = 1\n",
 			"internal/core/sub/broken.go": "package sub\n\nimport (\n",
 		})
-		_, _, err := scanCoreImports(root, modulePath, core)
+		_, _, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core"))
 		if err == nil || !strings.Contains(err.Error(), "parse internal/core/sub/broken.go") {
 			t.Fatalf("err = %v, want parse error naming internal/core/sub/broken.go", err)
 		}
 	})
 
 	t.Run("missing core directory fails closed", func(t *testing.T) {
-		root, core := newTree(t, map[string]string{"README.md": "x"})
-		_, _, err := scanCoreImports(root, modulePath, core)
-		if err == nil {
+		root := newTestTree(t, map[string]string{"README.md": "x"})
+		if _, _, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core")); err == nil {
 			t.Fatal("expected error for missing internal/core directory")
 		}
 	})
 
 	t.Run("empty core directory fails closed", func(t *testing.T) {
-		root, core := newTree(t, map[string]string{"internal/core/README.md": "no go files here\n"})
-		_, _, err := scanCoreImports(root, modulePath, core)
+		root := newTestTree(t, map[string]string{"internal/core/README.md": "no go files here\n"})
+		_, _, err := scanCoreImports(root, modulePath, filepath.Join(root, "internal", "core"))
 		if err == nil || !strings.Contains(err.Error(), "no non-test Go files found") {
 			t.Fatalf("err = %v, want empty-core failure", err)
+		}
+	})
+}
+
+func TestScanBranchImportsFailClosed(t *testing.T) {
+	const modulePath = "example.com/musiclib"
+
+	t.Run("clean tree allows core and adapters", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/branches/archive/a.go":      "package archive\n\nimport (\n\t_ \"example.com/musiclib/internal/core\"\n\t_ \"example.com/musiclib/internal/adapters/localfs\"\n)\n",
+			"internal/branches/archive/a_test.go": "package archive\n\nimport _ \"database/sql\"\n",
+		})
+		checked, violations, err := scanBranchImports(root, modulePath, filepath.Join(root, "internal", "branches"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if checked != 1 {
+			t.Fatalf("checked = %d, want 1", checked)
+		}
+		assertViolations(t, violations, nil)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []boundaryViolation
+	}{
+		{
+			name:  "storage import forbidden",
+			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport st \"example.com/musiclib/internal/storage\"\n\nvar _ = st.X\n"},
+			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "example.com/musiclib/internal/storage"}},
+		},
+		{
+			name:  "database/sql forbidden in nested subpackage",
+			files: map[string]string{"internal/branches/b/sub/s.go": "package sub\n\nimport _ \"database/sql\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/b/sub/s.go", Detail: "database/sql"}},
+		},
+		{
+			name:  "modernc.org/sqlite forbidden",
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"modernc.org/sqlite\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/b/s.go", Detail: "modernc.org/sqlite"}},
+		},
+		{
+			name:  "storagex lookalike allowed",
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"example.com/musiclib/internal/storagex\"\n"},
+			want:  nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newTestTree(t, tc.files)
+			_, violations, err := scanBranchImports(root, modulePath, filepath.Join(root, "internal", "branches"))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertViolations(t, violations, tc.want)
+		})
+	}
+
+	t.Run("missing or empty branches dir fails closed", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{"README.md": "x"})
+		if _, _, err := scanBranchImports(root, modulePath, filepath.Join(root, "internal", "branches")); err == nil {
+			t.Fatal("expected error for missing internal/branches")
+		}
+		empty := newTestTree(t, map[string]string{"internal/branches/README.md": "empty\n"})
+		if _, _, err := scanBranchImports(empty, modulePath, filepath.Join(empty, "internal", "branches")); err == nil {
+			t.Fatal("expected error for empty internal/branches")
+		}
+	})
+}
+
+func TestScanAdapterImportsFailClosed(t *testing.T) {
+	const modulePath = "example.com/musiclib"
+
+	t.Run("clean tree allows core", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/adapters/localfs/a.go":      "package localfs\n\nimport _ \"example.com/musiclib/internal/core\"\n",
+			"internal/adapters/localfs/a_test.go": "package localfs_test\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n",
+		})
+		checked, violations, err := scanAdapterImports(root, modulePath, filepath.Join(root, "internal", "adapters"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if checked != 1 {
+			t.Fatalf("checked = %d, want 1", checked)
+		}
+		assertViolations(t, violations, nil)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []boundaryViolation
+	}{
+		{
+			name:  "branches import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/branches/archive\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/branches/archive"}},
+		},
+		{
+			name:  "storage import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/storage\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/storage"}},
+		},
+		{
+			name:  "app import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"example.com/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "example.com/musiclib/internal/app"}},
+		},
+		{
+			name:  "database/sql import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"database/sql\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "database/sql"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newTestTree(t, tc.files)
+			_, violations, err := scanAdapterImports(root, modulePath, filepath.Join(root, "internal", "adapters"))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			assertViolations(t, violations, tc.want)
+		})
+	}
+
+	t.Run("missing or empty adapters dir fails closed", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{"README.md": "x"})
+		if _, _, err := scanAdapterImports(root, modulePath, filepath.Join(root, "internal", "adapters")); err == nil {
+			t.Fatal("expected error for missing internal/adapters")
+		}
+		empty := newTestTree(t, map[string]string{"internal/adapters/README.md": "empty\n"})
+		if _, _, err := scanAdapterImports(empty, modulePath, filepath.Join(empty, "internal", "adapters")); err == nil {
+			t.Fatal("expected error for empty internal/adapters")
+		}
+	})
+}
+
+func TestScanCoreNoChineseFailClosed(t *testing.T) {
+	t.Run("clean tree ignores test files", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/core/a.go":      "package core\n\nconst Msg = \"hello\"\n",
+			"internal/core/a_test.go": "package core\n\nconst Fixture = \"测试\"\n",
+		})
+		checked, violations, err := scanCoreNoChinese(root, filepath.Join(root, "internal", "core"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if checked != 1 {
+			t.Fatalf("checked = %d, want 1", checked)
+		}
+		assertViolations(t, violations, nil)
+	})
+
+	t.Run("detects Chinese in top-level and subpackage", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/core/a.go":       "package core\n\nconst Msg = \"中文\"\n",
+			"internal/core/sub/sub.go": "package sub\n\n// 注释\n",
+		})
+		_, violations, err := scanCoreNoChinese(root, filepath.Join(root, "internal", "core"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(violations) != 2 || violations[0].File != "internal/core/a.go" || violations[1].File != "internal/core/sub/sub.go" {
+			t.Fatalf("violations = %+v, want 2 violations naming both files", violations)
+		}
+	})
+
+	t.Run("missing or empty core dir fails closed", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{"README.md": "x"})
+		if _, _, err := scanCoreNoChinese(root, filepath.Join(root, "internal", "core")); err == nil {
+			t.Fatal("expected error for missing internal/core")
+		}
+		empty := newTestTree(t, map[string]string{"internal/core/README.md": "empty\n"})
+		if _, _, err := scanCoreNoChinese(empty, filepath.Join(empty, "internal", "core")); err == nil {
+			t.Fatal("expected error for empty internal/core")
 		}
 	})
 }
