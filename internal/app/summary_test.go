@@ -107,17 +107,27 @@ func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
 		"Title: 雨 (Intro)（无变化）", "Track: 1/11（无变化）",
 		"其他标签原样保留（2 项）: album_artist, disc",
 		"冲突（0）:", "待确认事项（0）:",
-		"跳过文件（1）:", "再想想 歌词文件.zip：不是音频或封面文件（歌词压缩包等待 D10 决策）",
+		"跳过文件（1）:", "再想想 歌词文件.zip：非音频或封面文件（未纳入整理）",
 		"musiclib apply --plan <提案文件> --approve --confirm-hash " + p.RequestHash,
 	} {
 		if !strings.Contains(s1, want) {
 			t.Fatalf("summary missing %q:\n%s", want, s1)
 		}
 	}
-	for _, banned := range []string{"local tag artist", "local tags have no", "album-level title+artist", "matched existing release", "manual choice recorded", "首文件"} {
+	for _, banned := range []string{"local tag artist", "local tags have no", "album-level title+artist", "matched existing release", "manual choice recorded", "首文件", "等待 D10 决策"} {
 		if strings.Contains(s1, banned) {
 			t.Fatalf("summary contains English/unexpected text %q:\n%s", banned, s1)
 		}
+	}
+	nonZip := summaryBaseAlbum()
+	nonZip.Skipped = []core.SkippedFile{{FileName: "notes.txt", Reason: "not an audio or cover file"}}
+	pnNonZip, err := archive.BuildProposal(context.Background(), summaryBaseInput(nonZip), &summaryFakeCatalog{})
+	if err != nil {
+		t.Fatalf("BuildProposal non-zip: %v", err)
+	}
+	sNonZip := RenderPlanSummary(pnNonZip)
+	if strings.Contains(sNonZip, "歌词压缩包") || !strings.Contains(sNonZip, "notes.txt：非音频或封面文件（未纳入整理）") {
+		t.Fatalf("P3-7 non-zip skipped file mislabeled:\n%s", sNonZip)
 	}
 	dirty := p
 	dirty.Tracks = append([]archive.TrackProposal(nil), p.Tracks...)

@@ -325,7 +325,7 @@ func cleanOrEmpty(s string) string {
 func skippedReasonCN(reason string) string {
 	switch reason {
 	case "not an audio or cover file":
-		return "不是音频或封面文件（歌词压缩包等待 D10 决策）"
+		return "非音频或封面文件（未纳入整理）"
 	case "unsupported file":
 		return "不支持的文件类型"
 	default:

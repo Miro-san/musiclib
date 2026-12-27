@@ -798,7 +798,7 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 				if width != 0 {
 					return "", fmt.Errorf("naming template %q: width is only allowed for track/disc", tmpl)
 				}
-				v := sanitizeSegment(tokens[name], opts.UnknownText)
+				v := SanitizeSegment(tokens[name], opts.UnknownText)
 				b.WriteString(v)
 			case "year", "ext":
 				if width != 0 {
@@ -808,9 +808,9 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 				if v == "" {
 					v = opts.UnknownText
 				}
-				b.WriteString(sanitizeSegment(v, opts.UnknownText))
+				b.WriteString(SanitizeSegment(v, opts.UnknownText))
 			case "track", "disc":
-				v := sanitizeSegment(tokens[name], opts.UnknownNumber)
+				v := SanitizeSegment(tokens[name], opts.UnknownNumber)
 				if width > 0 && len(v) < width {
 					if n, err := strconv.Atoi(v); err == nil {
 						v = fmt.Sprintf("%0*d", width, n)
@@ -830,8 +830,8 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 	return strings.Join(outSegs, "/"), nil
 }
 
-// sanitizeSegment makes one interpolated value safe for a single path segment.
-func sanitizeSegment(v, placeholder string) string {
+// SanitizeSegment makes one interpolated value safe for a single path segment.
+func SanitizeSegment(v, placeholder string) string {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return placeholder

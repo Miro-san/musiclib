@@ -10,13 +10,15 @@
 
 ```mermaid
 flowchart TD
-  CLI["cmd/musiclib<br/>参数解析"] --> APP["internal/app<br/>内核应用服务 + CLI 展示"]
+  CLI["cmd/musiclib<br/>参数解析"] --> APP["internal/app<br/>内核应用服务 + doctor + CLI 展示"]
   CLI --> BR["internal/branches/*<br/>分支（目标）"]
   BR --> APP
+  APP --> HYG["internal/hygiene<br/>体检/清洗规则（纯）"]
   APP --> CORE["internal/core<br/>内核规则（纯）"]
+  HYG --> CORE
   BR --> CORE
   APP --> ST["internal/storage<br/>SQLite 账本"]
-  BR --> AD["internal/adapters<br/>文件系统 / ffprobe / 外部 API"]
+  BR --> AD["internal/adapters<br/>localfs / ffprobe / rawmeta / ffmpeg"]
   APP --> AD
 ```
 
@@ -25,18 +27,20 @@ flowchart TD
 | 目录 | 负责 | 禁止 |
 | --- | --- | --- |
 | `cmd/musiclib` | 程序入口、子命令分发 | 业务逻辑 |
-| `internal/core` | 内核领域类型与不变量规则（纯函数） | 任何 IO / DB / 网络 / 外部进程；展示文案；import storage / adapters / branches |
+| `internal/core` | 内核领域类型与不变量规则（纯函数） | 任何 IO / DB / 网络 / 外部进程；展示文案；import storage / adapters / branches / app / hygiene |
+| `internal/hygiene` | `tidy` / `doctor` 体检规则（`H-xxx`）、`doctor/v1` 报告模型、`album_fingerprint`（纯函数） | 任何 IO / DB / 网络 / 外部进程；import storage / app / branches / adapters / `os` / `os/exec` / `io/fs` / `io/ioutil` / `syscall` / `net` / `net/http` / `database/sql` / SQLite |
 | `internal/storage` | SQLite：迁移、事务、幂等 `RunIdempotent`、备份/恢复、只读查询、结构约束（FK / CHECK / 追加式触发器） | 自行裁决业务规则（业务语义必须在 core 有规则与测试） |
-| `internal/app` | 内核应用服务（组合 core 规则 + storage）；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe |
+| `internal/app` | 内核应用服务（组合 core 规则 + storage）；`doctor` 只读体检编排；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe / ffmpeg |
 | `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（已建 `internal/branches/archive`）；允许调用 `internal/core` 与 `internal/adapters`（例如归档分支复用 `localfs.CanonicalTargetPath`） | 直接写内核表或 import `internal/storage` / `database/sql` / `modernc.org/sqlite` |
-| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / SQL 包 |
+| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）、`rawmeta`（纯 Go 只读 MP4/FLAC/MP3 容器与封面解析）、`ffmpeg`（只读解码验错、PCM 哈希、Preflight、`flac -t`）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / SQL 包 |
 | `internal/architecture` | 依赖门禁与纯度测试 | — |
 
 **依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：
-- `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app` 以及 `database/sql`（含子包如 `database/sql/driver`）、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
+- `TestCoreImportBoundaries`：`internal/core` 禁止 import `internal/storage`、`internal/adapters`、`internal/branches`、`internal/app`、`internal/hygiene` 以及 `database/sql`（含子包如 `database/sql/driver`）、`net`、`net/http`、`os`、`os/exec`、`io/ioutil`、`syscall`。
 - `TestBranchImportBoundaries`：`internal/branches` 禁止 import `internal/storage`、`database/sql`（含子包）、`modernc.org/sqlite`（确保分支不能绕过应用服务直接读写内核表）；**允许** import `internal/core` 与 `internal/adapters`（如 `branches/archive` → `adapters/localfs.CanonicalTargetPath`）。
 - `TestAdapterImportBoundaries`：`internal/adapters` 禁止 import `internal/branches`、`internal/storage`、`internal/app`、`database/sql`（含子包）、`modernc.org/sqlite`（防止反向依赖）。
 - `TestCoreNoChineseText`：`internal/core` 非测试文件（**含代码与注释**）禁止出现中文/CJK 汉字（`unicode.Han`，含扩展 A 区等）及中文/全角标点（`U+3000..U+303F`、`U+FF00..U+FFEF`），确保展示文案留在 `app`/`branches`。
+- `TestHygieneImportBoundaries`：`internal/hygiene` 禁止 import `internal/storage`、`internal/app`、`internal/branches`、`internal/adapters`、`database/sql`（含子包）、`modernc.org/sqlite` 以及 `os`、`os/exec`、`io/fs`、`io/ioutil`、`syscall`、`net`、`net/http`（确保规则包零 IO、零外部进程、零网络、零数据库依赖）。
 
 ## 3. 数据与迁移
 

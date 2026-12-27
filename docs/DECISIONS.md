@@ -24,6 +24,8 @@
 | 15 | 2026-12-27 | 内部主键方案定为随机 **UUID v4 `TEXT`**（Go 标准库 `crypto/rand`，零新依赖，多设备同步不撞号）。 |
 | 16 | 2026-12-27 | 新增与分支无关的追加式裁决审计表 `ledger_decisions`（迁移 `002_ledger_decisions.sql`），记录 `claim_collection` 与 `confirm_release`，不耦合任何分支提案字段。 |
 | 17 | 2026-12-27 | 正式前端（B3 Web / PWA）采用 **React + TypeScript + Vite**，视觉遵循 Material 3 动态色彩体系（配合 `@material/material-color-utilities` 封面取色）；前端构建的静态产物通过 Go `embed` 打入单个二进制部署至 Linux NAS，NAS 端不依赖 Node.js。数字收藏首版视觉与交互设计基线见 [branches/ui-digital.md](branches/ui-digital.md)。 |
+| 18 | 2026-12-27 | 采纳 `tidy` 体检/清洗引擎与文件标准（[FILE-STANDARD.md](FILE-STANDARD.md)）：`internal/hygiene` 纯规则包（第 5 组架构门禁禁止 IO/DB/网络/外部进程/`adapters`）、只读 `doctor` 编排在 `internal/app`、纯 Go `internal/adapters/rawmeta` 只读容器解析、`.lrc` 与对应曲目同目录同基名、`Booklet/` 仅收纳附件、v1 移除 `--move-processed`（严守 K9）。 |
+| 19 | 2026-12-27 | 批准两项纯 Go 零 CGo 依赖供 `tidy` 写入阶段使用：`golang.org/x/text`（仅用于 `unicode/norm` NFC 规范化）及将已有间接依赖 `golang.org/x/sys` 升为直接依赖（用于 Linux `renameat2` / macOS `renamex_np` 整张专辑原子不覆盖落位）。 |
 
 ## 待决
 

@@ -58,6 +58,32 @@ func NewDefault() (*Prober, error) { return New("") }
 // Binary reports the resolved ffprobe path (useful for diagnostics).
 func (p *Prober) Binary() string { return p.bin }
 
+// Version executes "ffprobe -version" read-only and returns the parsed version
+// token from the first line (e.g. "9.0.1").
+func (p *Prober) Version(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, p.bin, "-version")
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ffprobe -version failed: %w", err)
+	}
+	return parseVersionLine(string(out)), nil
+}
+
+func parseVersionLine(out string) string {
+	line := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
+	fields := strings.Fields(line)
+	for i := 0; i < len(fields)-1; i++ {
+		if fields[i] == "version" {
+			return fields[i+1]
+		}
+	}
+	if line == "" {
+		return "unknown"
+	}
+	return line
+}
+
 // Probe runs ffprobe read-only on path and returns its format tags and
 // duration. Errors include a short, UTF-8-safe stderr excerpt to stay
 // diagnosable; a cancelled context is reported as ctx.Err().

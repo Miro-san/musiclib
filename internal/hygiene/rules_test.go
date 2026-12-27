@@ -1,0 +1,128 @@
+package hygiene
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/Miro-san/musiclib/internal/core"
+)
+
+func hasRule(fs []Finding, ruleID string) (Finding, bool) {
+	for _, f := range fs {
+		if f.RuleID == ruleID {
+			return f, true
+		}
+	}
+	return Finding{}, false
+}
+
+func TestEvaluateAllRuleIDs(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "TestAlbum"},
+		Covers: []CoverFileInput{
+			{FileName: "folder.jpg", Info: CoverInfo{Width: 600, Height: 600, SizeBytes: 1000}},
+			{FileName: "cover.jpg", Info: CoverInfo{Width: 3000, Height: 3000, SizeBytes: 5000}},
+		},
+		Tracks: []TrackInput{
+			{
+				FileName: "01:bad.flac", Ext: ".flac", SizeBytes: 100, SHA256: strings.Repeat("a", 64),
+				Tags:        core.Tags{Title: "A", Artist: "Singer", Album: "Alb1", Track: "1"},
+				HasRawTrack: true, RawTrackNum: 1, RawTrackTotal: 0,
+				EmbeddedCovers: []CoverInfo{{Width: 1200, Height: 1200, Progressive: true, PixelFormat: "yuvj444p"}},
+			},
+			{
+				FileName: "02.flac", Ext: ".flac", SizeBytes: 100, SHA256: strings.Repeat("b", 64),
+				Tags:        core.Tags{Title: "B", Artist: "Singer", Album: "Alb2", Track: "2", TrackTotal: "2"},
+				HasRawTrack: true, RawTrackNum: 2, RawTrackTotal: 2,
+				DecodeError: "corrupt frame",
+			},
+		},
+		Entries: []EntryInput{
+			{FileName: ".DS_Store", IsRegular: true},
+			{FileName: "01:bad.lrc", IsRegular: true},
+			{FileName: "orphan.lrc", IsRegular: true},
+			{FileName: "lyrics.zip", IsRegular: true},
+			{FileName: "album.cue", IsRegular: true},
+			{FileName: "link.flac", IsSymlink: true},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.SanitizeFileName = func(name string, maxBytes int) (string, bool, []string) {
+		if strings.Contains(name, ":") {
+			return strings.ReplaceAll(name, ":", "_"), true, []string{"illegal_chars"}
+		}
+		return name, false, nil
+	}
+
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, []string{".DS_Store"}, nil, []AlbumInput{alb}, cfg, map[string]string{"rawmeta": "builtin/v1"}, "2026-12-27T00:00:00Z")
+	if rep.SchemaVersion != SchemaVersion {
+		t.Fatalf("schema_version = %q", rep.SchemaVersion)
+	}
+	fs := rep.Albums[0].Findings
+	for _, want := range []string{
+		RuleSystemJunk, RuleFileNameSanitize, RuleFillTotals, RuleDedupCovers,
+		RuleResizeCover, RuleYUVJ444PInfo, RuleSidecarLRC, RuleBookletAttach,
+		RuleAudioCorrupt, RuleMissingMetadata, RuleTagConflict, RuleUnknownFile, RuleUnsafeOrCollide,
+	} {
+		if _, ok := hasRule(fs, want); !ok {
+			t.Errorf("missing expected rule %s in findings: %+v", want, fs)
+		}
+	}
+	// Verify .lrc goes beside track, NOT Booklet/.
+	if f, ok := hasRule(fs, RuleSidecarLRC); !ok || f.SuggestedFix["destination"] != "same_dir_as_track" {
+		t.Fatalf("H-008 finding wrong: %+v", f)
+	}
+	// Verify Booklet/ attachment is lyrics.zip.
+	if f, ok := hasRule(fs, RuleBookletAttach); !ok || !strings.HasPrefix(f.SuggestedFix["destination"], "Booklet/") {
+		t.Fatalf("H-009 finding wrong: %+v", f)
+	}
+}
+
+func TestExtractCoverAndSingleFileImageAndGap(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "APEAlbum"},
+		Tracks: []TrackInput{
+			{
+				FileName: "full.ape", Ext: ".ape", SizeBytes: 500, SHA256: strings.Repeat("c", 64),
+				Tags:           core.Tags{Title: "Full", Artist: "A", Album: "B", Date: "2020", AlbumArtist: "A", Track: "1", TrackTotal: "10"},
+				EmbeddedCovers: []CoverInfo{{Width: 500, Height: 500}},
+			},
+		},
+		Entries: []EntryInput{
+			{FileName: "full.cue", IsRegular: true},
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{alb}, DefaultConfig(), nil, "2026-12-27T00:00:00Z")
+	fs := rep.Albums[0].Findings
+	for _, want := range []string{RuleExtractCover, RuleSingleFileImage, RuleTrackSequenceGap} {
+		if _, ok := hasRule(fs, want); !ok {
+			t.Errorf("missing expected rule %s in %+v", want, fs)
+		}
+	}
+}
+
+func TestAlbumFingerprintSensitiveToChanges(t *testing.T) {
+	base := []TrackInput{
+		{FileName: "01.flac", RelPath: "01.flac", SizeBytes: 100, SHA256: "aaa"},
+		{FileName: "02.flac", RelPath: "02.flac", SizeBytes: 200, SHA256: "bbb"},
+	}
+	reordered := []TrackInput{base[1], base[0]}
+	if ComputeAlbumFingerprint(base) != ComputeAlbumFingerprint(reordered) {
+		t.Fatal("fingerprint must be order-independent")
+	}
+	modified := []TrackInput{
+		{FileName: "01.flac", RelPath: "01.flac", SizeBytes: 100, SHA256: "ccc"},
+		base[1],
+	}
+	if ComputeAlbumFingerprint(base) == ComputeAlbumFingerprint(modified) {
+		t.Fatal("fingerprint did not change when file SHA-256 changed")
+	}
+	renamed := []TrackInput{
+		{FileName: "01_new.flac", RelPath: "01_new.flac", SizeBytes: 100, SHA256: "aaa"},
+		base[1],
+	}
+	if ComputeAlbumFingerprint(base) == ComputeAlbumFingerprint(renamed) {
+		t.Fatal("fingerprint did not change when file name changed")
+	}
+}
