@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ var doctorCoverNames = map[string]bool{
 	"large_cover.jpg": true, "large_cover.jpeg": true, "large_cover.png": true,
 	"front.jpg": true, "front.jpeg": true, "front.png": true,
 }
+
+var discSubdirPattern = regexp.MustCompile(`^Disc [0-9]{2}$`)
 
 // albumLookupClient is the read-only external lookup interface used by doctor.
 type albumLookupClient interface {
@@ -213,13 +216,17 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 		return nil, nil, nil, nil, fmt.Errorf("read directory %q: %w", opts.Dir, err)
 	}
 	hasDirectAudio := false
+	hasDiscSubdir := false
 	for _, e := range entries {
 		if e.Type().IsRegular() && doctorAudioExts[strings.ToLower(filepath.Ext(e.Name()))] {
 			hasDirectAudio = true
 			break
 		}
+		if e.IsDir() && e.Type()&os.ModeSymlink == 0 && discSubdirPattern.MatchString(e.Name()) {
+			hasDiscSubdir = true
+		}
 	}
-	if hasDirectAudio {
+	if hasDirectAudio || hasDiscSubdir {
 		alb, q, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
 			return nil, nil, nil, nil, aerr
@@ -274,6 +281,12 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 	albumArtistCounts := map[string]int{}
 	artistCounts := map[string]int{}
 
+	type scanItem struct {
+		name string
+		rel  string
+		full string
+	}
+	var queue []scanItem
 	for _, e := range entries {
 		name := e.Name()
 		full := filepath.Join(dir, name)
@@ -287,22 +300,54 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			continue
 		}
 		if li.IsDir() {
+			if discSubdirPattern.MatchString(name) {
+				subEntries, serr := os.ReadDir(full)
+				if serr == nil {
+					for _, se := range subEntries {
+						sName := se.Name()
+						sRel := name + "/" + sName
+						sFull := filepath.Join(full, sName)
+						queue = append(queue, scanItem{name: sName, rel: sRel, full: sFull})
+					}
+					continue
+				}
+			}
 			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsDir: true})
 			continue
 		}
+		queue = append(queue, scanItem{name: name, rel: name, full: full})
+	}
+
+	for _, it := range queue {
+		name := it.name
+		rel := it.rel
+		full := it.full
+		li, lerr := os.Lstat(full)
+		if lerr != nil {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel})
+			continue
+		}
+		if li.Mode()&os.ModeSymlink != 0 {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsSymlink: true})
+			continue
+		}
+		if li.IsDir() {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsDir: true})
+			continue
+		}
 		if !li.Mode().IsRegular() {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name})
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel})
 			continue
 		}
 		if hygiene.IsSystemJunk(name) {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsRegular: true, SizeBytes: li.Size()})
 			continue
 		}
 		if doctorCoverNames[strings.ToLower(name)] {
 			cov, _ := rawmeta.InspectImageFile(full)
 			alb.Covers = append(alb.Covers, hygiene.CoverFileInput{
 				FileName: name,
-				RelPath:  name,
+				RelPath:  rel,
 				Info: hygiene.CoverInfo{
 					MIMEType:    cov.MIMEType,
 					Width:       cov.Width,
@@ -316,7 +361,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 		ext := strings.ToLower(filepath.Ext(name))
 		if !doctorAudioExts[ext] {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsRegular: true, SizeBytes: li.Size()})
 			continue
 		}
 
@@ -327,7 +372,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 		tr := hygiene.TrackInput{
 			FileName:  name,
-			RelPath:   name,
+			RelPath:   rel,
 			Ext:       ext,
 			SizeBytes: li.Size(),
 			SHA256:    sha,
