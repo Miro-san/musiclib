@@ -696,6 +696,10 @@ func stageAndCleanAlbum(
 		}
 		var normCover []byte
 		if tr.ResizeEmbedCover {
+			// Older plans predate the multiple-picture guard.
+			if len(origRM.EmbeddedCovers) != 1 {
+				return nil, fmt.Errorf("refusing ambiguous embedded artwork replacement: %s", tr.SourceRelPath)
+			}
 			rawCov, _, cerr := rawmeta.ExtractFirstCover(dstPath)
 			if cerr == nil {
 				resized, changed, rerr := tagger.NormalizeEmbeddedCover(rawCov, plan.MaxEmbedCoverPx)

@@ -140,3 +140,24 @@ func TestBuildPlanSingleMultiCompilationAndYearUnknown(t *testing.T) {
 		}
 	})
 }
+
+func TestNeverFlattenMultipleEmbeddedPictures(t *testing.T) {
+	for _, ext := range []string{".mp3", ".flac", ".m4a"} {
+		t.Run(ext, func(t *testing.T) {
+			alb := hygiene.AlbumInput{
+				AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "album"},
+				Tracks: []hygiene.TrackInput{{FileName: "01" + ext, RelPath: "01" + ext, Ext: ext, SizeBytes: 100, SHA256: "abc",
+					Tags:           core.Tags{Title: "Track", Artist: "Artist", AlbumArtist: "Artist", Album: "Album", Date: "2020", Track: "1", TrackTotal: "1"},
+					EmbeddedCovers: []hygiene.CoverInfo{{Width: 1200, Height: 1200}, {Width: 500, Height: 500}},
+				}},
+			}
+			plan, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/album", alb)}, BuildOptions{ArchiveRootID: "library", ArchiveRootDir: "/library", Config: hygiene.DefaultConfig()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Status != PlanStatusBlocked || !strings.Contains(strings.Join(plan.Albums[0].Blockers, " "), "多张内嵌图片") {
+				t.Fatalf("unsafe picture rewrite allowed: %s %v", plan.Status, plan.Albums[0].Blockers)
+			}
+		})
+	}
+}

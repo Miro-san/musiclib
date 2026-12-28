@@ -448,6 +448,11 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, ov DecisionOve
 			}
 		}
 
+		// Current writers replace all picture frames. Preserve backs, labels
+		// and booklet scans by refusing a lossy multi-picture rewrite.
+		if resizeEmbed && len(tr.EmbeddedCovers) > 1 {
+			ap.Blockers = append(ap.Blockers, fmt.Sprintf("%s 含多张内嵌图片，当前无法逐张保留图种和顺序，已停止改写", tr.FileName))
+		}
 		ap.Tracks = append(ap.Tracks, TrackPlan{
 			SourceFileName:      tr.FileName,
 			SourceRelPath:       firstNonEmpty(tr.RelPath, tr.FileName),
