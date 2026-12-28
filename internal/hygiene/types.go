@@ -36,6 +36,7 @@ const (
 	RuleSidecarLRC       = "H-008"
 	RuleBookletAttach    = "H-009"
 	RuleFLACTrailingData = "H-010"
+	RuleMetadataJunk     = "H-011"
 
 	RuleAudioCorrupt     = "H-101"
 	RuleTrackSequenceGap = "H-102"
@@ -45,6 +46,7 @@ const (
 	RuleUnknownFile      = "H-106"
 	RuleUnsafeOrCollide  = "H-107"
 	RuleSuspectQuality   = "H-108"
+	RulePrivacyMetadata  = "H-109"
 )
 
 // LogicalRef identifies a path relative to a configured logical storage root.
@@ -82,6 +84,13 @@ func ConfigHash(cfg Config) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// JunkTagMatch describes one deterministic Tier-2 metadata junk tag (H-011).
+type JunkTagMatch struct {
+	RawKey   string `json:"raw_key"`
+	Category string `json:"category"` // platform_drm_watermark | platform_scraper_id | promo_ad | ripper_signature | malformed_empty
+	Reason   string `json:"reason"`
+}
+
 // CoverInfo summarizes an embedded or external cover image.
 type CoverInfo struct {
 	MIMEType    string `json:"mime_type,omitempty"`
@@ -109,13 +118,16 @@ type TrackInput struct {
 	Compilation         bool
 	StreamInfoMD5       string
 	RawDetail           string
+	RawTags             map[string]string
+	PrivacyAtoms        []string
 	EmbeddedCovers      []CoverInfo
 	ProbeError          string
 	FormatMismatchError string
 	DecodeError         string
 	FLACCheckError      string
-	// FLACTrailingData is set ONLY after decoded raw PCM MD5 has been verified
-	// bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
+	// FLACLeadingTag / FLACTrailingData are set ONLY after decoded raw PCM MD5
+	// has been verified bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
+	FLACLeadingTag     string
 	FLACTrailingData   string
 	FLACTrailingDetail string
 	// Quality* fields record lossless authenticity anomalies (H-108).

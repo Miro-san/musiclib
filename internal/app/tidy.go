@@ -203,6 +203,18 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, opts.JSON, "STATE_READ_FAILED", err.Error(), "", ExitRuntime)
 	}
 
+	// Startup crash-recovery auto-resume: reconcile any incomplete prior job
+	// before scanning new work so interrupted FILE_COMMITTING/FILE_COMMITTED
+	// albums finish idempotently without re-publishing files.
+	if resumedMsgs, rerr := reconcileInterruptedJob(ctx, opts, walPath, regPath, &reg); rerr != nil {
+		return writeCLIError(stderr, opts.JSON, "RESUME_FAILED", rerr.Error(),
+			"检查暂存区与状态目录下的 WAL 日志后重试", ExitRuntime)
+	} else if !opts.JSON {
+		for _, m := range resumedMsgs {
+			fmt.Fprintln(stdout, m)
+		}
+	}
+
 	// Scan source directory read-only (reuses doctor's scanner).
 	docOpts := DoctorOptions{
 		Dir:         opts.Dir,
@@ -264,18 +276,11 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		time.Now().UTC().Format(time.RFC3339),
 	)
 
-	if rep.Summary.Errors > 0 {
-		if !opts.JSON {
-			fmt.Fprint(stdout, RenderDoctorReport(rep, opts.Verbose))
-		}
-		return writeCLIError(stderr, opts.JSON, "RED_LIGHT_BLOCKED",
-			fmt.Sprintf("发现 %d 项红灯问题，已阻断 tidy 整理", rep.Summary.Errors),
-			"请先处理红灯文件后重试", ExitValidation)
-	}
-
-	// Build per-album context and skip already-processed unchanged fingerprints.
+	// Build per-album context: isolate red-light albums per album (do not block
+	// healthy albums in the same batch) and skip already-processed unchanged fingerprints.
 	isSingleAlbum := len(albumInputs) == 1 && filepath.Base(filepath.Clean(opts.Dir)) == albumInputs[0].AlbumRef.RelPath
 	contexts := make([]tidyAlbumContext, 0, len(albumInputs))
+	redLightAlbums := 0
 	for i, alb := range albumInputs {
 		srcDir := filepath.Join(opts.Dir, filepath.FromSlash(alb.AlbumRef.RelPath))
 		if isSingleAlbum {
@@ -293,7 +298,18 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			origTags:     map[string]map[string]string{},
 			origAtoms:    map[string][]string{},
 		}
-		if prev, ok := reg.ByFingerprint[fp]; ok {
+		hasRedLight := false
+		for _, f := range rep.Albums[i].Findings {
+			if f.Severity == hygiene.SeverityError {
+				hasRedLight = true
+				break
+			}
+		}
+		if hasRedLight {
+			redLightAlbums++
+			tc.skip = true
+			tc.skipReason = "发现红灯问题（已隔离跳过，请先人工处理）"
+		} else if prev, ok := reg.ByFingerprint[fp]; ok {
 			tc.skip = true
 			tc.skipReason = "已整理过（指纹完全一致，自动跳过）-> " + prev.DestRef.RelPath
 		}
@@ -307,7 +323,9 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				dateCounts[core.ExtractYear(d)]++
 			}
 			full := filepath.Join(srcDir, tr.FileName)
-			if pr, perr := prober.Probe(ctx, full); perr == nil {
+			if len(tr.RawTags) > 0 {
+				tc.origTags[tr.FileName] = tr.RawTags
+			} else if pr, perr := prober.Probe(ctx, full); perr == nil {
 				tc.origTags[tr.FileName] = pr.RawTags
 			}
 			if rm, rerr := rawmeta.ReadFile(full); rerr == nil {
@@ -316,7 +334,7 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					tc.trailingBPS = rm.BitsPerSample
 				}
 			}
-			if tr.FLACTrailingData != "" {
+			if tr.FLACTrailingData != "" || tr.FLACLeadingTag != "" {
 				tc.hasTrailing = true
 			}
 			for _, cov := range tr.EmbeddedCovers {
@@ -347,7 +365,7 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			tc.coverAction = "none"
 		}
 
-		// Apple unique match eligibility for P1-1 bulk release confirmation.
+		// Unique unambiguous external match eligibility for P1-1 bulk release confirmation.
 		if alb.Lookup != nil && alb.Lookup.Status == lookup.StatusUnique && alb.Lookup.TrackCount == len(alb.Tracks) {
 			tc.appleEligible = true
 		}
@@ -372,6 +390,14 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	if activeCount == 0 {
+		if redLightAlbums > 0 {
+			if !opts.JSON {
+				fmt.Fprint(stdout, RenderDoctorReport(rep, opts.Verbose))
+			}
+			return writeCLIError(stderr, opts.JSON, "RED_LIGHT_BLOCKED",
+				fmt.Sprintf("发现 %d 张专辑存在红灯问题，已阻断 tidy 整理", redLightAlbums),
+				"请先处理红灯文件后重试", ExitValidation)
+		}
 		if !opts.JSON {
 			fmt.Fprintln(stdout, "所有专辑均已整理过且内容未变化，无需重复处理。")
 		}
@@ -393,18 +419,34 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				}
 				continue
 			}
+			// Show concise 1-line summary of auto-clean actions (H-010 / H-011).
+			if !opts.JSON {
+				var autoNotes []string
+				for _, f := range tc.albumReport.Findings {
+					if f.RuleID == hygiene.RuleFLACTrailingData {
+						autoNotes = append(autoNotes, "清理非标准容器附加数据")
+					}
+					if f.RuleID == hygiene.RuleMetadataJunk {
+						autoNotes = append(autoNotes, "清理平台/抓取垃圾标签（写入审计清单）")
+					}
+				}
+				if len(autoNotes) > 0 {
+					fmt.Fprintf(stdout, "  ↻ [%s] 将自动：%s\n", CleanText(tc.albumInput.AlbumRef.RelPath), strings.Join(autoNotes, "；"))
+				}
+			}
 			// Prompt user only when album-level year or album_artist is missing (H-103).
 			if tc.year == "" || tc.artistName == "" {
-				sugArt, sugYear := "", ""
+				sugArt, sugYear, pLabel := "", "", "Apple"
 				if tc.albumInput.Lookup != nil && tc.albumInput.Lookup.Status == lookup.StatusUnique {
+					pLabel = providerDisplayName(tc.albumInput.Lookup.Provider)
 					sugArt = tc.albumInput.Lookup.ArtistName
 					if tc.albumInput.Lookup.ReleaseYear > 0 {
 						sugYear = strconv.Itoa(tc.albumInput.Lookup.ReleaseYear)
 					}
 				}
 				if sugArt != "" || sugYear != "" {
-					fmt.Fprintf(stdout, "\n  [%s] 缺专辑信息，建议值：专辑艺人=%s  年份=%s（来源：Apple，待确认版次）\n",
-						CleanText(tc.albumInput.AlbumRef.RelPath), orDash(sugArt), orDash(sugYear))
+					fmt.Fprintf(stdout, "\n  [%s] 缺专辑信息，建议值：专辑艺人=%s  年份=%s（来源：%s，待确认版次）\n",
+						CleanText(tc.albumInput.AlbumRef.RelPath), orDash(sugArt), orDash(sugYear), pLabel)
 					fmt.Fprint(stdout, "  → 采纳建议值？[回车=是 / s=留空跳过] ")
 					ans := readLineTrim(reader)
 					if ans == "" || strings.EqualFold(ans, "y") {
@@ -413,6 +455,21 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 						}
 						if tc.year == "" {
 							tc.year = sugYear
+						}
+					}
+				} else {
+					fmt.Fprintf(stdout, "\n  [%s] 缺专辑信息（无匹配结果），可手动补填：\n",
+						CleanText(tc.albumInput.AlbumRef.RelPath))
+					if tc.artistName == "" {
+						fmt.Fprint(stdout, "  → 专辑艺人 [回车跳过] ")
+						if v := readLineTrim(reader); v != "" {
+							tc.artistName = v
+						}
+					}
+					if tc.year == "" {
+						fmt.Fprint(stdout, "  → 发行年份 [回车留空] ")
+						if v := readLineTrim(reader); v != "" {
+							tc.year = v
 						}
 					}
 				}
@@ -466,15 +523,26 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 
-		// P1-1: optional bulk Apple release confirmation ONLY for unique unambiguous matches.
+		// P1-1: optional bulk release confirmation ONLY for unique unambiguous matches.
 		var eligibleIdxs []int
+		providerSet := map[string]bool{}
 		for i, tc := range contexts {
 			if !tc.skip && tc.appleEligible && tc.claimStatus == ClaimCollectedDigital {
 				eligibleIdxs = append(eligibleIdxs, i)
+				p := "Apple"
+				if tc.albumInput.Lookup != nil {
+					p = providerDisplayName(tc.albumInput.Lookup.Provider)
+				}
+				providerSet[p] = true
 			}
 		}
 		if len(eligibleIdxs) > 0 {
-			fmt.Fprintf(stdout, "\n版次确认（可选）：这 %d 张的版次信息采用 Apple 的匹配结果作为确认依据？\n", len(eligibleIdxs))
+			var pNames []string
+			for p := range providerSet {
+				pNames = append(pNames, p)
+			}
+			sort.Strings(pNames)
+			fmt.Fprintf(stdout, "\n版次确认（可选）：这 %d 张的版次信息采用 %s 的匹配结果作为确认依据？\n", len(eligibleIdxs), strings.Join(pNames, " / "))
 			fmt.Fprint(stdout, "  [回车=确认 / n=先不确认] ")
 			ans := readLineTrim(reader)
 			if ans == "" || strings.EqualFold(ans, "y") {
@@ -560,6 +628,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	_ = writeFileAtomicReplace(filepath.Join(opts.StateDir, "last-plan.json"), append(planBytes, '\n'))
 
 	// Execute each active album through the WAL state machine.
+	planByIdx := make(map[int]TidyAlbumPlan, len(plan.Albums))
+	for _, ap := range plan.Albums {
+		planByIdx[ap.Index] = ap
+	}
 	type albumSummary struct {
 		DestRel     string `json:"dest_rel"`
 		ClaimStatus string `json:"claim_status"`
@@ -571,7 +643,7 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if tc.skip {
 			continue
 		}
-		ap := plan.Albums[i]
+		ap := planByIdx[tc.albumIdx]
 		stageAlbumDir := filepath.Join(jobStageDir, fmt.Sprintf("album-%03d", tc.albumIdx))
 		destAlbumDir := filepath.Join(opts.LibraryRoot, filepath.FromSlash(tc.layout.AlbumDirRel))
 
@@ -595,7 +667,7 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		_ = appendWALEvent(walPath, TidyWALEvent{
 			JobID: plan.JobID, RequestHash: plan.RequestHash, AlbumIdx: tc.albumIdx,
 			Step: "stage", Phase: "done", State: TidyStateVerified,
-			Detail: fmt.Sprintf("files=%d", len(manifest.Files)),
+			Detail: fmt.Sprintf("files=%d cleaned_tags=%d", len(manifest.Files), len(manifest.CleanedTags)),
 		})
 
 		// FILE_COMMITTING: whole-album atomic non-replacing rename.
@@ -736,6 +808,7 @@ func stageAndVerifyAlbum(
 	}
 
 	var manifestFiles []TidyManifestFile
+	var cleanedTags []TidyCleanedTag
 	for _, fp := range tc.layout.Files {
 		dst := stageDest(fp.DestRel)
 		switch fp.Kind {
@@ -774,20 +847,45 @@ func stageAndVerifyAlbum(
 			}
 			rmBefore, _ := rawmeta.ReadFile(src)
 
-			// Clean trailing QQ watermark if verified bit-perfect (H-010) and tools exist; otherwise exact copy.
-			if ext == ".flac" && tr.FLACTrailingData != "" && flacBin != "" && metaflacBin != "" {
+			// Compute planned Tier-2 metadata junk deletions (H-011) deterministically.
+			origRaw := tc.origTags[fp.SourceName]
+			junkMatches := hygiene.ClassifyJunkTags(origRaw)
+			var plannedDeleteKeys []string
+			plannedDelLower := map[string]bool{}
+			for _, jm := range junkMatches {
+				lk := strings.ToLower(strings.TrimSpace(jm.RawKey))
+				if lk == "" || plannedDelLower[lk] {
+					continue
+				}
+				plannedDelLower[lk] = true
+				plannedDeleteKeys = append(plannedDeleteKeys, jm.RawKey)
+				cleanedTags = append(cleanedTags, TidyCleanedTag{
+					File:          fp.SourceName,
+					Key:           jm.RawKey,
+					Category:      jm.Category,
+					OriginalValue: origRaw[jm.RawKey],
+				})
+			}
+
+			// Clean non-standard FLAC leading/trailing container data (H-010) + H-011 junk tags together.
+			cleanedContainer := false
+			if ext == ".flac" && (tr.FLACLeadingTag != "" || tr.FLACTrailingData != "") && flacBin != "" && metaflacBin != "" {
 				bps := metaedit.ParseBitsOrDefault(rmBefore.BitsPerSample)
-				if err := metaedit.CleanFLACTrailingData(ctx, ffRunner.Binary(), flacBin, metaflacBin, src, dst, bps); err != nil {
+				if err := metaedit.CleanFLACContainer(ctx, ffRunner.Binary(), flacBin, metaflacBin, src, dst, bps, plannedDeleteKeys); err != nil {
 					return TidyManifest{}, err
 				}
+				cleanedContainer = true
 			} else {
 				if err := metaedit.CopyFileExclusive(src, dst); err != nil {
 					return TidyManifest{}, err
 				}
 			}
 
-			// Compute minimal tag edits (only fill missing totals / approved album-level fields).
+			// Compute minimal tag edits (only fill missing totals / approved album-level fields / planned H-011 deletions).
 			edits := metaedit.TagEdits{}
+			if !cleanedContainer && len(plannedDeleteKeys) > 0 {
+				edits.DeleteTags = plannedDeleteKeys
+			}
 			if tr.Tags.AlbumArtist == "" && tc.artistName != "" {
 				edits.AlbumArtist = tc.artistName
 			}
@@ -858,12 +956,14 @@ func stageAndVerifyAlbum(
 
 			// Verify Gate 2: FLAC STREAMINFO MD5 unchanged + flac -t.
 			flacMD5 := ""
+			var rmAfter rawmeta.Info
 			if ext == ".flac" {
-				rmAfter, rerr := rawmeta.ReadFile(dst)
+				var rerr error
+				rmAfter, rerr = rawmeta.ReadFile(dst)
 				if rerr != nil {
 					return TidyManifest{}, fmt.Errorf("verify Gate 2 readback failed for %s: %w", fp.SourceName, rerr)
 				}
-				if rmBefore.StreamInfoMD5 != "" && rmAfter.StreamInfoMD5 != rmBefore.StreamInfoMD5 {
+				if rmBefore.StreamInfoMD5 != "" && rmBefore.StreamInfoMD5 != "00000000000000000000000000000000" && rmAfter.StreamInfoMD5 != rmBefore.StreamInfoMD5 {
 					return TidyManifest{}, fmt.Errorf("verify Gate 2 FAILED: FLAC STREAMINFO MD5 changed for %s", fp.SourceName)
 				}
 				flacMD5 = rmAfter.StreamInfoMD5
@@ -872,32 +972,50 @@ func stageAndVerifyAlbum(
 				}
 			}
 
-			// Verify Gate 3: zero lost original tags and custom MP4 ---- atoms.
-			if origRaw := tc.origTags[fp.SourceName]; len(origRaw) > 0 {
+			// Verify Gate 3 (bidirectional): planned H-011 deletions WERE removed
+			// AND zero unplanned original tags or custom MP4 ---- atoms were lost.
+			if len(origRaw) > 0 || len(plannedDelLower) > 0 {
 				afterProbe, perr := prober.Probe(ctx, dst)
 				if perr != nil {
 					return TidyManifest{}, fmt.Errorf("verify Gate 3 probe failed for %s: %w", fp.SourceName, perr)
 				}
 				afterLower := map[string]bool{}
 				for k := range afterProbe.RawTags {
-					afterLower[strings.ToLower(k)] = true
+					afterLower[strings.ToLower(strings.TrimSpace(k))] = true
+				}
+				if ext == ".flac" {
+					for k := range rmAfter.VorbisComments {
+						afterLower[strings.ToLower(strings.TrimSpace(k))] = true
+					}
+				}
+				for delKey := range plannedDelLower {
+					if afterLower[delKey] {
+						return TidyManifest{}, fmt.Errorf("verify Gate 3 FAILED: planned junk tag %q still present in %s", delKey, fp.SourceName)
+					}
 				}
 				for k := range origRaw {
-					if !afterLower[strings.ToLower(k)] {
-						return TidyManifest{}, fmt.Errorf("verify Gate 3 FAILED: lost tag %q in %s", k, fp.SourceName)
+					lk := strings.ToLower(strings.TrimSpace(k))
+					if plannedDelLower[lk] {
+						continue
+					}
+					if !afterLower[lk] {
+						return TidyManifest{}, fmt.Errorf("verify Gate 3 FAILED: unplanned loss of tag %q in %s", k, fp.SourceName)
 					}
 				}
 			}
 			if origAtoms := tc.origAtoms[fp.SourceName]; len(origAtoms) > 0 {
-				rmAfter, rerr := rawmeta.ReadFile(dst)
+				rmAtomAfter, rerr := rawmeta.ReadFile(dst)
 				if rerr != nil {
 					return TidyManifest{}, err
 				}
 				afterSet := map[string]bool{}
-				for _, a := range rmAfter.CustomAtoms {
+				for _, a := range rmAtomAfter.CustomAtoms {
 					afterSet[a] = true
 				}
 				for _, a := range origAtoms {
+					if plannedDelLower[strings.ToLower(a)] {
+						continue
+					}
 					if !afterSet[a] {
 						return TidyManifest{}, fmt.Errorf("verify Gate 3 FAILED: lost custom atom %q in %s", a, fp.SourceName)
 					}
@@ -959,7 +1077,9 @@ func stageAndVerifyAlbum(
 		YearUnknown:      tc.layout.YearUnknown,
 		ApprovedWarnings: tc.approvedWarns,
 		DroppedCovers:    tc.droppedCovers,
+		CleanedTags:      cleanedTags,
 		ConfirmApple:     tc.confirmApple,
+		Provider:         ap.Provider,
 		AppleEvidence:    appleEv,
 		ArtistName:       tc.layout.AlbumArtist,
 		AlbumTitle:       tc.albumTitle,
@@ -1014,8 +1134,11 @@ func verifyStagedCopyWithDoctor(ctx context.Context, stageAlbumDir string, maxCo
 			tr.ProbeError = perr.Error()
 		} else {
 			tr.Tags = core.NormalizeTags(pr.RawTags)
+			tr.RawTags = mergeRawTags(pr.RawTags, nil)
 		}
-		if rm, rerr := rawmeta.ReadFile(p); rerr == nil {
+		var rm rawmeta.Info
+		if r, rerr := rawmeta.ReadFile(p); rerr == nil {
+			rm = r
 			tr.HasRawTrack = rm.HasTrackAtom
 			tr.RawTrackNum = rm.TrackNumber
 			tr.RawTrackTotal = rm.TrackTotal
@@ -1024,6 +1147,10 @@ func verifyStagedCopyWithDoctor(ctx context.Context, stageAlbumDir string, maxCo
 			tr.RawDiscTotal = rm.DiscTotal
 			tr.Compilation = rm.Compilation
 			tr.StreamInfoMD5 = rm.StreamInfoMD5
+			tr.PrivacyAtoms = rm.PrivacyAtoms
+			if len(rm.VorbisComments) > 0 {
+				tr.RawTags = mergeRawTags(tr.RawTags, rm.VorbisComments)
+			}
 			for _, c := range rm.EmbeddedCovers {
 				tr.EmbeddedCovers = append(tr.EmbeddedCovers, hygiene.CoverInfo{
 					MIMEType: c.MIMEType, Width: c.Width, Height: c.Height, SizeBytes: c.SizeBytes, Progressive: c.Progressive, PixelFormat: c.PixelFormat,
@@ -1031,7 +1158,29 @@ func verifyStagedCopyWithDoctor(ctx context.Context, stageAlbumDir string, maxCo
 			}
 		}
 		if derr := ffRunner.DecodeCheck(ctx, p); derr != nil {
-			tr.DecodeError = derr.Error()
+			if marker, ok := verifyFLACBitPerfect(ctx, ffRunner, ext, p, rm); ok {
+				tr.FLACLeadingTag = rm.LeadingTag
+				tr.FLACTrailingData = marker
+				tr.FLACTrailingDetail = derr.Error()
+			} else {
+				tr.DecodeError = derr.Error()
+			}
+		}
+		if ext == ".flac" && tr.DecodeError == "" && tr.FLACTrailingData == "" {
+			if ferr := ffmpeg.CheckFLAC(ctx, p); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
+				if marker, ok := verifyFLACBitPerfect(ctx, ffRunner, ext, p, rm); ok {
+					tr.FLACLeadingTag = rm.LeadingTag
+					tr.FLACTrailingData = marker
+					tr.FLACTrailingDetail = ferr.Error()
+				} else {
+					tr.FLACCheckError = ferr.Error()
+				}
+			}
+		}
+		if ext == ".flac" && rm.LeadingTag != "" && tr.DecodeError == "" && tr.FLACCheckError == "" && tr.FLACLeadingTag == "" {
+			if _, ok := verifyFLACBitPerfect(ctx, ffRunner, ext, p, rm); ok {
+				tr.FLACLeadingTag = rm.LeadingTag
+			}
 		}
 		tracks = append(tracks, tr)
 		return nil
@@ -1131,14 +1280,18 @@ func commitTidyAlbumToLedger(ctx context.Context, svc *LedgerService, reqHash st
 		releaseStatus = res.Value.Status
 	}
 
-	// 3. Record Apple evidence if present.
+	// 3. Record external lookup evidence if present.
+	provider := strings.TrimSpace(ap.Provider)
+	if provider == "" {
+		provider = lookup.ProviderApple
+	}
 	evID := ""
 	if ap.AppleEvidence != "" {
 		evRes, eerr := svc.RecordEvidence(ctx, RecordEvidenceRequest{
-			IdempotencyKey: tidyIdemKey(reqHash, ap.Index, "evidence:apple"),
+			IdempotencyKey: tidyIdemKey(reqHash, ap.Index, "evidence:"+provider),
 			EntityType:     "release",
 			EntityID:       releaseID,
-			Provider:       "apple",
+			Provider:       provider,
 			PayloadJSON:    ap.AppleEvidence,
 		})
 		if eerr != nil {
@@ -1147,12 +1300,12 @@ func commitTidyAlbumToLedger(ctx context.Context, svc *LedgerService, reqHash st
 		evID = evRes.Value.ID
 	}
 
-	// 4. P1-1 explicit owner confirmation using Apple evidence.
+	// 4. P1-1 explicit owner confirmation using accepted external lookup evidence.
 	if ap.ConfirmApple && ap.AppleEvidence != "" && releaseStatus == core.ReleasePendingConfirmation {
 		if _, cerr := svc.ConfirmRelease(ctx, ConfirmReleaseRequest{
 			IdempotencyKey:   tidyIdemKey(reqHash, ap.Index, "release_confirm"),
 			ReleaseID:        releaseID,
-			Reason:           "tidy: owner accepted apple match",
+			Reason:           "tidy: owner accepted " + provider + " match",
 			EvidenceJSON:     ap.AppleEvidence,
 			DecidedBy:        "owner",
 			SourceMetadataID: evID,
@@ -1252,8 +1405,10 @@ func buildTidyJobPlan(opts TidyOptions, cfg hygiene.Config, toolVersions map[str
 			continue
 		}
 		appleEv := ""
+		provider := ""
 		if tc.confirmApple && tc.albumInput.Lookup != nil {
 			appleEv = tc.albumInput.Lookup.EvidenceJSON
+			provider = tc.albumInput.Lookup.Provider
 		}
 		plan.Albums = append(plan.Albums, TidyAlbumPlan{
 			Index:            tc.albumIdx,
@@ -1270,6 +1425,7 @@ func buildTidyJobPlan(opts TidyOptions, cfg hygiene.Config, toolVersions map[str
 			ClaimStatus:      tc.claimStatus,
 			RipOfItemID:      tc.ripOfItemID,
 			ConfirmApple:     tc.confirmApple,
+			Provider:         provider,
 			AppleEvidence:    appleEv,
 			ApprovedWarnings: tc.approvedWarns,
 			TrackCount:       len(tc.albumInput.Tracks),
@@ -1376,4 +1532,119 @@ func stemName(name string) string {
 		return name
 	}
 	return name[:dot]
+}
+
+// reconcileInterruptedJob replays the WAL and last-plan.json to recover
+// albums left in STAGING / VERIFIED / FILE_COMMITTING / FILE_COMMITTED /
+// LEDGER_COMMITTING after a crash or power loss.
+func reconcileInterruptedJob(ctx context.Context, opts TidyOptions, walPath, regPath string, reg *processedRegistry) ([]string, error) {
+	planPath := filepath.Join(opts.StateDir, "last-plan.json")
+	b, err := os.ReadFile(planPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var lastPlan TidyJobPlan
+	if err := json.Unmarshal(b, &lastPlan); err != nil || lastPlan.JobID == "" {
+		return nil, nil
+	}
+	states, err := loadWALAlbumStates(walPath)
+	if err != nil {
+		return nil, err
+	}
+	var messages []string
+	var ledgerSvc *LedgerService
+	var closeDB func()
+	defer func() {
+		if closeDB != nil {
+			closeDB()
+		}
+	}()
+
+	for _, ap := range lastPlan.Albums {
+		st := states[ap.Index]
+		switch st {
+		case "", TidyStateCompleted, TidyStateAborted, TidyStateFailed:
+			continue
+		case TidyStateStaging, TidyStateVerified:
+			stageDir := filepath.Join(opts.StagingRoot, lastPlan.JobID, fmt.Sprintf("album-%03d", ap.Index))
+			_ = os.RemoveAll(stageDir)
+			_ = appendWALEvent(walPath, TidyWALEvent{
+				JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+				Step: "recover", Phase: "done", State: TidyStateAborted,
+				Detail: "cleaned incomplete staging directory from " + st,
+			})
+			continue
+		case TidyStateFileCommitting:
+			destManifestPath := filepath.Join(opts.LibraryRoot, filepath.FromSlash(ap.DestDirRel), "tidy-manifest.json")
+			mb, merr := os.ReadFile(destManifestPath)
+			var m TidyManifest
+			if merr == nil && json.Unmarshal(mb, &m) == nil && m.JobID == lastPlan.JobID && m.RequestHash == lastPlan.RequestHash {
+				_ = appendWALEvent(walPath, TidyWALEvent{
+					JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+					Step: "recover", Phase: "done", State: TidyStateFileCommitted, DestRef: &ap.DestRef,
+					Detail: "confirmed atomic publish completed via tidy-manifest.json",
+				})
+				// Fall through to ledger commit and processed registry update.
+			} else {
+				stageDir := filepath.Join(opts.StagingRoot, lastPlan.JobID, fmt.Sprintf("album-%03d", ap.Index))
+				_ = os.RemoveAll(stageDir)
+				_ = appendWALEvent(walPath, TidyWALEvent{
+					JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+					Step: "recover", Phase: "done", State: TidyStateAborted,
+					Detail: "file publish did not complete; aborted cleanly",
+				})
+				continue
+			}
+		case TidyStateFileCommitted, TidyStateLedgerCommitting:
+			// Never re-publish files; proceed directly to idempotent ledger finish.
+		default:
+			continue
+		}
+
+		// Complete idempotent ledger commit if needed.
+		if ap.ClaimStatus == ClaimCollectedDigital && opts.DBPath != "" {
+			if ledgerSvc == nil {
+				svc, cfn, serr := openTidyLedgerService(ctx, opts.DBPath)
+				if serr != nil {
+					return messages, fmt.Errorf("resume open db: %w", serr)
+				}
+				ledgerSvc = svc
+				closeDB = cfn
+			}
+			_ = appendWALEvent(walPath, TidyWALEvent{
+				JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+				Step: "ledger", Phase: "intent", State: TidyStateLedgerCommitting,
+				IdempotencyKey: tidyIdemKey(lastPlan.RequestHash, ap.Index, "item"),
+			})
+			if _, lerr := commitTidyAlbumToLedger(ctx, ledgerSvc, lastPlan.RequestHash, ap); lerr != nil {
+				_ = appendWALEvent(walPath, TidyWALEvent{
+					JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+					Step: "ledger", Phase: "failed", State: TidyStateFailed, Error: lerr.Error(),
+				})
+				return messages, fmt.Errorf("resume ledger commit for %s: %w", ap.DestDirRel, lerr)
+			}
+		}
+
+		reg.ByFingerprint[ap.AlbumFingerprint] = ProcessedRecord{
+			AlbumFingerprint: ap.AlbumFingerprint,
+			SourceRef:        ap.SourceRef,
+			DestRef:          ap.DestRef,
+			JobID:            lastPlan.JobID,
+			ClaimStatus:      ap.ClaimStatus,
+			CompletedAt:      time.Now().UTC().Format(time.RFC3339),
+		}
+		if serr := saveProcessedRegistry(regPath, *reg); serr != nil {
+			return messages, serr
+		}
+		_ = appendWALEvent(walPath, TidyWALEvent{
+			JobID: lastPlan.JobID, RequestHash: lastPlan.RequestHash, AlbumIdx: ap.Index,
+			Step: "complete", Phase: "done", State: TidyStateCompleted, DestRef: &ap.DestRef,
+			Detail: "auto-resumed from WAL",
+		})
+		messages = append(messages, "↻ 已自动续跑并补完上次中断的任务："+CleanText(ap.DestDirRel))
+	}
+	return messages, nil
 }

@@ -68,7 +68,8 @@
 | `H-007` | `info` | 否 | 内嵌封面像素格式为 `yuvj444p`（仅提示，不标红） |
 | `H-008` | `info` | 是 | `.lrc` 同步歌词与对应音频同目录同基名归位 |
 | `H-009` | `info` | 是 | `.pdf`、扫描图、`.log`、非整轨 `.cue`、歌词 `.zip` 归拢至 `Booklet/` |
-| `H-010` | `warn` | 是 | FLAC 尾部存在非标准附加数据/水印（如 `QMCI`/`APETAGEX`），仅在解码原始 PCM MD5 与非零 `STREAMINFO` MD5 **100% 逐字节一致**时判定为可自动清理黄灯；否则一律红灯 `H-101` |
+| `H-010` | `warn` | 是 | FLAC 存在非标准容器附加数据（前置 `ID3v2` 或尾部 `QMCI`/`APETAGEX`/`ID3v1`/`LYRICS3`），仅在解码原始 PCM MD5 与非零 `STREAMINFO` MD5 **100% 逐字节一致**时判定为可自动清理黄灯；否则一律红灯 `H-101` |
+| `H-011` | `warn` | 是 | 元数据三层垃圾治理：Tier 1（核心/溯源/回放增益标签如 `ISRC`/`UPC`/`ITUNESALBUMID`/`SORT_*`/`iTunSMPB`/`REPLAYGAIN_*` 及正规厂牌版权）**永久保护**；Tier 2（平台抓取 ID 如 `QBZ:*`、流媒体/商店水印如 `163 key`/`Sony Select`、广告引流、抓轨署名如 `AM JP Kick`、占位年 `0000` 及空/NUL 畸形标签）自动清理并完整写入 `tidy-manifest.json` 审计清单；Tier 3（未知自定义标签）原样保留 |
 | `H-101` | `error` | 否 | 音频损坏 / 解码失败 / 假扩展名 / 容器异常 / `flac -t` 失败 |
 | `H-102` | `warn` | 否 | 疑似缺轨 / 曲目跳号 / 重复曲目号 / 与外部官方曲目数不符 |
 | `H-103` | `warn` | 否 | 缺失关键元数据（年份、专辑艺人、歌手、专辑名、曲名、曲目号） |
@@ -77,6 +78,7 @@
 | `H-106` | `warn` | 否 | 未知杂项文件 / 孤立 `.lrc` / 未预期嵌套子目录 |
 | `H-107` | `error` | 否 | 符号链接 / 越界路径 / 净化截断后文件名冲突 |
 | `H-108` | `warn` | 否 | 无损音质疑似异常：假无损频谱一刀切（`spectral_cutoff`）、22 kHz 以上无有效高频（可能是升频或原始录音高频有限，`upsampled_hires`）、或伪 24-bit（原始声道低 8 位全 0，`zero_padded_24bit`）；仅作黄灯提醒，不阻断 |
+| `H-109` | `warn` | 否 | MP4/M4A 购买账号隐私标签提醒（检测 `apID`/`ownr`/`purd`/`xid ` 原子名，**绝不读取或展示其内容**），需用户确认是否清理 |
 
 ## 6. `doctor/v1` 报告格式与退出码
 
@@ -90,8 +92,8 @@
 
 ### 6.1 外部查库与离线策略
 
-- 只读外部查库位于 `internal/adapters/lookup`（主力 Apple Music / iTunes Search & Lookup），受 `TestAdapterImportBoundaries` 约束；只输出建议值与证据摘要，绝不自动改文件、确认版次或入库（K1/K3/K5）。
-- 内置限速（默认间隔 4 s，≤ 15 req/min）与 `429`/`5xx` 退避重试；缓存为独立本地 JSON 文件目录（默认系统缓存目录 `musiclib/lookup/`，TTL 7 天），**绝不写入 SQLite 账本**。
+- 只读外部查库位于 `internal/adapters/lookup`（查询顺序：**Apple Music / iTunes 主力 → MusicBrainz 只读回退**，仅在主力返回 `not_found` 时触发回退），受 `TestAdapterImportBoundaries` 约束；只输出建议值与证据摘要，绝不自动改文件、确认版次或入库（K1/K3/K5）。
+- 内置限速（Apple 默认间隔 4 s，≤ 15 req/min；MusicBrainz 默认间隔 1.1 s）与 `429`/`5xx` 退避重试；缓存为独立本地 JSON 文件目录（默认系统缓存目录 `musiclib/lookup/`，TTL 7 天），**绝不写入 SQLite 账本**。
 - **离线直接拦住（[DECISIONS.md](DECISIONS.md) #20）**：启用 `--lookup` 时，若缓存未命中且网络离线、超时或查库服务不可用，直接 fail-closed 报错拦住（错误码 `LOOKUP_OFFLINE`，退出码 `5`），不做离线手填静默降级；纯本地文件体检请使用不带 `--lookup` 的 `doctor`。
 
 ## 7. 暂存、落位、Verify 与已处理指纹（写入阶段契约）
@@ -102,7 +104,7 @@
 - **Verify 五道硬门槛**：
   1. 解码后 PCM 哈希 100% 一致；
   2. FLAC `STREAMINFO` MD5 逐字节不变（有 `flac` 时必跑 `flac -t`）；
-  3. 标签回读零丢失（白名单生效、自定义 atom 完整保留）；
+  3. 双向标签校验：计划清理的 Tier-2 垃圾标签（`H-011`）确已移除，且**零未计划的原始标签或自定义 atom 丢失**；
   4. 清洗后副本复跑 `doctor`：零红灯，仅允许已批准豁免的黄灯与 `info`；
   5. 全部产物 SHA-256 写入 `tidy-manifest.json`。
 - **双阶段 WAL JSONL 崩溃恢复**：每步先写 `phase: "intent"` + `fsync`，完成后写 `phase: "done"`/`"failed"` + `fsync`；文件已落位但账本未写入时凭固定幂等键 `tidy:{request_hash}:{album_idx}:...` 补写账本。

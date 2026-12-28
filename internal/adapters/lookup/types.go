@@ -10,8 +10,11 @@ import (
 	"time"
 )
 
-// ProviderApple identifies the Apple Music / iTunes Search & Lookup source.
-const ProviderApple = "apple"
+// Provider constants identify read-only external metadata sources.
+const (
+	ProviderApple       = "apple"
+	ProviderMusicBrainz = "musicbrainz"
+)
 
 // EnvCacheDir optionally overrides the standalone lookup cache directory.
 const EnvCacheDir = "MUSICLIB_LOOKUP_CACHE_DIR"
@@ -41,7 +44,8 @@ type Query struct {
 // AlbumCandidate is one normalized album match from an external provider.
 type AlbumCandidate struct {
 	Provider       string `json:"provider"`
-	CollectionID   int64  `json:"collection_id"`
+	CollectionID   int64  `json:"collection_id,omitempty"`
+	MBID           string `json:"mbid,omitempty"`
 	CollectionName string `json:"collection_name"`
 	ArtistName     string `json:"artist_name"`
 	ReleaseDate    string `json:"release_date,omitempty"`

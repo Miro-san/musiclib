@@ -221,3 +221,76 @@ func TestReadMP3ID3v2AndFormatMismatch(t *testing.T) {
 		t.Fatalf("baseline cov = %+v", cov)
 	}
 }
+
+func TestReadFLACLeadingID3v2LargeTrailingAndMP4PrivacyAtoms(t *testing.T) {
+	// 1. FLAC with prepended ID3v2 header + >512B trailing APETAGEX/QMCI/LYRICS3.
+	var flac bytes.Buffer
+	flac.WriteString("fLaC")
+	si := make([]byte, 34)
+	si[13] = 0xF0 // 16-bit
+	wantMD5, _ := hex.DecodeString("aabbccddeeff00112233445566778899")
+	copy(si[18:34], wantMD5)
+	flac.Write([]byte{0x00, 0x00, 0x00, 34})
+	flac.Write(si)
+
+	var vc bytes.Buffer
+	_ = binary.Write(&vc, binary.LittleEndian, uint32(4))
+	vc.WriteString("test")
+	_ = binary.Write(&vc, binary.LittleEndian, uint32(1))
+	entry := "TITLE=LeadingID3"
+	_ = binary.Write(&vc, binary.LittleEndian, uint32(len(entry)))
+	vc.WriteString(entry)
+	flac.Write([]byte{0x84, byte(vc.Len() >> 16), byte(vc.Len() >> 8), byte(vc.Len())})
+	flac.Write(vc.Bytes())
+	// Put markers >512 bytes before EOF so old 256B window would have missed them.
+	flac.WriteString("APETAGEX QMCI LYRICSBEGIN ")
+	flac.Write(bytes.Repeat([]byte{0x00}, 1024))
+
+	payload := []byte("TIT2\x00\x00\x00\x02\x00\x00\x03X")
+	var id3 bytes.Buffer
+	id3.WriteString("ID3")
+	id3.Write([]byte{4, 0, 0, 0, 0, 0, byte(len(payload))})
+	id3.Write(payload)
+
+	flacPath := filepath.Join(t.TempDir(), "leading.flac")
+	if err := os.WriteFile(flacPath, append(id3.Bytes(), flac.Bytes()...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ReadFile(flacPath)
+	if err != nil {
+		t.Fatalf("ReadFile leading flac: %v", err)
+	}
+	if info.Container != "flac" || info.LeadingTag != "ID3v2" {
+		t.Fatalf("leading info = (%q, %q), want (flac, ID3v2)", info.Container, info.LeadingTag)
+	}
+	if info.StreamInfoMD5 != "aabbccddeeff00112233445566778899" {
+		t.Fatalf("StreamInfoMD5 = %q", info.StreamInfoMD5)
+	}
+	if info.VorbisComments["TITLE"] != "LeadingID3" {
+		t.Fatalf("VorbisComments = %+v", info.VorbisComments)
+	}
+	if info.TrailingTag != "QMCI/APETAGEX/LYRICS3" {
+		t.Fatalf("TrailingTag = %q, want QMCI/APETAGEX/LYRICS3", info.TrailingTag)
+	}
+
+	// 2. MP4 with apID and ownr buyer PII atoms (must report names only).
+	piiData := append(make([]byte, 8), []byte("secret@example.com")...)
+	ilst := mp4MakeBox("ilst", bytes.Join([][]byte{
+		mp4MakeBox("ownr", mp4MakeBox("data", piiData)),
+		mp4MakeBox("apID", mp4MakeBox("data", piiData)),
+	}, nil))
+	metaPayload := append(make([]byte, 4), ilst...)
+	moov := mp4MakeBox("moov", mp4MakeBox("udta", mp4MakeBox("meta", metaPayload)))
+	ftyp := mp4MakeBox("ftyp", []byte("M4A \x00\x00\x00\x00M4A mp42"))
+	m4aPath := filepath.Join(t.TempDir(), "pii.m4a")
+	if err := os.WriteFile(m4aPath, append(ftyp, moov...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	minfo, err := ReadFile(m4aPath)
+	if err != nil {
+		t.Fatalf("ReadFile pii m4a: %v", err)
+	}
+	if len(minfo.PrivacyAtoms) != 2 || minfo.PrivacyAtoms[0] != "apID" || minfo.PrivacyAtoms[1] != "ownr" {
+		t.Fatalf("PrivacyAtoms = %v, want [apID ownr]", minfo.PrivacyAtoms)
+	}
+}

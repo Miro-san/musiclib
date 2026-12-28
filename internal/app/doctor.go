@@ -46,7 +46,7 @@ type albumLookupClient interface {
 }
 
 var newLookupClient = func(cacheDir string) (albumLookupClient, error) {
-	return lookup.NewAppleClient(lookup.Options{CacheDir: cacheDir})
+	return lookup.NewChainedClient(lookup.Options{CacheDir: cacheDir})
 }
 
 // DoctorOptions are the CLI flags for `musiclib doctor`.
@@ -338,6 +338,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			tr.ProbeError = perr.Error()
 		} else {
 			tr.Tags = core.NormalizeTags(res.RawTags)
+			tr.RawTags = mergeRawTags(res.RawTags, nil)
 			if v := strings.TrimSpace(tr.Tags.Album); v != "" {
 				albumCounts[v]++
 			}
@@ -372,6 +373,10 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			tr.Compilation = rm.Compilation
 			tr.StreamInfoMD5 = rm.StreamInfoMD5
 			tr.RawDetail = rm.RawDetail
+			tr.PrivacyAtoms = rm.PrivacyAtoms
+			if len(rm.VorbisComments) > 0 {
+				tr.RawTags = mergeRawTags(tr.RawTags, rm.VorbisComments)
+			}
 			for _, c := range rm.EmbeddedCovers {
 				tr.EmbeddedCovers = append(tr.EmbeddedCovers, hygiene.CoverInfo{
 					MIMEType:    c.MIMEType,
@@ -387,6 +392,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		if !skipDecode && tr.FormatMismatchError == "" && runner != nil {
 			if derr := runner.DecodeCheck(ctx, full); derr != nil {
 				if marker, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+					tr.FLACLeadingTag = rm.LeadingTag
 					tr.FLACTrailingData = marker
 					tr.FLACTrailingDetail = derr.Error()
 				} else {
@@ -396,11 +402,17 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			if ext == ".flac" && tr.DecodeError == "" && tr.FLACTrailingData == "" {
 				if ferr := ffmpeg.CheckFLAC(ctx, full); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
 					if marker, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+						tr.FLACLeadingTag = rm.LeadingTag
 						tr.FLACTrailingData = marker
 						tr.FLACTrailingDetail = ferr.Error()
 					} else {
 						tr.FLACCheckError = ferr.Error()
 					}
+				}
+			}
+			if ext == ".flac" && rm.LeadingTag != "" && tr.DecodeError == "" && tr.FLACCheckError == "" && tr.FLACLeadingTag == "" {
+				if _, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+					tr.FLACLeadingTag = rm.LeadingTag
 				}
 			}
 			if !skipQuality && tr.DecodeError == "" && tr.FLACCheckError == "" {
@@ -434,6 +446,33 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		q.Album = filepath.Base(filepath.Clean(dir))
 	}
 	return alb, q, nil
+}
+
+func mergeRawTags(probeTags, vorbisTags map[string]string) map[string]string {
+	out := make(map[string]string, len(probeTags)+len(vorbisTags))
+	seenLower := make(map[string]bool, len(vorbisTags))
+	// Prefer exact container keys from Vorbis comments when available (e.g. "C", "QBZ:TID").
+	for k, v := range vorbisTags {
+		out[k] = v
+		seenLower[strings.ToLower(strings.TrimSpace(k))] = true
+	}
+	for k, v := range probeTags {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if seenLower[lk] {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func providerDisplayName(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case lookup.ProviderMusicBrainz:
+		return "MusicBrainz"
+	default:
+		return "Apple"
+	}
 }
 
 func topCountKey(m map[string]int) string {
@@ -508,22 +547,23 @@ func RenderDoctorReport(rep hygiene.Report, verbose bool) string {
 			fmt.Fprintf(&b, "  fingerprint: %s\n", alb.AlbumFingerprint)
 		}
 		if alb.Lookup != nil {
+			pLabel := providerDisplayName(alb.Lookup.Provider)
 			switch alb.Lookup.Status {
 			case lookup.StatusUnique:
 				yr := "未知"
 				if alb.Lookup.ReleaseYear > 0 {
 					yr = fmt.Sprintf("%d", alb.Lookup.ReleaseYear)
 				}
-				fmt.Fprintf(&b, "  ◇ Apple 参考: %s — %s（%s，%d 首）\n",
-					CleanText(alb.Lookup.ArtistName), CleanText(alb.Lookup.AlbumName), yr, alb.Lookup.TrackCount)
+				fmt.Fprintf(&b, "  ◇ %s 参考: %s — %s（%s，%d 首）\n",
+					pLabel, CleanText(alb.Lookup.ArtistName), CleanText(alb.Lookup.AlbumName), yr, alb.Lookup.TrackCount)
 				if verbose {
-					fmt.Fprintf(&b, "      lookup: id=%d country=%s from_cache=%v\n",
-						alb.Lookup.CollectionID, alb.Lookup.Country, alb.Lookup.FromCache)
+					fmt.Fprintf(&b, "      lookup: provider=%s id=%d country=%s from_cache=%v\n",
+						alb.Lookup.Provider, alb.Lookup.CollectionID, alb.Lookup.Country, alb.Lookup.FromCache)
 				}
 			case lookup.StatusAmbiguous:
-				fmt.Fprintf(&b, "  ◇ Apple 参考: 命中 %d 个候选版本，需人工确认\n", alb.Lookup.CandidateCount)
+				fmt.Fprintf(&b, "  ◇ %s 参考: 命中 %d 个候选版本，需人工确认\n", pLabel, alb.Lookup.CandidateCount)
 			case lookup.StatusNotFound:
-				fmt.Fprintf(&b, "  ◇ Apple 参考: 未找到匹配专辑\n")
+				fmt.Fprintf(&b, "  ◇ %s 参考: 未找到匹配专辑\n", pLabel)
 			}
 		}
 		if len(alb.Findings) == 0 {

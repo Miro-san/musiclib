@@ -19,25 +19,29 @@ import (
 )
 
 // TagEdits holds optional tag values to apply to a staged copy. Empty fields
-// leave the existing tag untouched.
+// leave the existing tag untouched. DeleteTags explicitly removes approved
+// Tier-2 metadata junk keys (H-011), and DeletePrivacyAtoms removes optional
+// MP4 buyer-PII atoms (H-109).
 type TagEdits struct {
-	Title       string
-	Artist      string
-	Album       string
-	AlbumArtist string
-	Year        string
-	Track       string
-	TrackTotal  string
-	Disc        string
-	DiscTotal   string
-	Compilation bool
+	Title              string
+	Artist             string
+	Album              string
+	AlbumArtist        string
+	Year               string
+	Track              string
+	TrackTotal         string
+	Disc               string
+	DiscTotal          string
+	Compilation        bool
+	DeleteTags         []string
+	DeletePrivacyAtoms []string
 }
 
-// HasAny reports whether at least one tag field should be written.
+// HasAny reports whether at least one tag edit or deletion should be applied.
 func (e TagEdits) HasAny() bool {
 	return e.Title != "" || e.Artist != "" || e.Album != "" || e.AlbumArtist != "" ||
 		e.Year != "" || e.Track != "" || e.TrackTotal != "" || e.Disc != "" ||
-		e.DiscTotal != "" || e.Compilation
+		e.DiscTotal != "" || e.Compilation || len(e.DeleteTags) > 0 || len(e.DeletePrivacyAtoms) > 0
 }
 
 func safeArg(p string) string {
@@ -119,11 +123,20 @@ func ResizeCoverBaselineJPEG(ctx context.Context, ffmpegBin, src, dstJPG string,
 	return runCapped(cmd, "resize cover")
 }
 
-// CleanFLACTrailingData removes non-standard trailing bytes/watermarks (H-010,
-// e.g. QQ Music QMCI/APETAGEX) by re-encoding verified lossless PCM via flac
-// --verify and restoring all Vorbis comments and embedded pictures via metaflac.
-// srcFLAC is only read; dstFLAC must not exist.
+// CleanFLACTrailingData removes non-standard trailing bytes/watermarks (H-010)
+// without removing any tags. Callers needing combined H-010 + H-011 cleanup
+// should call CleanFLACContainer.
 func CleanFLACTrailingData(ctx context.Context, ffmpegBin, flacBin, metaflacBin, srcFLAC, dstFLAC string, bitsPerSample int) error {
+	return CleanFLACContainer(ctx, ffmpegBin, flacBin, metaflacBin, srcFLAC, dstFLAC, bitsPerSample, nil)
+}
+
+// CleanFLACContainer removes non-standard leading/trailing container garbage
+// (H-010, e.g. leading ID3v2 or trailing QQ Music QMCI/APETAGEX/ID3v1/LYRICS3)
+// by re-encoding verified lossless PCM via flac --verify, restoring all Vorbis
+// comments and embedded pictures via metaflac, and then removing any approved
+// deleteTags (H-011) safely via metaflac --remove-tag (multiline-safe).
+// srcFLAC is only read; dstFLAC must not exist.
+func CleanFLACContainer(ctx context.Context, ffmpegBin, flacBin, metaflacBin, srcFLAC, dstFLAC string, bitsPerSample int, deleteTags []string) error {
 	if _, err := os.Lstat(dstFLAC); err == nil {
 		return fmt.Errorf("metaedit: destination already exists: %s", dstFLAC)
 	}
@@ -178,6 +191,24 @@ func CleanFLACTrailingData(ctx context.Context, ffmpegBin, flacBin, metaflacBin,
 			return err
 		}
 	}
+	if len(deleteTags) > 0 {
+		var delArgs []string
+		seen := map[string]bool{}
+		for _, k := range deleteTags {
+			uk := strings.ToUpper(strings.TrimSpace(k))
+			if uk == "" || seen[uk] {
+				continue
+			}
+			seen[uk] = true
+			delArgs = append(delArgs, "--remove-tag="+uk)
+		}
+		if len(delArgs) > 0 {
+			delArgs = append(delArgs, safeArg(dstFLAC))
+			if err := runCapped(exec.CommandContext(ctx, metaflacBin, delArgs...), "metaflac remove junk tags"); err != nil {
+				return err
+			}
+		}
+	}
 	if hasPic {
 		if err := runCapped(exec.CommandContext(ctx, metaflacBin, "--import-picture-from="+picFile, safeArg(dstFLAC)), "metaflac import picture"); err != nil {
 			return err
@@ -208,6 +239,15 @@ func ApplyFLACEdits(ctx context.Context, metaflacBin, stagedFLAC string, edits T
 	setTag("DISCTOTAL", edits.DiscTotal)
 	if edits.Compilation {
 		setTag("COMPILATION", "1")
+	}
+	seenDel := map[string]bool{}
+	for _, k := range edits.DeleteTags {
+		uk := strings.ToUpper(strings.TrimSpace(k))
+		if uk == "" || seenDel[uk] {
+			continue
+		}
+		seenDel[uk] = true
+		args = append(args, "--remove-tag="+uk)
 	}
 	if newCoverJPG != "" {
 		args = append(args, "--remove", "--block-type=PICTURE", "--import-picture-from="+newCoverJPG)
@@ -262,6 +302,37 @@ func ApplyM4AEdits(ctx context.Context, atomicParsleyBin, stagedM4A string, edit
 	}
 	if edits.Compilation {
 		args = append(args, "--compilation", "true")
+	}
+	seenDel := map[string]bool{}
+	for _, k := range edits.DeleteTags {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || seenDel[lk] {
+			continue
+		}
+		seenDel[lk] = true
+		switch lk {
+		case "comment":
+			args = append(args, "--comment", "")
+		case "description":
+			args = append(args, "--description", "")
+		case "copyright":
+			args = append(args, "--copyright", "")
+		case "encodedby", "encoded_by", "tool":
+			args = append(args, "--encodingTool", "")
+		default:
+			if strings.HasPrefix(k, "----:") {
+				parts := strings.SplitN(k, ":", 3)
+				if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+					args = append(args, "--rDNSatom", "", "name="+parts[2], "domain="+parts[1])
+				}
+			}
+		}
+	}
+	for _, atom := range edits.DeletePrivacyAtoms {
+		switch atom {
+		case "apID", "ownr", "purd", "xid ":
+			args = append(args, "--manualAtomRemove", "moov.udta.meta.ilst."+atom)
+		}
 	}
 	if newCoverJPG != "" {
 		args = append(args, "--artwork", "REMOVE_ALL", "--artwork", newCoverJPG)

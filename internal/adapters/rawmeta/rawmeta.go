@@ -48,9 +48,11 @@ type Info struct {
 	Compilation    bool              `json:"compilation,omitempty"`
 	StreamInfoMD5  string            `json:"stream_info_md5,omitempty"` // FLAC 16-byte raw audio MD5 (hex)
 	BitsPerSample  int               `json:"bits_per_sample,omitempty"` // FLAC STREAMINFO bits per sample
+	LeadingTag     string            `json:"leading_tag,omitempty"`     // Non-standard prepended tag (e.g. ID3v2 on FLAC)
 	TrailingTag    string            `json:"trailing_tag,omitempty"`    // Non-standard trailing markers (e.g. QMCI/APETAGEX)
 	VorbisComments map[string]string `json:"vorbis_comments,omitempty"`
 	CustomAtoms    []string          `json:"custom_atoms,omitempty"`
+	PrivacyAtoms   []string          `json:"privacy_atoms,omitempty"` // MP4 buyer-PII atom names only (values never stored)
 	EmbeddedCovers []EmbeddedCover   `json:"embedded_covers,omitempty"`
 	RawDetail      string            `json:"raw_detail,omitempty"`
 }
@@ -79,10 +81,29 @@ func ReadFile(path string) (Info, error) {
 	ext := strings.ToLower(filepath.Ext(path))
 
 	container, err := verifyMagic(ext, head)
+	flacStart := int64(0)
+	leadingTag := ""
+	if err != nil && ext == ".flac" && len(head) >= 10 && string(head[:3]) == "ID3" {
+		id3Size := int64(10) + int64(syncsafeUint32(head[6:10]))
+		if head[5]&0x10 != 0 {
+			id3Size += 10
+		}
+		if id3Size > 0 && id3Size+4 <= fileSize {
+			if _, serr := f.Seek(id3Size, io.SeekStart); serr == nil {
+				var sig [4]byte
+				if _, rerr := io.ReadFull(f, sig[:]); rerr == nil && string(sig[:]) == "fLaC" {
+					container = "flac"
+					flacStart = id3Size
+					leadingTag = "ID3v2"
+					err = nil
+				}
+			}
+		}
+	}
 	if err != nil {
 		return Info{Container: container}, err
 	}
-	info := Info{Container: container}
+	info := Info{Container: container, LeadingTag: leadingTag}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return info, fmt.Errorf("rawmeta: seek %q: %w", path, err)
 	}
@@ -93,7 +114,7 @@ func ReadFile(path string) (Info, error) {
 			return info, err
 		}
 	case "flac":
-		if err := parseFLAC(f, fileSize, &info); err != nil {
+		if err := parseFLAC(f, flacStart, fileSize, &info); err != nil {
 			return info, err
 		}
 	case "mp3":
@@ -231,6 +252,7 @@ func parseMP4(rs io.ReadSeeker, fileSize int64, info *Info) error {
 	}
 	var details []string
 	atomSet := map[string]bool{}
+	privacySet := map[string]bool{}
 	for _, b := range top {
 		if b.typ != "moov" {
 			continue
@@ -269,7 +291,7 @@ func parseMP4(rs io.ReadSeeker, fileSize int64, info *Info) error {
 						continue
 					}
 					for _, ic := range ilstChildren {
-						parseMP4IlstItem(rs, ic, info, &details, atomSet)
+						parseMP4IlstItem(rs, ic, info, &details, atomSet, privacySet)
 					}
 				}
 			}
@@ -281,13 +303,19 @@ func parseMP4(rs io.ReadSeeker, fileSize int64, info *Info) error {
 		}
 		sort.Strings(info.CustomAtoms)
 	}
+	if len(privacySet) > 0 {
+		for k := range privacySet {
+			info.PrivacyAtoms = append(info.PrivacyAtoms, k)
+		}
+		sort.Strings(info.PrivacyAtoms)
+	}
 	if len(details) > 0 {
 		info.RawDetail = "mp4 atom " + strings.Join(details, ", ")
 	}
 	return nil
 }
 
-func parseMP4IlstItem(rs io.ReadSeeker, item mp4Box, info *Info, details *[]string, atomSet map[string]bool) {
+func parseMP4IlstItem(rs io.ReadSeeker, item mp4Box, info *Info, details *[]string, atomSet, privacySet map[string]bool) {
 	children, err := readMP4Boxes(rs, item.dataOffset, item.endOffset)
 	if err != nil {
 		return
@@ -368,6 +396,9 @@ func parseMP4IlstItem(rs io.ReadSeeker, item mp4Box, info *Info, details *[]stri
 			}
 			info.EmbeddedCovers = append(info.EmbeddedCovers, cov)
 		}
+	case "apID", "ownr", "purd", "xid ":
+		// Record buyer-PII atom names only; never read or retain personal values.
+		privacySet[item.typ] = true
 	case "----":
 		var mean, name string
 		for _, c := range children {
@@ -391,11 +422,11 @@ func parseMP4IlstItem(rs io.ReadSeeker, item mp4Box, info *Info, details *[]stri
 
 // --- FLAC parser ---
 
-func parseFLAC(rs io.ReadSeeker, fileSize int64, info *Info) error {
-	if _, err := rs.Seek(4, io.SeekStart); err != nil {
+func parseFLAC(rs io.ReadSeeker, flacStart, fileSize int64, info *Info) error {
+	pos := flacStart + 4
+	if _, err := rs.Seek(pos, io.SeekStart); err != nil {
 		return err
 	}
-	pos := int64(4)
 	var hdr [4]byte
 	for pos+4 <= fileSize {
 		if _, err := rs.Seek(pos, io.SeekStart); err != nil {
@@ -443,11 +474,11 @@ func parseFLAC(rs io.ReadSeeker, fileSize int64, info *Info) error {
 	return nil
 }
 
-// detectFLACTrailingTag inspects the last 256 bytes of a FLAC file read-only
+// detectFLACTrailingTag inspects the last 64 KiB of a FLAC file read-only
 // for known non-standard appended tags or watermarks (e.g. QQ Music QMCI /
-// APETAGEX / ID3v1).
+// APETAGEX / ID3v1 / LYRICS3).
 func detectFLACTrailingTag(rs io.ReadSeeker, fileSize int64) string {
-	tailLen := int64(256)
+	tailLen := int64(64 << 10)
 	if fileSize < tailLen {
 		tailLen = fileSize
 	}
@@ -467,6 +498,9 @@ func detectFLACTrailingTag(rs io.ReadSeeker, fileSize int64) string {
 	}
 	if len(tail) >= 128 && string(tail[len(tail)-128:len(tail)-125]) == "TAG" {
 		markers = append(markers, "ID3v1")
+	}
+	if bytes.Contains(tail, []byte("LYRICSBEGIN")) || bytes.Contains(tail, []byte("LYRICS200")) {
+		markers = append(markers, "LYRICS3")
 	}
 	return strings.Join(markers, "/")
 }

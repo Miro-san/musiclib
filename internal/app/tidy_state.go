@@ -70,6 +70,15 @@ type TidyManifestFile struct {
 	FLACMD5 string             `json:"stream_info_md5,omitempty"`
 }
 
+// TidyCleanedTag records one deterministic Tier-2 junk tag removed from a
+// staged copy (H-011) so every deletion is fully auditable.
+type TidyCleanedTag struct {
+	File          string `json:"file"`
+	Key           string `json:"key"`
+	Category      string `json:"category"`
+	OriginalValue string `json:"original_value"`
+}
+
 // TidyManifest is written into the staged album directory before atomic publish
 // so crash recovery in FILE_COMMITTING can verify exact job ownership.
 type TidyManifest struct {
@@ -86,7 +95,9 @@ type TidyManifest struct {
 	YearUnknown      bool               `json:"year_unknown,omitempty"`
 	ApprovedWarnings []string           `json:"approved_warnings,omitempty"`
 	DroppedCovers    []string           `json:"dropped_covers,omitempty"`
+	CleanedTags      []TidyCleanedTag   `json:"cleaned_tags,omitempty"`
 	ConfirmApple     bool               `json:"confirm_apple,omitempty"`
+	Provider         string             `json:"provider,omitempty"`
 	AppleEvidence    string             `json:"apple_evidence,omitempty"`
 	ArtistName       string             `json:"artist_name"`
 	AlbumTitle       string             `json:"album_title"`
@@ -123,6 +134,7 @@ type TidyAlbumPlan struct {
 	ClaimStatus      string             `json:"claim_status"`
 	RipOfItemID      string             `json:"rip_of,omitempty"`
 	ConfirmApple     bool               `json:"confirm_apple,omitempty"`
+	Provider         string             `json:"provider,omitempty"`
 	AppleEvidence    string             `json:"apple_evidence,omitempty"`
 	ApprovedWarnings []string           `json:"approved_warnings,omitempty"`
 	TrackCount       int                `json:"track_count"`
