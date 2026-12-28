@@ -248,7 +248,7 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
 
               {siblingCopies.length > 0 && (
                 <div className="space-y-1">
-                  <p className="text-[var(--ink-muted)]">完全同版本另藏：</p>
+                  <p className="text-[var(--ink-muted)]">同版复本</p>
                   <div className="flex flex-wrap gap-3">
                     {siblingCopies.map((sib) => (
                       <Link
@@ -268,25 +268,28 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
 
               {otherReleases.length > 0 && (
                 <div className="space-y-1 pt-1">
-                  <p className="text-[var(--ink-muted)]">同一作品的其他已藏版本：</p>
+                  <p className="text-[var(--ink-muted)]">同一作品的其他录音与版本</p>
                   <ul className="divide-y divide-[var(--hairline)]">
                     {otherReleases.map(({ release: rel, ownedCopies }) => (
                       <li
                         key={rel.id}
                         className="flex items-center justify-between gap-3 py-2"
                       >
-                        <span className="min-w-0 truncate text-[var(--ink-secondary)]">
+                        <span className="min-w-0 break-words text-[var(--ink-secondary)]">
                           <span className="font-mono">{rel.format}</span> ·{" "}
                           {rel.editionCue ?? `${rel.label} ${rel.catalogNo}`}
                         </span>
-                        {ownedCopies[0] && (
-                          <Link
-                            to={`/copy/${ownedCopies[0].id}`}
-                            className="shrink-0 font-mono text-[var(--ink)] underline underline-offset-4 hover:opacity-75"
-                          >
-                            {ownedCopies[0].inventoryNo}
-                          </Link>
-                        )}
+                        <div className="flex shrink-0 flex-col gap-2">
+                          {ownedCopies.map((owned) => (
+                            <Link
+                              key={owned.id}
+                              to={`/copy/${owned.id}`}
+                              className="font-mono text-[var(--ink)] underline underline-offset-4 hover:opacity-75"
+                            >
+                              {owned.inventoryNo}
+                            </Link>
+                          ))}
+                        </div>
                       </li>
                     ))}
                   </ul>

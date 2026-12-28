@@ -1,4 +1,4 @@
-import {
+import type {
   Copy,
   CopyDetail,
   CopyView,
@@ -28,6 +28,7 @@ const _works: Work[] = [
     artist: "Johann Sebastian Bach",
     year: 1741,
     classical: {
+      compositionId: "bach-bwv-988",
       composer: "Johann Sebastian Bach",
       workTitle: "Goldberg Variations",
       catalogueNo: "BWV 988",
@@ -49,6 +50,7 @@ const _works: Work[] = [
     artist: "Johann Sebastian Bach",
     year: 1741,
     classical: {
+      compositionId: "bach-bwv-988",
       composer: "Johann Sebastian Bach",
       workTitle: "Goldberg Variations",
       catalogueNo: "BWV 988",
@@ -365,6 +367,7 @@ function applyStressOverrides(view: CopyView): CopyView {
       work: {
         ...view.work,
         classical: {
+          compositionId: "bach-bwv-988",
           composer: "Johann Sebastian Bach (1685–1750)",
           workTitle:
             "Clavier-Übung IV: Goldberg Variations for Harpsichord with Two Manuals",
@@ -446,8 +449,15 @@ export const collectionApi = {
     const siblingCopies = _copies
       .filter((c) => c.releaseId === copy.releaseId && c.id !== copy.id)
       .map((c) => ({ ...c }));
+    const composition = view.work.classical?.compositionId;
+    const relatedWorks = new Set([view.work.id]);
+    if (composition) {
+      for (const w of _works) {
+        if (w.classical?.compositionId === composition) relatedWorks.add(w.id);
+      }
+    }
     const otherReleases = _releases
-      .filter((r) => r.workId === view.work.id && r.id !== view.release.id)
+      .filter((r) => relatedWorks.has(r.workId) && r.id !== view.release.id)
       .map((r) => ({
         release: { ...r },
         ownedCopies: _copies

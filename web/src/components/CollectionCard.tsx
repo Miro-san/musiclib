@@ -136,7 +136,7 @@ export function CollectionCard({
         </div>
       </div>
     ) : (
-      <div className="flex h-full flex-col p-3.5 text-left">
+      <div className="flex h-full flex-col p-2.5 text-left sm:p-3.5">
         {/* 顶行：统一编号位置 + 复本或形态轻量标识 */}
         <div
           className="mb-2.5 flex items-center justify-between gap-2 font-mono text-[11px] leading-none"
@@ -230,7 +230,7 @@ export function CollectionCard({
       </div>
     );
 
-  const baseClass = `block w-full aspect-[63/88] rounded-[12px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--paper)] ${
+  const baseClass = `block w-full sm:aspect-[63/88] rounded-[12px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--paper)] ${
     selected ? "ring-1 ring-[var(--ink)]" : ""
   }`;
 

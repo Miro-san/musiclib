@@ -41,7 +41,7 @@ export function CoverImage({
           fetchPriority={priority ? "high" : "auto"}
           decoding="async"
           onError={() => setFailed(true)}
-          className="block h-full w-full object-cover"
+          className="block h-full w-full object-contain"
         />
       ) : (
         <div className="flex h-full w-full flex-col justify-between border border-[var(--hairline)] p-3.5 text-left">

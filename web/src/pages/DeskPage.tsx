@@ -113,7 +113,7 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
             to="/exhibit"
             className="inline-flex items-center gap-1 text-[var(--ink-secondary)] underline underline-offset-4 hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
-            <span>去 P0 静态展卡对照</span>
+            <span>去展卡比版</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
         </div>

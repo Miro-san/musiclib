@@ -9,13 +9,14 @@ import { DatasetMode } from "./types/collection";
 const NAV_ITEMS = [
   { path: "/", label: "案头" },
   { path: "/wall", label: "封面墙" },
-  { path: "/exhibit", label: "展卡（P0验证）" },
+  { path: "/exhibit", label: "展卡" },
 ] as const;
 
 export default function App() {
   const location = useLocation();
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [mode, setMode] = useState<DatasetMode>("standard");
+  const [trayIds, setTrayIds] = useState<string[]>([]);
   const scrollPositionsRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
@@ -59,8 +60,8 @@ export default function App() {
 
       {/* 极简顶栏 */}
       <header className="sticky top-0 z-40 border-b border-[var(--hairline)] bg-[var(--paper)]">
-        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex items-center gap-5 sm:gap-7 min-w-0">
+        <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center justify-between gap-2 py-2 px-4 sm:px-6">
+          <div className="flex items-center gap-3 sm:gap-7">
             <Link
               to="/"
               translate="no"
@@ -69,7 +70,7 @@ export default function App() {
               MusicLib
             </Link>
 
-            <nav aria-label="主导航" className="flex items-center gap-4 sm:gap-5 text-xs sm:text-sm">
+            <nav aria-label="主导航" className="flex items-center gap-3 sm:gap-5 text-xs sm:text-sm">
               {NAV_ITEMS.map(({ path, label }) => {
                 const active = location.pathname === path;
                 return (
@@ -125,7 +126,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<DeskPage mode={mode} />} />
           <Route path="/wall" element={<WallPage mode={mode} />} />
-          <Route path="/exhibit" element={<ExhibitPage mode={mode} />} />
+          <Route path="/exhibit" element={<ExhibitPage mode={mode} trayIds={trayIds} setTrayIds={setTrayIds} />} />
           <Route path="/copy/:id" element={<CopyDetailPage mode={mode} />} />
         </Routes>
       </main>

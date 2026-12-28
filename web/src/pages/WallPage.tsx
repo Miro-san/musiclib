@@ -37,14 +37,14 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
             封面墙
           </h1>
           <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-            同一批 {items.length} 份合成样本的纯粹方封面陈列（桌面 3 列 / 手机 2 列，无卡框、无筛选矩阵）
+            {items.length} 份藏品
           </p>
         </div>
         <Link
           to="/exhibit"
           className="inline-flex items-center gap-1 text-xs text-[var(--ink)] underline underline-offset-4 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
-          <span>对照静态展卡页</span>
+          <span>去展卡比版</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       </div>
@@ -94,7 +94,7 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
                   <p className="text-xs text-[var(--ink-secondary)] truncate">
                     {subtitle}
                   </p>
-                  <p className="font-mono text-[11px] text-[var(--ink-muted)] truncate">
+                  <p className="font-mono text-xs text-[var(--ink-muted)] break-words">
                     {meta}
                   </p>
                 </div>

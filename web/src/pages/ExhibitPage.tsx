@@ -5,20 +5,15 @@ import { collectionApi } from "../api/collectionApi";
 import { CollectionCard } from "../components/CollectionCard";
 import { CopyView, DatasetMode } from "../types/collection";
 
-/**
- * P0a / P0b 静态展卡验证页（design.md §4 & §7.3）：
- * 1. 古典 vs 流行双代表卡并排对照（检验不同阅读层级与材质）
- * 2. P0b「自由挑 3 张摆一页」会话级展台（验证卡册相对封面墙是否真有增量乐趣，不写后端）
- * 3. 全部 8 份合成样本的 63:88 静态展卡（桌面 3 列、手机 2 列），支持单卡放大与静态「看背面」
- */
-export function ExhibitPage({ mode }: { mode: DatasetMode }) {
+type ExhibitProps = {
+  mode: DatasetMode;
+  trayIds: string[];
+  setTrayIds: (ids: string[]) => void;
+};
+
+export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
   const [items, setItems] = useState<CopyView[]>([]);
   const [loading, setLoading] = useState(true);
-  const [trayIds, setTrayIds] = useState<string[]>([
-    "c-cl-gould-55",
-    "c-jz-kob-1",
-    "c-jz-kob-mofi",
-  ]);
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectSide, setInspectSide] = useState<"front" | "back">("front");
   const [liveMsg, setLiveMsg] = useState("");
@@ -48,15 +43,6 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [inspectId]);
 
-  const classicalRep = useMemo(
-    () => items.find((i) => i.copy.id === "c-cl-gould-55") ?? null,
-    [items]
-  );
-  const popularRep = useMemo(
-    () => items.find((i) => i.copy.id === "c-jz-kob-1") ?? null,
-    [items]
-  );
-
   const trayViews = useMemo(
     () =>
       trayIds
@@ -71,18 +57,15 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
   );
 
   const toggleTray = (view: CopyView) => {
-    setTrayIds((prev) => {
-      if (prev.includes(view.copy.id)) {
-        setLiveMsg(`已将 ${view.copy.inventoryNo} 移出 3 张展台。`);
-        return prev.filter((id) => id !== view.copy.id);
-      }
-      if (prev.length >= 3) {
-        setLiveMsg("展台最多并排摆 3 张，已替换最早的一张。");
-        return [...prev.slice(1), view.copy.id];
-      }
-      setLiveMsg(`已将 ${view.copy.inventoryNo} 摆上展台。`);
-      return [...prev, view.copy.id];
-    });
+    if (trayIds.includes(view.copy.id)) {
+      setTrayIds(trayIds.filter((id) => id !== view.copy.id));
+      setLiveMsg(`已移出 ${view.copy.inventoryNo}。`);
+    } else if (trayIds.length >= 3) {
+      setLiveMsg("展台已满，请先移出一张。");
+    } else {
+      setTrayIds([...trayIds, view.copy.id]);
+      setLiveMsg(`已加入 ${view.copy.inventoryNo}。`);
+    }
   };
 
   const openInspect = (id: string) => {
@@ -108,68 +91,27 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
       <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[var(--hairline)] pb-4">
         <div className="min-w-0">
           <h1 className="font-serif text-2xl font-medium tracking-tight text-[var(--ink)]">
-            静态展卡对照（P0a / P0b）
+            展卡
           </h1>
           <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-            版本是骨架、题签是署名 · 检验 63:88 收藏卡在不点详情时是否一眼能辨别版本，以及自挑 3 张并排的价值
+            挑两三张放在一起，看看录音、版次和手记有什么不同。
           </p>
         </div>
         <Link
           to="/wall"
           className="inline-flex items-center gap-1 text-xs text-[var(--ink)] underline underline-offset-4 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
-          <span>对照纯封面墙</span>
+          <span>回封面墙</span>
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       </div>
 
-      {/* 区块 1：古典 vs 流行双代表卡并排对照 */}
-      {classicalRep && popularRep && (
-        <section aria-labelledby="rep-compare-heading" className="space-y-4">
-          <div>
-            <h2
-              id="rep-compare-heading"
-              className="font-serif text-lg font-medium text-[var(--ink)]"
-            >
-              古典与流行双代表卡对照
-            </h2>
-            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-              左侧古典采用冷灰现代录音档案（作曲家 → 作品/BWV → 独奏 → 版本）；右侧爵士采用夜间唱片店深暖橱窗（专辑 → 艺人 → 辨版线索）
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 max-w-2xl">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-                <span>古典代表 · 现代录音档案</span>
-                <span className="font-mono">63:88</span>
-              </div>
-              <CollectionCard
-                view={classicalRep}
-                priority
-                onClick={() => openInspect(classicalRep.copy.id)}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
-                <span>流行/爵士代表 · 夜间橱窗</span>
-                <span className="font-mono">63:88</span>
-              </div>
-              <CollectionCard
-                view={popularRep}
-                priority
-                onClick={() => openInspect(popularRep.copy.id)}
-              />
-            </div>
-          </div>
-        </section>
-      )}
-
       {/* 区块 2：P0b 会话级「自由挑 3 张摆一页」验证台 */}
       <section
+        id="comparison"
+        tabIndex={-1}
         aria-labelledby="p0b-tray-heading"
-        className="space-y-4 border-t border-[var(--hairline)] pt-10"
+        className="scroll-mt-24 space-y-4 border-t border-[var(--hairline)] pt-8"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-3">
           <div>
@@ -177,10 +119,10 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
               id="p0b-tray-heading"
               className="font-serif text-lg font-medium text-[var(--ink)]"
             >
-              自挑三张并排展台（仅会话态）
+              我的展台
             </h2>
             <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">
-              已选 {trayViews.length} / 3 张 · 在下方任意卡面点「摆上展台」即可替换，不写入后端
+              已选 {trayViews.length} / 3 张 · 打开册页再回来，选择还在。刷新页面后清空。
             </p>
           </div>
           {trayViews.length > 0 && (
@@ -197,45 +139,48 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
-          {[0, 1, 2].map((slotIndex) => {
-            const view = trayViews[slotIndex];
-            if (!view) {
-              return (
-                <div
-                  key={`empty-${slotIndex}`}
-                  className="flex aspect-[63/88] items-center justify-center rounded-[12px] border border-dashed border-[var(--hairline-strong)] p-6 text-center text-xs text-[var(--ink-muted)]"
-                >
-                  空展位 {slotIndex + 1} · 从下方挑一张摆上来
-                </div>
-              );
-            }
-            return (
-              <div key={view.copy.id} className="space-y-2">
-                <CollectionCard
-                  view={view}
-                  selected
-                  onClick={() => openInspect(view.copy.id)}
-                />
-                <div className="flex items-center justify-between text-xs">
-                  <Link
-                    to={`/copy/${view.copy.id}`}
-                    className="text-[var(--ink-secondary)] hover:text-[var(--ink)] underline underline-offset-4"
-                  >
-                    打开册页
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => toggleTray(view)}
-                    className="text-[var(--ink-muted)] hover:text-[var(--ink)]"
-                  >
-                    移下展台
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        {trayViews.length > 0 && (
+          <div className="overflow-x-auto" role="region" aria-label="藏品比较" tabIndex={0}>
+            <table className="w-full border-collapse text-left text-xs leading-relaxed">
+              <thead>
+                <tr>
+                  <th scope="col" className="sticky left-0 bg-[var(--paper)] pr-3">藏品</th>
+                  {trayViews.map((v) => (
+                    <th scope="col" key={v.copy.id} className="min-w-36 px-2 py-2 align-top">
+                      <Link to={`/copy/${v.copy.id}`} className="font-mono underline underline-offset-4">
+                        {v.copy.inventoryNo}
+                      </Link>
+                      <button type="button" className="ml-3 py-1 font-normal text-[var(--ink-muted)]"
+                        aria-label={`移出 ${v.copy.inventoryNo}`} onClick={() => toggleTray(v)}>移出</button>
+                      <div className="mt-1 font-serif text-sm">{v.work.title}</div>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {([
+                  ["录音", (v: CopyView) => v.work.classical
+                    ? [v.work.classical.performer, v.work.classical.recordingYear].filter(Boolean).join(" · ")
+                    : v.work.artist],
+                  ["版本", (v: CopyView) => v.release.status === "pending_confirmation"
+                    ? "待确认" : v.release.editionCue ?? v.release.format],
+                  ["目录号", (v: CopyView) => v.release.status === "pending_confirmation" ? "待核对" : v.release.catalogNo],
+                  ["柜位", (v: CopyView) => v.copy.location
+                    ? `${v.copy.location.shelf} · ${v.copy.location.slot}`
+                    : v.copy.kind === "digital" ? "独立数字" : "未分配"],
+                  ["题签", (v: CopyView) => v.copy.inscription ?? "—"],
+                ] as const).map(([label, value]) => {
+                  return (
+                    <tr key={label} className="border-t border-[var(--hairline)]">
+                      <th scope="row" className="sticky left-0 whitespace-nowrap bg-[var(--paper)] pr-3 font-normal text-[var(--ink-muted)]">{label}</th>
+                      {trayViews.map((v) => <td key={v.copy.id} className="max-w-64 px-2 py-2 align-top [overflow-wrap:anywhere]">{value(v)}</td>)}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* 区块 3：全部 8 份合成样本静态展卡（桌面 3 列、手机 2 列） */}
@@ -243,15 +188,21 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
         aria-labelledby="all-cards-heading"
         className="space-y-5 border-t border-[var(--hairline)] pt-10"
       >
-        <div>
+        <div className="sticky top-14 z-20 border-b border-[var(--hairline)] bg-[var(--paper)] py-2">
+          {trayViews.length > 0 && (
+            <button type="button" className="float-right py-1 text-xs underline underline-offset-4"
+              onClick={() => document.getElementById("comparison")?.focus()}>
+              查看比较（{trayViews.length}/3）
+            </button>
+          )}
           <h2
             id="all-cards-heading"
             className="font-serif text-lg font-medium text-[var(--ink)]"
           >
-            全量 8 份合成样本展卡
+            全部展卡
           </h2>
           <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-            包含同作品不同录音、同专辑不同版、同版双复本（ML-0004 / ML-0005）、两份独立数字版及一份待确认缺图藏品；点击卡面可放大并切换看背面
+            点卡面查看正反面，点「摆上展台」加入比较。
           </p>
         </div>
 
@@ -259,7 +210,7 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
           {items.map((view) => {
             const inTray = trayIds.includes(view.copy.id);
             return (
-              <div key={view.copy.id} className="space-y-2 min-w-0">
+              <div key={view.copy.id} className="flex min-w-0 flex-col justify-between gap-2">
                 <CollectionCard
                   view={view}
                   selected={inTray}
@@ -268,6 +219,8 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
                 <div className="flex items-center justify-between gap-2 px-0.5 text-xs">
                   <button
                     type="button"
+                    aria-pressed={inTray}
+                    disabled={!inTray && trayIds.length >= 3}
                     onClick={() => toggleTray(view)}
                     className={`inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                       inTray
@@ -278,12 +231,12 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
                     {inTray ? (
                       <>
                         <Check className="h-3 w-3" aria-hidden="true" />
-                        <span>已在展台</span>
+                        <span>移出展台</span>
                       </>
                     ) : (
                       <>
                         <Plus className="h-3 w-3" aria-hidden="true" />
-                        <span>摆上展台</span>
+                        <span>{trayIds.length >= 3 ? "展台已满" : "摆上展台"}</span>
                       </>
                     )}
                   </button>
@@ -308,11 +261,11 @@ export function ExhibitPage({ mode }: { mode: DatasetMode }) {
           aria-modal="true"
           aria-label={`单卡查看 ${inspectView.copy.inventoryNo}`}
           onClick={() => setInspectId(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overscroll-contain"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-4 overscroll-contain"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[340px] space-y-3"
+            className="my-auto w-full max-w-[340px] space-y-3"
           >
             <CollectionCard view={inspectView} side={inspectSide} priority />
 

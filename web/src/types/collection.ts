@@ -11,6 +11,8 @@ export type Track = {
 };
 
 export type ClassicalMeta = {
+  /** Explicit grouping across recordings, never inferred from titles. */
+  compositionId?: string;
   composer: string;
   workTitle: string;
   catalogueNo?: string; // 如 BWV 988 / Op. 67
