@@ -253,6 +253,14 @@ func parseVersionOutput(out string) string {
 	if line == "" {
 		return "unknown"
 	}
+	// Handle Homebrew AtomicParsley emitting "AtomicParsley version:   (utf8)".
+	if strings.HasPrefix(line, "AtomicParsley version:") {
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "AtomicParsley version:"))
+		if rest == "" || rest == "(utf8)" {
+			return "installed"
+		}
+		return rest
+	}
 	fields := strings.Fields(line)
 	for i := 0; i < len(fields)-1; i++ {
 		if strings.EqualFold(fields[i], "version") {

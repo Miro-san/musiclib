@@ -19,6 +19,7 @@ import (
 
 	"github.com/Miro-san/musiclib/internal/adapters/localfs"
 	"github.com/Miro-san/musiclib/internal/core"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ProposalSchemaVersion identifies the proposal JSON shape. Bump when the
@@ -830,9 +831,11 @@ func renderTemplate(tmpl string, tokens map[string]string, opts NamingOptions) (
 	return strings.Join(outSegs, "/"), nil
 }
 
-// SanitizeSegment makes one interpolated value safe for a single path segment.
+// SanitizeSegment makes one interpolated value safe for a single path segment
+// (Unicode NFC normalized, cross-platform illegal chars replaced, trailing
+// dots/spaces trimmed).
 func SanitizeSegment(v, placeholder string) string {
-	v = strings.TrimSpace(v)
+	v = strings.TrimSpace(norm.NFC.String(v))
 	if v == "" {
 		return placeholder
 	}

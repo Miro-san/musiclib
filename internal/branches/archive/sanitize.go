@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // MaxSegmentBytes is the single path segment UTF-8 byte limit shared across
@@ -72,7 +74,11 @@ func SanitizeFileName(name string, maxBytes int) (sanitized string, changed bool
 	if maxBytes <= 0 {
 		maxBytes = MaxSegmentBytes
 	}
-	stem, ext := splitBaseExt(name)
+	nfcName := norm.NFC.String(name)
+	if nfcName != name {
+		reasons = append(reasons, "unicode_nfd")
+	}
+	stem, ext := splitBaseExt(nfcName)
 	cleanStem := SanitizeSegment(stem, "Unknown")
 	if hasForbiddenSegmentChars(stem) || hasForbiddenSegmentChars(ext) {
 		reasons = append(reasons, "illegal_chars")

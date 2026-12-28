@@ -38,7 +38,7 @@ func TestRunVersionJSON(t *testing.T) {
 		t.Fatalf("run(version --json) exit code = %d, want 0", code)
 	}
 	got := out.String()
-	for _, want := range []string{`"app": "MusicLib"`, `"schema_version": 3`, `"core_ledger_v1"`, `"core_ledger_k6"`, `"hygiene_doctor_v1"`, `"external_lookup_apple_v1"`} {
+	for _, want := range []string{`"app": "MusicLib"`, `"schema_version": 3`, `"core_ledger_v1"`, `"core_ledger_k6"`, `"hygiene_doctor_v1"`, `"external_lookup_apple_v1"`, `"tidy_v1"`} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("version --json missing %s:\n%s", want, got)
 		}
