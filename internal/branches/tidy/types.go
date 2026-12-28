@@ -188,6 +188,7 @@ type TidyManifest struct {
 
 // WALEntry is one line in the two-phase crash-recovery JSONL log.
 type WALEntry struct {
+	ManifestSHA256   string           `json:"manifest_sha256,omitempty"`
 	Timestamp        string           `json:"timestamp"`
 	RequestHash      string           `json:"request_hash"`
 	AlbumIndex       int              `json:"album_index"`

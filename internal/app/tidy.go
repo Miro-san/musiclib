@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,7 +96,10 @@ func appendWAL(walPath string, entry tidy.WALEntry) error {
 	if err != nil {
 		return err
 	}
-	return localfs.AppendLineSynced(walPath, b)
+	if err := localfs.AppendLineSynced(walPath, b); err != nil {
+		return err
+	}
+	return localfs.SyncDir(filepath.Dir(walPath))
 }
 
 func runTidyPlan(args []string, stdout, stderr io.Writer) int {
@@ -248,6 +252,9 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 		})
 	}
 
+	if strings.TrimSpace(attachItem) != "" && len(sources) != 1 {
+		return writeCLIError(stderr, asJSON, "MULTI_ALBUM_ATTACH", "--attach-item 必须逐专辑确认，请分别生成提案", "", ExitNeedsReview)
+	}
 	processed, err := loadProcessedFingerprints(processedIdx)
 	if err != nil {
 		return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_ERROR", err.Error(), "", ExitRuntime)
@@ -411,6 +418,9 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			"避免误以为已入账而静默跳过；如只需整理文件请去掉 --claim/--attach-item 重新生成提案", ExitUsage)
 	}
 
+	if plan.CollectionIntent.AttachItemID != "" && len(plan.Albums) != 1 {
+		return writeCLIError(stderr, asJSON, "MULTI_ALBUM_ATTACH", "--attach-item 必须逐专辑确认，请分别生成提案", "", ExitNeedsReview)
+	}
 	effStage := strings.TrimSpace(stagingRoot)
 	if effStage == "" {
 		effStage = plan.StagingRootDir
@@ -491,21 +501,30 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		}
 
 		// Step 1: stage_and_clean
-		_ = appendWAL(walPath, tidy.WALEntry{
+		if err := appendWAL(walPath, tidy.WALEntry{
 			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "intent",
 			StageDir: stageAlbumDir, TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir,
 			ArchiveRootID: plan.ArchiveRootID, AlbumFingerprint: ap.AlbumFingerprint,
-		})
+		}); err != nil {
+			_ = os.RemoveAll(stageAlbumDir)
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 		srcSnaps, err := stageAndCleanAlbum(ctx, plan, ap, stageAlbumDir, prober, runner)
 		if err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "failed", Detail: err.Error()})
 			_ = os.RemoveAll(stageAlbumDir)
 			return writeCLIError(stderr, asJSON, "STAGE_CLEAN_FAILED", err.Error(), "", ExitRuntime)
 		}
-		_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "done", StageDir: stageAlbumDir})
+		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "done", StageDir: stageAlbumDir}); err != nil {
+			_ = os.RemoveAll(stageAlbumDir)
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 
 		// Step 2: verify (5 hard gates + write tidy-manifest.json)
-		_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "intent", StageDir: stageAlbumDir})
+		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "intent", StageDir: stageAlbumDir}); err != nil {
+			_ = os.RemoveAll(stageAlbumDir)
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 		artifacts, err := verifyStagedAlbum(ctx, plan, ap, stageAlbumDir, srcSnaps, prober, runner)
 		if err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "failed", Detail: err.Error()})
@@ -540,47 +559,65 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			_ = os.RemoveAll(stageAlbumDir)
 			return writeCLIError(stderr, asJSON, "MANIFEST_WRITE_FAILED", err.Error(), "", ExitRuntime)
 		}
-		_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "done", StageDir: stageAlbumDir})
+		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "done", StageDir: stageAlbumDir}); err != nil {
+			_ = os.RemoveAll(stageAlbumDir)
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 
+		manifestDigest := fmt.Sprintf("%x", sha256.Sum256(append(mb, '\n')))
 		// Step 3: atomic_commit (whole-album no-replace rename)
 		parentDir := filepath.Dir(targetAlbumDir)
 		if err := os.MkdirAll(parentDir, 0o755); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
 			return writeCLIError(stderr, asJSON, "MKDIR_FAILED", err.Error(), "", ExitRuntime)
 		}
-		_ = appendWAL(walPath, tidy.WALEntry{
-			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "intent",
+		if err := appendWAL(walPath, tidy.WALEntry{
+			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "intent", ManifestSHA256: manifestDigest,
 			StageDir: stageAlbumDir, TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir,
 			ArchiveRootID: plan.ArchiveRootID, AlbumFingerprint: ap.AlbumFingerprint,
 			CollectionIntent: plan.CollectionIntent, AlbumArtist: ap.AlbumArtist, AlbumTitle: ap.AlbumTitle,
 			Year: ap.Year, YearUnknown: ap.YearUnknown,
-		})
+		}); err != nil {
+			_ = os.RemoveAll(stageAlbumDir)
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 		if err := localfs.AtomicMoveNoReplace(stageAlbumDir, targetAlbumDir); err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "failed", Detail: err.Error()})
 			_ = os.RemoveAll(stageAlbumDir)
 			return writeCLIError(stderr, asJSON, "ATOMIC_MOVE_FAILED", err.Error(), "目标已存在或平台不支持原子不覆盖移动", ExitValidation)
 		}
-		_ = localfs.SyncDir(parentDir)
-		_ = appendWAL(walPath, tidy.WALEntry{
-			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "done",
+		if err := localfs.SyncDir(parentDir); err != nil {
+			return writeCLIError(stderr, asJSON, "ARCHIVE_SYNC_FAILED", err.Error(), "目录已移动，检查存储后用 tidy resume 核对", ExitRuntime)
+		}
+		if err := appendWAL(walPath, tidy.WALEntry{
+			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "done", ManifestSHA256: manifestDigest,
 			TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir,
 			ArchiveRootID: plan.ArchiveRootID, AlbumFingerprint: ap.AlbumFingerprint,
 			CollectionIntent: plan.CollectionIntent, AlbumArtist: ap.AlbumArtist, AlbumTitle: ap.AlbumTitle,
 			Year: ap.Year, YearUnknown: ap.YearUnknown,
-		})
+		}); err != nil {
+
+			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+		}
 
 		// Step 4: optional ledger & B2 asset registration
 		if strings.TrimSpace(dbPath) != "" && (plan.CollectionIntent.Claim || plan.CollectionIntent.AttachItemID != "") {
-			_ = appendWAL(walPath, tidy.WALEntry{
+			if err := appendWAL(walPath, tidy.WALEntry{
 				RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "intent",
 				TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir, ArchiveRootID: plan.ArchiveRootID,
-			})
+			}); err != nil {
+
+				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			}
 			if err := applyTidyLedgerAndAsset(ctx, dbPath, plan.RequestHash, ap.Index, targetAlbumDir, manifest); err != nil {
 				_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "failed", Detail: err.Error()})
 				return writeCLIError(stderr, asJSON, "LEDGER_REGISTER_FAILED", err.Error(),
 					fmt.Sprintf("文件已原子落位；可执行 `musiclib tidy resume --wal %s --db %s` 幂等补写账本", walPath, dbPath), ExitRuntime)
 			}
-			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "done"})
+			if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "done"}); err != nil {
+
+				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			}
 		}
 
 		// Step 5: processed fingerprint record (K9: never moves source files).
@@ -646,8 +683,10 @@ func stageAndCleanAlbum(
 		}
 		snaps[tr.SourceRelPath] = sourceTrackSnapshot{pcmHash: origPCM, raw: origRM, tags: origTags}
 
-		if _, _, err := localfs.CopyFileExclusive(srcPath, dstPath); err != nil {
+		if _, digest, err := localfs.CopyFileExclusive(srcPath, dstPath); err != nil {
 			return nil, err
+		} else if !strings.EqualFold(digest, tr.SourceSHA256) {
+			return nil, fmt.Errorf("source changed during staging: %s", tr.SourceRelPath)
 		}
 		ext := strings.ToLower(filepath.Ext(dstPath))
 		if tr.StripFLACTrailing && ext == ".flac" {
@@ -908,97 +947,151 @@ func runTidyResume(args []string, stdout, stderr io.Writer) int {
 	defer f.Close()
 
 	type albumWAL struct {
-		reqHash       string
-		idx           int
-		commitDone    bool
-		ledgerDone    bool
-		stageDir      string
-		targetDir     string
-		targetRelDir  string
-		archiveRootID string
-		fingerprint   string
+		commit     tidy.WALEntry
+		ledgerDone bool
+		stageDir   string
 	}
 	states := map[string]*albumWAL{}
+	var ordered []*albumWAL
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		if strings.TrimSpace(sc.Text()) == "" {
 			continue
 		}
 		var e tidy.WALEntry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			continue
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.RequestHash == "" || e.AlbumIndex < 0 {
+			return writeCLIError(stderr, asJSON, "WAL_INVALID", "日志记录不完整，停止自动恢复", "请核对日志后重试", ExitValidation)
 		}
 		key := fmt.Sprintf("%s:%d", e.RequestHash, e.AlbumIndex)
-		st, ok := states[key]
-		if !ok {
-			st = &albumWAL{reqHash: e.RequestHash, idx: e.AlbumIndex}
+		st := states[key]
+		if st == nil {
+			st = &albumWAL{}
 			states[key] = st
+			ordered = append(ordered, st)
 		}
 		if e.StageDir != "" {
 			st.stageDir = e.StageDir
 		}
-		if e.TargetDir != "" {
-			st.targetDir = e.TargetDir
-		}
-		if e.TargetRelDir != "" {
-			st.targetRelDir = e.TargetRelDir
-		}
-		if e.ArchiveRootID != "" {
-			st.archiveRootID = e.ArchiveRootID
-		}
-		if e.AlbumFingerprint != "" {
-			st.fingerprint = e.AlbumFingerprint
-		}
-		if e.Step == "atomic_commit" && e.Phase == "done" {
-			st.commitDone = true
-		}
-		if e.Step == "ledger_and_asset" && e.Phase == "done" {
-			st.ledgerDone = true
+		switch e.Step {
+		case "atomic_commit":
+			st.commit = e
+		case "ledger_and_asset":
+			if e.Phase == "done" {
+				st.ledgerDone = true
+			}
 		}
 	}
-
+	if err := sc.Err(); err != nil {
+		return writeCLIError(stderr, asJSON, "WAL_READ_FAILED", err.Error(), "", ExitRuntime)
+	}
+	recorded, err := loadProcessedFingerprints(processedIdx)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_READ_FAILED", err.Error(), "", ExitRuntime)
+	}
 	ctx := context.Background()
 	resumed := 0
-	cleaned := 0
-	for _, st := range states {
-		if st.commitDone && !st.ledgerDone && strings.TrimSpace(dbPath) != "" {
-			mb, err := os.ReadFile(filepath.Join(st.targetDir, "tidy-manifest.json"))
-			if err != nil {
-				return writeCLIError(stderr, asJSON, "MANIFEST_READ_FAILED", err.Error(), "", ExitRuntime)
-			}
-			var m tidy.TidyManifest
-			if err := json.Unmarshal(mb, &m); err != nil {
-				return writeCLIError(stderr, asJSON, "MANIFEST_INVALID", err.Error(), "", ExitValidation)
-			}
-			if m.CollectionIntent.Claim || m.CollectionIntent.AttachItemID != "" {
-				if err := applyTidyLedgerAndAsset(ctx, dbPath, st.reqHash, st.idx, st.targetDir, m); err != nil {
-					return writeCLIError(stderr, asJSON, "RESUME_LEDGER_FAILED", err.Error(), "", ExitRuntime)
+	for _, st := range ordered {
+		ev := st.commit
+		if ev.Phase != "intent" && ev.Phase != "done" {
+			// A path in a journal alone is not sufficient evidence to delete a directory.
+			if st.stageDir != "" {
+				if _, err := os.Lstat(st.stageDir); !errors.Is(err, os.ErrNotExist) {
+					return writeCLIError(stderr, asJSON, "STAGE_REVIEW_REQUIRED", "检测到未完成的暂存目录，已保留供人工核对", st.stageDir, ExitNeedsReview)
 				}
-				_ = appendWAL(walPath, tidy.WALEntry{RequestHash: st.reqHash, AlbumIndex: st.idx, Step: "ledger_and_asset", Phase: "done"})
-				resumed++
 			}
-			if strings.TrimSpace(processedIdx) != "" {
-				_ = appendProcessedFingerprint(processedIdx, tidy.ProcessedRecord{
-					AlbumFingerprint: m.AlbumFingerprint,
-					RequestHash:      st.reqHash,
-					ArchiveRootID:    m.ArchiveRootID,
-					TargetRelDir:     m.TargetRelDir,
-					CompletedAt:      time.Now().UTC().Format(time.RFC3339),
-				})
+			continue
+		}
+		needIndex := strings.TrimSpace(processedIdx) != "" && !recorded[ev.AlbumFingerprint]
+		if st.ledgerDone && !needIndex {
+			continue
+		}
+		m, err := verifyPublishedAlbum(ev)
+		if err != nil {
+			return writeCLIError(stderr, asJSON, "RESUME_VERIFY_FAILED", err.Error(), "请核实归档目录和日志，未对本张专辑补记入账", ExitNeedsReview)
+		}
+		if ev.Phase == "intent" {
+			if err := localfs.SyncDir(filepath.Dir(ev.TargetDir)); err != nil {
+				return writeCLIError(stderr, asJSON, "ARCHIVE_SYNC_FAILED", err.Error(), "", ExitRuntime)
 			}
-		} else if !st.commitDone && st.stageDir != "" {
-			if _, err := os.Stat(st.stageDir); err == nil {
-				_ = os.RemoveAll(st.stageDir)
-				cleaned++
+			ev.Phase = "done"
+			ev.Timestamp = ""
+			if err := appendWAL(walPath, ev); err != nil {
+				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
 			}
 		}
+		if !st.ledgerDone && (m.CollectionIntent.Claim || m.CollectionIntent.AttachItemID != "") {
+			if strings.TrimSpace(dbPath) == "" {
+				return writeCLIError(stderr, asJSON, "DB_REQUIRED_FOR_INTENT", "恢复入账需要 --db", "", ExitUsage)
+			}
+			if err := applyTidyLedgerAndAsset(ctx, dbPath, ev.RequestHash, ev.AlbumIndex, ev.TargetDir, m); err != nil {
+				return writeCLIError(stderr, asJSON, "RESUME_LEDGER_FAILED", err.Error(), "", ExitRuntime)
+			}
+			if err := appendWAL(walPath, tidy.WALEntry{RequestHash: ev.RequestHash, AlbumIndex: ev.AlbumIndex, Step: "ledger_and_asset", Phase: "done"}); err != nil {
+				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
+			}
+			resumed++
+		}
+		if needIndex && !recorded[m.AlbumFingerprint] {
+			if err := appendProcessedFingerprint(processedIdx, tidy.ProcessedRecord{
+				AlbumFingerprint: m.AlbumFingerprint, RequestHash: ev.RequestHash, ArchiveRootID: m.ArchiveRootID, TargetRelDir: m.TargetRelDir, CompletedAt: time.Now().UTC().Format(time.RFC3339),
+			}); err != nil {
+				return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_WRITE_FAILED", err.Error(), "", ExitRuntime)
+			}
+			recorded[m.AlbumFingerprint] = true
+		}
 	}
-
 	if asJSON {
-		_ = writeJSON(stdout, map[string]any{"status": "resumed", "resumed_albums": resumed, "cleaned_staging_dirs": cleaned})
+		_ = writeJSON(stdout, map[string]any{"status": "resumed", "resumed_albums": resumed, "cleaned_staging_dirs": 0})
 		return ExitOK
 	}
-	fmt.Fprintf(stdout, "恢复完成: 补写账本/资产 %d 张专辑，清理未落位暂存目录 %d 个。\n", resumed, cleaned)
+	fmt.Fprintf(stdout, "恢复完成，补写账本/资产 %d 张专辑。\n", resumed)
 	return ExitOK
+}
+
+// A rename may have finished even when its completion event was never flushed.
+// Reconcile the publication with the original intent before any ledger write.
+func verifyPublishedAlbum(ev tidy.WALEntry) (tidy.TidyManifest, error) {
+	var m tidy.TidyManifest
+	if ev.TargetDir == "" || ev.TargetRelDir == "" || ev.ArchiveRootID == "" {
+		return m, errors.New("incomplete publication identity")
+	}
+	data, err := os.ReadFile(filepath.Join(ev.TargetDir, "tidy-manifest.json"))
+	if err != nil {
+		return m, err
+	}
+	if ev.ManifestSHA256 != "" && ev.ManifestSHA256 != fmt.Sprintf("%x", sha256.Sum256(data)) {
+		return m, errors.New("published manifest changed")
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return m, err
+	}
+	if m.SchemaVersion != tidy.ManifestSchemaVersion || m.RequestHash != ev.RequestHash ||
+		m.ArchiveRootID != ev.ArchiveRootID || m.TargetRelDir != ev.TargetRelDir ||
+		m.AlbumFingerprint == "" || m.AlbumFingerprint != ev.AlbumFingerprint || m.CollectionIntent != ev.CollectionIntent {
+		return m, errors.New("manifest does not match publication intent")
+	}
+	files, err := scanAssetDirectoryReadOnly(ev.TargetDir)
+	if err != nil {
+		return m, err
+	}
+	byPath := make(map[string]asset.AssetFile, len(files))
+	for _, f := range files {
+		byPath[f.RelPath] = f
+	}
+	audio := false
+	for _, a := range m.Artifacts {
+		f, ok := byPath[a.RelPath]
+		if !ok || a.SizeBytes != f.SizeBytes || !strings.EqualFold(a.SHA256, f.SHA256) {
+			return m, fmt.Errorf("missing or changed artifact: %s", a.RelPath)
+		}
+		delete(byPath, a.RelPath)
+		if a.Role == "audio" && f.FileRole == asset.FileRoleAudio {
+			audio = true
+		}
+	}
+	if !audio {
+		return m, errors.New("manifest contains no verified audio")
+	}
+	return m, nil
 }

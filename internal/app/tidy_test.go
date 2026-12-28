@@ -277,6 +277,7 @@ func TestTidyEndToEndFLACAndMP4AndResumeAndB2Backup(t *testing.T) {
 	walEntry, _ := json.Marshal(tidy.WALEntry{
 		Timestamp: "2026-12-28T00:00:00Z", RequestHash: flacPlan.RequestHash, AlbumIndex: 0,
 		Step: "atomic_commit", Phase: "done",
+		AlbumFingerprint: flacPlan.Albums[0].AlbumFingerprint, CollectionIntent: flacPlan.CollectionIntent,
 		TargetDir: landedFLACDir, TargetRelDir: "SingerA/2025 - Dawn", ArchiveRootID: "nas",
 	})
 	if err := os.WriteFile(fakeWAL, append(walEntry, '\n'), 0o644); err != nil {
