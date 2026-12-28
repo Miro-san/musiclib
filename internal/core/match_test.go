@@ -105,32 +105,63 @@ func TestResolveReleaseOutcomes(t *testing.T) {
 	confirmedArtist := ArtistResolution{Status: IdentityConfirmed, MatchedID: "a1"}
 	unresolvedArtist := ArtistResolution{Status: IdentityNewCandidate}
 
-	if _, err := ResolveRelease(ctx, "Album", "2026", confirmedArtist, "", nil); err == nil {
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist}, nil); err == nil {
 		t.Fatal("nil catalog should return error")
 	}
 
-	r, err := ResolveRelease(ctx, "", "2026", confirmedArtist, "", &stubCatalog{})
+	r, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "", Year: "2026", Artist: confirmedArtist}, &stubCatalog{})
 	if err != nil || r.Status != IdentityNeedsReview || r.Outcome != ReleaseOutcomeEmptyTitle {
 		t.Fatalf("empty title = %+v err=%v", r, err)
 	}
 
-	r, err = ResolveRelease(ctx, "Album", "2026", unresolvedArtist, "", &stubCatalog{})
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: unresolvedArtist}, &stubCatalog{})
 	if err != nil || r.Status != IdentityNewCandidate || r.Outcome != ReleaseOutcomeArtistUnresolved {
 		t.Fatalf("artist unresolved = %+v err=%v", r, err)
 	}
 
-	r, err = ResolveRelease(ctx, "Album", "2026", confirmedArtist, "", &stubCatalog{})
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist}, &stubCatalog{})
 	if err != nil || r.Status != IdentityNewCandidate || r.Outcome != ReleaseOutcomeNoMatches {
 		t.Fatalf("no matches = %+v err=%v", r, err)
 	}
 
-	r, err = ResolveRelease(ctx, "Album", "2026", confirmedArtist, "", &stubCatalog{
+	// Single confirmed release with matching year still stays needs_review (edition_unverified, Issue #30).
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist}, &stubCatalog{
 		releases: map[string]ReleaseLookup{
 			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2026, Status: "confirmed"}}},
 		},
 	})
-	if err != nil || r.Status != IdentityConfirmed || r.Outcome != ReleaseOutcomeSingleConsistent || r.MatchedID != "r1" {
-		t.Fatalf("single consistent = %+v err=%v", r, err)
+	if err != nil || r.Status != IdentityNeedsReview || r.Outcome != ReleaseOutcomeEditionUnverified || r.MatchedID != "" || r.CatalogMatched {
+		t.Fatalf("single edition_unverified = %+v err=%v", r, err)
+	}
+
+	// Matching catalog number is evidence only — still stays edition_unverified for human confirmation (#30).
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", CatalogNumber: "TEST-JP", Artist: confirmedArtist}, &stubCatalog{
+		releases: map[string]ReleaseLookup{
+			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2026, Status: "confirmed", CatalogNumber: "TEST-JP"}}},
+		},
+	})
+	if err != nil || r.Status != IdentityNeedsReview || r.Outcome != ReleaseOutcomeEditionUnverified || !r.CatalogMatched {
+		t.Fatalf("matching catalog_number = %+v err=%v", r, err)
+	}
+
+	// Conflicting catalog numbers trigger catalog_mismatch (#30).
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", CatalogNumber: "TEST-DE", Artist: confirmedArtist}, &stubCatalog{
+		releases: map[string]ReleaseLookup{
+			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2026, Status: "confirmed", CatalogNumber: "TEST-JP"}}},
+		},
+	})
+	if err != nil || r.Status != IdentityNeedsReview || r.Outcome != ReleaseOutcomeCatalogMismatch || !r.CatalogMismatch {
+		t.Fatalf("conflicting catalog_number = %+v err=%v", r, err)
+	}
+
+	// Explicit new_edition keeps candidates visible and yields IdentityNewCandidate (#30).
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, NewReleaseEdition: true, ChooseReason: "German pressing"}, &stubCatalog{
+		releases: map[string]ReleaseLookup{
+			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2026, Status: "confirmed"}}},
+		},
+	})
+	if err != nil || r.Status != IdentityNewCandidate || r.Outcome != ReleaseOutcomeNewEditionSelected || len(r.Matches) != 1 || r.ChooseReason != "German pressing" {
+		t.Fatalf("new edition = %+v err=%v", r, err)
 	}
 
 	for _, tc := range []struct {
@@ -143,7 +174,7 @@ func TestResolveReleaseOutcomes(t *testing.T) {
 		{"year mismatch", "2026", ReleaseMatch{ID: "r1", Title: "Album", ReleaseYear: 2020, Status: "confirmed"}},
 		{"pending row", "2026", ReleaseMatch{ID: "r1", Title: "Album", ReleaseYear: 2026, Status: "pending_confirmation"}},
 	} {
-		r, err = ResolveRelease(ctx, "Album", tc.year, confirmedArtist, "", &stubCatalog{
+		r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: tc.year, Artist: confirmedArtist}, &stubCatalog{
 			releases: map[string]ReleaseLookup{"Album\x00a1": {Matches: []ReleaseMatch{tc.match}}},
 		})
 		if err != nil || r.Status != IdentityNeedsReview || r.Outcome != ReleaseOutcomeEvidenceInsufficient || r.MatchedID != "" {
@@ -151,7 +182,7 @@ func TestResolveReleaseOutcomes(t *testing.T) {
 		}
 	}
 
-	r, err = ResolveRelease(ctx, "Album", "2026", confirmedArtist, "", &stubCatalog{
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist}, &stubCatalog{
 		releases: map[string]ReleaseLookup{
 			"Album\x00a1": {Matches: []ReleaseMatch{
 				{ID: "r2", Title: "Album", ReleaseYear: 2026, Status: "confirmed"},
@@ -164,7 +195,19 @@ func TestResolveReleaseOutcomes(t *testing.T) {
 		t.Fatalf("ambiguous = %+v err=%v", r, err)
 	}
 
-	r, err = ResolveRelease(ctx, "Album", "2026", confirmedArtist, "r1", &stubCatalog{
+	// Manual choice with year mismatch requires ChooseReason (#30).
+	if _, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "r1"}, &stubCatalog{
+		releases: map[string]ReleaseLookup{
+			"Album\x00a1": {Matches: []ReleaseMatch{
+				{ID: "r2", Title: "Album", ReleaseYear: 2026, Status: "confirmed"},
+				{ID: "r1", Title: "Album", ReleaseYear: 2020, Status: "confirmed"},
+			}},
+		},
+	}); !errors.Is(err, ErrReleaseYearOverrideReasonRequired) {
+		t.Fatalf("expected ErrReleaseYearOverrideReasonRequired, got %v", err)
+	}
+
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "r1", ChooseReason: "reissue tag"}, &stubCatalog{
 		releases: map[string]ReleaseLookup{
 			"Album\x00a1": {Matches: []ReleaseMatch{
 				{ID: "r2", Title: "Album", ReleaseYear: 2026, Status: "confirmed"},
@@ -172,11 +215,11 @@ func TestResolveReleaseOutcomes(t *testing.T) {
 			}},
 		},
 	})
-	if err != nil || r.Status != IdentityConfirmed || r.Outcome != ReleaseOutcomeManualSelected || r.MatchedID != "r1" || r.Chosen == nil || !r.YearMismatch {
+	if err != nil || r.Status != IdentityConfirmed || r.Outcome != ReleaseOutcomeManualSelected || r.MatchedID != "r1" || r.Chosen == nil || !r.YearMismatch || r.ChooseReason != "reissue tag" {
 		t.Fatalf("manual selected with year mismatch = %+v err=%v", r, err)
 	}
 
-	if _, err := ResolveRelease(ctx, "Album", "2026", confirmedArtist, "", &stubCatalog{releaseErr: errors.New("boom")}); err == nil || !strings.Contains(err.Error(), "lookup release") {
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist}, &stubCatalog{releaseErr: errors.New("boom")}); err == nil || !strings.Contains(err.Error(), "lookup release") {
 		t.Fatalf("lookup err = %v", err)
 	}
 }
@@ -186,16 +229,19 @@ func TestResolveReleaseChoiceErrors(t *testing.T) {
 	confirmedArtist := ArtistResolution{Status: IdentityConfirmed, MatchedID: "a1"}
 	unresolvedArtist := ArtistResolution{Status: IdentityNewCandidate}
 
-	if _, err := ResolveRelease(ctx, "", "2026", confirmedArtist, "r1", &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceMissingTitle) {
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Artist: confirmedArtist, ChooseReleaseID: "r1", NewReleaseEdition: true}, &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceConflict) {
+		t.Fatalf("conflict err = %v", err)
+	}
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "r1"}, &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceMissingTitle) {
 		t.Fatalf("missing title err = %v", err)
 	}
-	if _, err := ResolveRelease(ctx, "Album", "2026", unresolvedArtist, "r1", &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceArtistUnresolved) {
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: unresolvedArtist, ChooseReleaseID: "r1"}, &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceArtistUnresolved) {
 		t.Fatalf("artist unresolved err = %v", err)
 	}
-	if _, err := ResolveRelease(ctx, "Album", "2026", confirmedArtist, "r1", &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceNoCandidates) {
+	if _, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "r1"}, &stubCatalog{}); !errors.Is(err, ErrReleaseChoiceNoCandidates) {
 		t.Fatalf("no candidates err = %v", err)
 	}
-	r, err := ResolveRelease(ctx, "Album", "2026", confirmedArtist, "nope", &stubCatalog{
+	r, err := ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "nope"}, &stubCatalog{
 		releases: map[string]ReleaseLookup{
 			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", Status: "confirmed"}}},
 		},
@@ -203,7 +249,7 @@ func TestResolveReleaseChoiceErrors(t *testing.T) {
 	if !errors.Is(err, ErrReleaseChoiceNotFound) || len(r.Matches) != 1 {
 		t.Fatalf("not found = %+v err=%v", r, err)
 	}
-	r, err = ResolveRelease(ctx, "Album", "2026", confirmedArtist, "rp", &stubCatalog{
+	r, err = ResolveRelease(ctx, ReleaseResolveInput{Title: "Album", Year: "2026", Artist: confirmedArtist, ChooseReleaseID: "rp"}, &stubCatalog{
 		releases: map[string]ReleaseLookup{
 			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "rp", Title: "Album", Status: "pending_confirmation"}}},
 		},

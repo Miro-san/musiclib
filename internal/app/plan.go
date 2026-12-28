@@ -23,13 +23,16 @@ var newProber = func() (core.TagProber, error) { return ffprobe.NewDefault() }
 
 // PlanOptions are the CLI flags for `musiclib plan` (R-003a).
 type PlanOptions struct {
-	Dir             string
-	DBPath          string
-	ArchiveRoot     string
-	Template        string
-	ChooseReleaseID string
-	OutPath         string
-	JSON            bool
+	Dir               string
+	DBPath            string
+	ArchiveRoot       string
+	Template          string
+	ChooseReleaseID   string
+	ChooseReason      string
+	NewReleaseEdition bool
+	PartialBatchNote  string
+	OutPath           string
+	JSON              bool
 
 	// resolvedOut is the symlink-resolved absolute destination for OutPath
 	// (real parent directory + base name), computed by validatePlanOutPath.
@@ -56,6 +59,9 @@ func parsePlanFlags(args []string, stderr io.Writer) (PlanOptions, error) {
 	fs.StringVar(&o.ArchiveRoot, "archive-root", "", "archive root directory (used for conflict preview; never created)")
 	fs.StringVar(&o.Template, "template", "", "naming template override (default: "+archive.DefaultNamingTemplate+")")
 	fs.StringVar(&o.ChooseReleaseID, "choose-release", "", "explicitly choose a release candidate ID from the listed album-level candidates")
+	fs.StringVar(&o.ChooseReason, "choose-reason", "", "reason for manual release choice (required when local year differs from chosen candidate)")
+	fs.BoolVar(&o.NewReleaseEdition, "new-release", false, "explicitly create a new pending_confirmation edition even if catalog candidates exist")
+	fs.StringVar(&o.PartialBatchNote, "partial-note", "", "explicit note for an intentional partial-disc or partial-track batch import")
 	fs.StringVar(&o.OutPath, "out", "", "write the structured proposal JSON to this new file (never overwrites)")
 	fs.BoolVar(&o.JSON, "json", false, "print proposal JSON (instead of the Chinese summary) to stdout")
 	if err := fs.Parse(args); err != nil {
@@ -282,11 +288,14 @@ func RunPlan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	in := archive.ProposalInput{
-		Album:           album,
-		FileHashes:      hashes,
-		ArchiveRoot:     opts.ArchiveRoot,
-		ChooseReleaseID: opts.ChooseReleaseID,
-		Options:         archive.DefaultNamingOptions(),
+		Album:             album,
+		FileHashes:        hashes,
+		ArchiveRoot:       opts.ArchiveRoot,
+		ChooseReleaseID:   opts.ChooseReleaseID,
+		ChooseReason:      opts.ChooseReason,
+		NewReleaseEdition: opts.NewReleaseEdition,
+		PartialBatchNote:  opts.PartialBatchNote,
+		Options:           archive.DefaultNamingOptions(),
 	}
 	if opts.Template != "" {
 		in.Options.Template = opts.Template

@@ -133,7 +133,16 @@ type ProposalInput struct {
 	// recorded in the proposal and changes request_hash. It never requires
 	// editing the original audio tags. Empty means no manual choice.
 	ChooseReleaseID string
-	Options         NamingOptions
+	// ChooseReason explains a manual release selection (REQUIRED when the local
+	// year differs from the chosen candidate's release_year, Issue #30).
+	ChooseReason string
+	// NewReleaseEdition explicitly records that these files represent a new
+	// pending_confirmation edition even when matching candidates exist (#30).
+	NewReleaseEdition bool
+	// PartialBatchNote documents an intentional partial-disc or partial-track
+	// batch import (Issue #31); recorded in CompletenessNote and request_hash.
+	PartialBatchNote string
+	Options          NamingOptions
 }
 
 // SourceFile is one file the proposal will read from (never modify).
@@ -166,8 +175,9 @@ type ArtistIdentity struct {
 // It is part of the proposal content and therefore bound to request_hash:
 // changing the chosen release changes the hash and requires fresh approval.
 type ReleaseSelection struct {
-	Mode           string   `json:"mode"` // "manual"
-	ReleaseID      string   `json:"release_id"`
+	Mode           string   `json:"mode"` // "manual" | "new_edition"
+	ReleaseID      string   `json:"release_id,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
 	CandidateCount int      `json:"candidate_count"`
 	Basis          []string `json:"basis"`
 }
@@ -190,14 +200,16 @@ type ReleaseIdentity struct {
 
 // AlbumIdentity is the album-level identity summary.
 type AlbumIdentity struct {
-	Status      ProposalStatus  `json:"status"`
-	ArtistTag   string          `json:"artist_tag"`
-	AlbumArtist string          `json:"album_artist_tag"`
-	AlbumTag    string          `json:"album_tag"`
-	DateTag     string          `json:"date_tag"`
-	Year        string          `json:"year"`
-	Artist      ArtistIdentity  `json:"artist"`
-	Release     ReleaseIdentity `json:"release"`
+	Status           ProposalStatus  `json:"status"`
+	ArtistTag        string          `json:"artist_tag"`
+	AlbumArtist      string          `json:"album_artist_tag"`
+	AlbumTag         string          `json:"album_tag"`
+	DateTag          string          `json:"date_tag"`
+	Year             string          `json:"year"`
+	CatalogNumber    string          `json:"catalog_number,omitempty"`
+	CompletenessNote string          `json:"completeness_note,omitempty"`
+	Artist           ArtistIdentity  `json:"artist"`
+	Release          ReleaseIdentity `json:"release"`
 }
 
 // TrackIdentity is the per-track identity basis.
@@ -207,6 +219,8 @@ type TrackIdentity struct {
 	Title      string   `json:"title"`
 	Track      string   `json:"track"`
 	TrackTotal string   `json:"track_total,omitempty"`
+	Disc       string   `json:"disc,omitempty"`
+	DiscTotal  string   `json:"disc_total,omitempty"`
 	Date       string   `json:"date"`
 	Basis      []string `json:"basis"`
 }
@@ -286,7 +300,7 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 	}
 
 	// Album-level tags: deterministic mode over track tags.
-	var artistVals, albumVals, dateVals, aaVals []string
+	var artistVals, albumVals, dateVals, aaVals, catVals []string
 	for _, tr := range in.Album.Tracks {
 		if tr.Tags.Artist != "" {
 			artistVals = append(artistVals, tr.Tags.Artist)
@@ -300,11 +314,15 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		if tr.Tags.AlbumArtist != "" {
 			aaVals = append(aaVals, tr.Tags.AlbumArtist)
 		}
+		if tr.Tags.CatalogNumber != "" {
+			catVals = append(catVals, tr.Tags.CatalogNumber)
+		}
 	}
 	artistTag, artistDistinct := modeValue(artistVals)
 	albumTag, albumDistinct := modeValue(albumVals)
 	dateTag, dateDistinct := modeValue(dateVals)
 	aaTag, _ := modeValue(aaVals)
+	catTag, catDistinct := modeValue(catVals)
 	year := core.ExtractYear(dateTag)
 
 	var p Proposal
@@ -329,6 +347,14 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 	if len(dateDistinct) > 1 {
 		albumQuestions = append(albumQuestions, fmt.Sprintf("多首曲目的 Date 标签不一致（%s）；请确认发行日期", strings.Join(dateDistinct, " / ")))
 	}
+	if len(catDistinct) > 1 {
+		albumQuestions = append(albumQuestions, fmt.Sprintf("多首曲目的目录号不一致（%s）；请确认版次目录号", strings.Join(catDistinct, " / ")))
+	}
+
+	// Issue #31: multi-disc and track completeness checks (only reports gaps
+	// when totals are explicitly stated in tags; otherwise marks unknown).
+	completenessNote, completenessQs := checkDiscAndTrackCompleteness(in.Album.Tracks, opts.Template, in.PartialBatchNote)
+	albumQuestions = append(albumQuestions, completenessQs...)
 
 	// Artist identity (delegated to pure core rules; localized wording here).
 	artistRes, err := core.ResolveArtist(ctx, artistTag, catalog)
@@ -363,9 +389,19 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 	}
 
 	// Release identity (delegated to pure core rules; localized wording here).
-	relRes, err := core.ResolveRelease(ctx, albumTag, year, artistRes, in.ChooseReleaseID, catalog)
+	relRes, err := core.ResolveRelease(ctx, core.ReleaseResolveInput{
+		Title:             albumTag,
+		Year:              year,
+		CatalogNumber:     catTag,
+		Artist:            artistRes,
+		ChooseReleaseID:   in.ChooseReleaseID,
+		ChooseReason:      in.ChooseReason,
+		NewReleaseEdition: in.NewReleaseEdition,
+	}, catalog)
 	if err != nil {
 		switch {
+		case errors.Is(err, core.ErrReleaseChoiceConflict):
+			return Proposal{}, fmt.Errorf("%w: 不能同时指定 --choose-release 与 --new-release", ErrInvalidChooseRelease)
 		case errors.Is(err, core.ErrReleaseChoiceMissingTitle):
 			return Proposal{}, fmt.Errorf("%w: 选择发行版本需要 Album 标签（当前无专辑标题，无法查候选）", ErrInvalidChooseRelease)
 		case errors.Is(err, core.ErrReleaseChoiceArtistUnresolved):
@@ -380,6 +416,8 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			return Proposal{}, fmt.Errorf("%w: 选择 %q 不在专辑级候选列表 [%s] 中", ErrInvalidChooseRelease, in.ChooseReleaseID, strings.Join(candIDs, ", "))
 		case errors.Is(err, core.ErrReleaseChoicePending):
 			return Proposal{}, fmt.Errorf("%w: 候选 %s 状态为 pending_confirmation（待确认记录不可被人工选为已确认版次）", ErrInvalidChooseRelease, relRes.Chosen.ID)
+		case errors.Is(err, core.ErrReleaseYearOverrideReasonRequired):
+			return Proposal{}, fmt.Errorf("%w: 本地年份 %s 与候选 %s 年份 %d 不一致，必须通过 --choose-reason 说明覆盖原因", ErrInvalidChooseRelease, year, relRes.Chosen.ID, relRes.Chosen.ReleaseYear)
 		default:
 			return Proposal{}, fmt.Errorf("proposal: %w", err)
 		}
@@ -397,17 +435,42 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 		albumQuestions = append(albumQuestions, "缺少 Album 标签，无法识别发行物；请补充标签后重新 plan")
 	case core.ReleaseOutcomeArtistUnresolved:
 		relID.Basis = append(relID.Basis, "Artist 未唯一匹配，跳过发行物查库 → 发行物身份待定（未查库）")
+	case core.ReleaseOutcomeNewEditionSelected:
+		selBasis := fmt.Sprintf("人工选择另建待确认新版次（保留 %d 个已有候选供对照）", len(relRes.Matches))
+		if relRes.ChooseReason != "" {
+			selBasis += "；原因：" + relRes.ChooseReason
+		}
+		relID.Selection = &ReleaseSelection{Mode: "new_edition", Reason: relRes.ChooseReason, CandidateCount: len(relRes.Matches), Basis: []string{selBasis}}
+		relID.Basis = append(relID.Basis, selBasis)
 	case core.ReleaseOutcomeManualSelected:
 		chosen := relRes.Chosen
 		selBasis := fmt.Sprintf("人工选择发行版本候选 %s（标题=%q，年份=%d，状态=%s），来自 %d 个专辑级候选；仅表示人工选定，本地证据只支持标题+Artist 匹配，未自动确认版次细节",
 			chosen.ID, chosen.Title, chosen.ReleaseYear, releaseStatusCN(chosen.Status), len(relRes.Matches))
 		if relRes.YearMismatch {
-			selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖）", year, chosen.ReleaseYear)
+			selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖，原因：%s）", year, chosen.ReleaseYear, relRes.ChooseReason)
 		}
-		relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, CandidateCount: len(relRes.Matches), Basis: []string{selBasis}}
+		relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, Reason: relRes.ChooseReason, CandidateCount: len(relRes.Matches), Basis: []string{selBasis}}
 		relID.Basis = append(relID.Basis, fmt.Sprintf("人工选定发行版本 %s（来自 %d 个专辑级候选；选择记录见 selection，非由本地标签自动推断）", chosen.ID, len(relRes.Matches)))
 	case core.ReleaseOutcomeNoMatches:
 		relID.Basis = append(relID.Basis, "专辑级标题+Artist 无已有发行物 → 待新建候选（不自动确认）")
+	case core.ReleaseOutcomeCatalogMismatch:
+		m := relRes.Matches[0]
+		detail := formatReleaseCandidateDiff(catTag, m)
+		relID.Basis = append(relID.Basis, "目录号冲突："+detail+"；不自动关联")
+		albumQuestions = append(albumQuestions,
+			fmt.Sprintf("目录号不一致（%s）；可能是不同压制/发行版次，请核对后选择另建待确认版（--new-release）或明确指定已有候选（--choose-release %s）", detail, m.ID))
+	case core.ReleaseOutcomeEditionUnverified:
+		m := relRes.Matches[0]
+		catNote := "本地未提供目录号对照"
+		if relRes.CatalogMatched {
+			catNote = "目录号一致（仅作核对证据之一）"
+		}
+		relID.Basis = append(relID.Basis,
+			fmt.Sprintf("库中版次 %s 已确认（%s），但本地文件版次待核对（%s；区分「库中版次已确认」与「这批文件属于该版次」）",
+				m.ID, formatReleaseCandidateShort(m), catNote))
+		albumQuestions = append(albumQuestions,
+			fmt.Sprintf("库中已有已确认版次 %s（%s），但文件版次待核对（%s）；请核对后使用 --choose-release %s 关联该版，或 --new-release 另建待确认新版次",
+				m.ID, formatReleaseCandidateShort(m), catNote, m.ID))
 	case core.ReleaseOutcomeSingleConsistent:
 		relID.Basis = append(relID.Basis, "专辑级标题+Artist 匹配已有发行物 "+relRes.MatchedID+"；本地年份 "+year+" 与 release_year 一致 → 版本证据一致")
 	case core.ReleaseOutcomeEvidenceInsufficient:
@@ -424,14 +487,16 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 
 	identityStatus := proposalStatusFromIdentity(core.WorstIdentityStatus(artistRes.Status, relRes.Status))
 	p.Identity = AlbumIdentity{
-		Status:      identityStatus,
-		ArtistTag:   artistTag,
-		AlbumArtist: aaTag,
-		AlbumTag:    albumTag,
-		DateTag:     dateTag,
-		Year:        year,
-		Artist:      artistID,
-		Release:     relID,
+		Status:           identityStatus,
+		ArtistTag:        artistTag,
+		AlbumArtist:      aaTag,
+		AlbumTag:         albumTag,
+		DateTag:          dateTag,
+		Year:             year,
+		CatalogNumber:    catTag,
+		CompletenessNote: completenessNote,
+		Artist:           artistID,
+		Release:          relID,
 	}
 
 	// Sources: tracks + covers, deterministic order.
@@ -550,6 +615,8 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			Title:      tr.Tags.Title,
 			Track:      tr.Tags.Track,
 			TrackTotal: tr.Tags.TrackTotal,
+			Disc:       tr.Tags.Disc,
+			DiscTotal:  tr.Tags.DiscTotal,
 			Date:       tr.Tags.Date,
 			Basis:      basis,
 		}
@@ -934,4 +1001,197 @@ func sortQuestions(q []PendingQuestion) {
 		}
 		return q[i].Question < q[j].Question
 	})
+}
+
+func formatReleaseCandidateShort(m core.ReleaseMatch) string {
+	var parts []string
+	if m.ReleaseYear > 0 {
+		parts = append(parts, fmt.Sprintf("年份=%d", m.ReleaseYear))
+	}
+	if m.CatalogNumber != "" {
+		parts = append(parts, "目录号="+m.CatalogNumber)
+	}
+	if m.Label != "" {
+		parts = append(parts, "厂牌="+m.Label)
+	}
+	if m.Country != "" {
+		parts = append(parts, "地区="+m.Country)
+	}
+	if m.Format != "" {
+		parts = append(parts, "介质="+m.Format)
+	}
+	if len(parts) == 0 {
+		return "无附加版次字段"
+	}
+	return strings.Join(parts, "，")
+}
+
+func formatReleaseCandidateDiff(localCat string, m core.ReleaseMatch) string {
+	return fmt.Sprintf("本地目录号=%s vs 候选 %s（%s）", localCat, m.ID, formatReleaseCandidateShort(m))
+}
+
+func parsePositiveInt(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func formatIntList(nums []int) string {
+	parts := make([]string, len(nums))
+	for i, n := range nums {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// checkDiscAndTrackCompleteness implements Issue #31:
+//   - Reports missing discs/tracks ONLY when totals are explicitly stated in tags.
+//   - When no totals exist anywhere, returns an informational "unknown completeness"
+//     note without blocking approval.
+//   - Rejects duplicate track numbers within the SAME disc (disc 1 track 1 and
+//     disc 2 track 1 are legal).
+//   - When multiple discs appear in one scan and the naming template omits {disc},
+//     surfaces a needs_review question recommending CD{disc:02}.
+//   - Allows intentional single-disc/partial imports when partialNote is non-empty.
+func checkDiscAndTrackCompleteness(tracks []core.TrackCandidate, tmpl, partialNote string) (note string, questions []string) {
+	partialNote = strings.TrimSpace(partialNote)
+	type discData struct {
+		trackNums   map[int][]string
+		trackTotals map[int]bool
+		maxTotal    int
+		count       int
+	}
+	byDisc := map[int]*discData{}
+	discTotals := map[int]bool{}
+	maxDiscTotal := 0
+	anyTrackTotal := false
+
+	for _, tr := range tracks {
+		if tr.ProbeError != "" {
+			continue
+		}
+		d := parsePositiveInt(tr.Tags.Disc)
+		if d == 0 {
+			d = 1
+		}
+		dt := parsePositiveInt(tr.Tags.DiscTotal)
+		if dt > 0 {
+			discTotals[dt] = true
+			if dt > maxDiscTotal {
+				maxDiscTotal = dt
+			}
+		}
+		dd := byDisc[d]
+		if dd == nil {
+			dd = &discData{trackNums: map[int][]string{}, trackTotals: map[int]bool{}}
+			byDisc[d] = dd
+		}
+		dd.count++
+		tn := parsePositiveInt(tr.Tags.Track)
+		if tn > 0 {
+			dd.trackNums[tn] = append(dd.trackNums[tn], tr.FileName)
+		}
+		tt := parsePositiveInt(tr.Tags.TrackTotal)
+		if tt > 0 {
+			anyTrackTotal = true
+			dd.trackTotals[tt] = true
+			if tt > dd.maxTotal {
+				dd.maxTotal = tt
+			}
+		}
+	}
+	if len(byDisc) == 0 {
+		return "", nil
+	}
+
+	discs := make([]int, 0, len(byDisc))
+	for d := range byDisc {
+		discs = append(discs, d)
+	}
+	sort.Ints(discs)
+
+	var notes []string
+	if partialNote != "" {
+		notes = append(notes, "单碟/分批导入说明："+partialNote)
+	}
+
+	if len(discTotals) > 1 {
+		vals := make([]int, 0, len(discTotals))
+		for v := range discTotals {
+			vals = append(vals, v)
+		}
+		sort.Ints(vals)
+		questions = append(questions, fmt.Sprintf("碟片总数标签不一致（%s）；请确认实际总碟数", formatIntList(vals)))
+	}
+
+	if maxDiscTotal > 1 {
+		var missingDiscs []int
+		for d := 1; d <= maxDiscTotal; d++ {
+			if byDisc[d] == nil {
+				missingDiscs = append(missingDiscs, d)
+			}
+		}
+		if len(missingDiscs) > 0 && partialNote == "" {
+			missLabels := make([]string, len(missingDiscs))
+			for i, d := range missingDiscs {
+				missLabels[i] = fmt.Sprintf("Disc %d", d)
+			}
+			questions = append(questions, fmt.Sprintf(
+				"本次只扫到 %d/%d 碟（本次未见 %s）；非递归扫描只能说明本次未见，不能断言整套藏品缺碟，请确认是否分目录/分批处理（或通过 --partial-note 说明）",
+				len(discs), maxDiscTotal, strings.Join(missLabels, "、")))
+		}
+	}
+
+	for _, d := range discs {
+		dd := byDisc[d]
+		if len(dd.trackTotals) > 1 {
+			vals := make([]int, 0, len(dd.trackTotals))
+			for v := range dd.trackTotals {
+				vals = append(vals, v)
+			}
+			sort.Ints(vals)
+			questions = append(questions, fmt.Sprintf("碟 %d 曲目总数标签不一致（%s）；请确认总曲数", d, formatIntList(vals)))
+		}
+		nums := make([]int, 0, len(dd.trackNums))
+		for n := range dd.trackNums {
+			nums = append(nums, n)
+		}
+		sort.Ints(nums)
+		for _, n := range nums {
+			files := dd.trackNums[n]
+			if len(files) > 1 {
+				sort.Strings(files)
+				questions = append(questions, fmt.Sprintf("碟 %d 存在重复曲目号 %02d（%s）", d, n, strings.Join(files, " / ")))
+			}
+			if dd.maxTotal > 0 && n > dd.maxTotal {
+				questions = append(questions, fmt.Sprintf("碟 %d 曲目号 %d 超出标签标明总数 %d", d, n, dd.maxTotal))
+			}
+		}
+		if dd.maxTotal > 0 {
+			var missingTracks []int
+			for n := 1; n <= dd.maxTotal; n++ {
+				if len(dd.trackNums[n]) == 0 {
+					missingTracks = append(missingTracks, n)
+				}
+			}
+			if len(missingTracks) > 0 && partialNote == "" {
+				questions = append(questions, fmt.Sprintf(
+					"碟 %d 本次未见第 %s 轨（标签标明共 %d 首，本次扫到 %d 首）；请确认是否缺轨或分批导入（或通过 --partial-note 说明）",
+					d, formatIntList(missingTracks), dd.maxTotal, dd.count))
+			}
+		}
+	}
+
+	if len(discs) > 1 && !strings.Contains(tmpl, "{disc") {
+		questions = append(questions, fmt.Sprintf(
+			"检测到多碟（共 %d 碟：%s），同一目录下可能出现多首 01 号曲目，当前模板未包含 {disc}；建议分目录存放或改用含碟号模板如 {artist}/{year} - {album}/CD{disc:02}/{track:02} - {title}.{ext}",
+			len(discs), formatIntList(discs)))
+	}
+
+	if maxDiscTotal == 0 && !anyTrackTotal {
+		notes = append(notes, "完整性未知（本地标签未标注曲目/碟片总数）")
+	}
+	return strings.Join(notes, "；"), questions
 }

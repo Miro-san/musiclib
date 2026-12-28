@@ -39,6 +39,10 @@ type Tags struct {
 	TrackTotal  string
 	Disc        string
 	DiscTotal   string
+	// CatalogNumber is extracted read-only for edition matching (Issue #30).
+	// It is intentionally NOT part of TagFieldsFirstBatch so existing albums
+	// without it never fail MissingFirstBatch checks.
+	CatalogNumber string
 }
 
 // TagProbeResult is what a TagProber returns for one file.
@@ -114,6 +118,7 @@ var tagFieldAliases = map[string][]string{
 	"date":         {"date", "year"},
 	"track":        {"track", "tracknumber", "track_number", "tracknum"},
 	"disc":         {"disc", "disk", "discnumber", "disc_number"},
+	"catalog_no":   {"catalognumber", "catalog_number", "catalog", "catno", "catalogid"},
 }
 
 // tagAliasToField maps every raw alias (lowercase) to its normalized field.
@@ -187,6 +192,7 @@ func NormalizeTags(raw map[string]string) Tags {
 	t.Date = first(folded, "date")
 	t.Track, t.TrackTotal = splitNumberTotal(first(folded, "track"))
 	t.Disc, t.DiscTotal = splitNumberTotal(first(folded, "disc"))
+	t.CatalogNumber = first(folded, "catalog_no")
 	return t
 }
 

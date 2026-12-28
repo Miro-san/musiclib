@@ -55,8 +55,8 @@ func summaryMakeTrack(dir, name, ext, title, artist, album, date, trackNo, total
 func summaryBaseAlbum() core.AlbumCandidate {
 	dir := "/albums/zaixiangxiang"
 	tracks := []core.TrackCandidate{
-		summaryMakeTrack(dir, "01. 雨 (Intro).m4a", ".m4a", "雨 (Intro)", "宋冬野", "再想想", "2026-06-29", "1", "11"),
-		summaryMakeTrack(dir, "02. 與我交談.m4a", ".m4a", "與我交談", "宋冬野", "再想想", "2026-06-29", "2", "11"),
+		summaryMakeTrack(dir, "01. 雨 (Intro).m4a", ".m4a", "雨 (Intro)", "宋冬野", "再想想", "2026-06-29", "1", "2"),
+		summaryMakeTrack(dir, "02. 與我交談.m4a", ".m4a", "與我交談", "宋冬野", "再想想", "2026-06-29", "2", "2"),
 	}
 	return core.AlbumCandidate{
 		Dir:        dir,
@@ -104,7 +104,7 @@ func TestRenderPlanSummarySectionsAndDeterminism(t *testing.T) {
 		"逐文件审阅（2）:", "[01] 01. 雨 (Intro).m4a → 宋冬野/2026 - 再想想/01 - 雨 (Intro).m4a",
 		"源文件: ", "SHA-256: aaaaaaaaaaaa…（完整值见提案 JSON）", "状态: 待新建候选（不自动确认）",
 		"拟写标签（仅归档副本；白名单 5 项；原值 → 拟写值）:",
-		"Title: 雨 (Intro)（无变化）", "Track: 1/11（无变化）",
+		"Title: 雨 (Intro)（无变化）", "Track: 1/2（无变化）",
 		"其他标签原样保留（2 项）: album_artist, disc",
 		"冲突（0）:", "待确认事项（0）:",
 		"跳过文件（1）:", "再想想 歌词文件.zip：不是音频或封面文件（歌词压缩包等待 D10 决策）",

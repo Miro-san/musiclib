@@ -142,6 +142,12 @@ func RenderPlanSummaryFor(p archive.Proposal, planPath string) string {
 	fmt.Fprintf(&b, "专辑: %s ｜ 歌手: %s ｜ 发行年: %s ｜ 日期: %s\n",
 		orUnknown(p.Identity.AlbumTag), orUnknown(p.Identity.ArtistTag),
 		orUnknown(p.Identity.Year), orUnknown(p.Identity.DateTag))
+	if p.Identity.CatalogNumber != "" {
+		fmt.Fprintf(&b, "目录号: %s\n", CleanText(p.Identity.CatalogNumber))
+	}
+	if p.Identity.CompletenessNote != "" {
+		fmt.Fprintf(&b, "完整性: %s\n", CleanText(p.Identity.CompletenessNote))
+	}
 	fmt.Fprintf(&b, "来源目录: %s\n", orUnknown(p.AlbumDir))
 	if p.ArchiveRoot != "" {
 		fmt.Fprintf(&b, "归档根目录: %s\n", CleanText(p.ArchiveRoot))
@@ -187,12 +193,21 @@ func RenderPlanSummaryFor(p archive.Proposal, planPath string) string {
 			} else if rel.Selection == nil && rel.MatchedID == m.ID {
 				mark = "  ← 已匹配"
 			}
-			fmt.Fprintf(&b, "      - id=%s ｜ 标题=%s ｜ 年份=%s ｜ 状态=%s%s\n",
-				CleanText(m.ID), CleanText(m.Title), year, releaseStatusCN(m.Status), mark)
+			fmt.Fprintf(&b, "      - id=%s ｜ 标题=%s ｜ 年份=%s ｜ 目录号=%s ｜ 厂牌=%s ｜ 地区=%s ｜ 介质=%s ｜ 状态=%s%s\n",
+				CleanText(m.ID), CleanText(m.Title), year,
+				orDashSummary(m.CatalogNumber), orDashSummary(m.Label), orDashSummary(m.Country), orDashSummary(m.Format),
+				releaseStatusCN(m.Status), mark)
 		}
 	}
 	if rel.Selection != nil {
-		fmt.Fprintf(&b, "    人工选择: release_id=%s（来自 %d 个候选）\n", CleanText(rel.Selection.ReleaseID), rel.Selection.CandidateCount)
+		if rel.Selection.Mode == "new_edition" {
+			fmt.Fprintf(&b, "    人工选择: 另建待确认新版次（保留 %d 个已有候选供对照）\n", rel.Selection.CandidateCount)
+		} else {
+			fmt.Fprintf(&b, "    人工选择: release_id=%s（来自 %d 个候选）\n", CleanText(rel.Selection.ReleaseID), rel.Selection.CandidateCount)
+		}
+		if rel.Selection.Reason != "" {
+			fmt.Fprintf(&b, "      选择原因: %s\n", CleanText(rel.Selection.Reason))
+		}
 		for _, line := range rel.Selection.Basis {
 			fmt.Fprintf(&b, "      选择依据: %s\n", CleanText(line))
 		}
@@ -246,6 +261,13 @@ func RenderPlanSummaryFor(p archive.Proposal, planPath string) string {
 		}
 		for _, line := range tr.Identity.Basis {
 			fmt.Fprintf(&b, "     识别依据: %s\n", CleanText(line))
+		}
+		if tr.Identity.Disc != "" {
+			discText := tr.Identity.Disc
+			if tr.Identity.DiscTotal != "" {
+				discText += "/" + tr.Identity.DiscTotal
+			}
+			fmt.Fprintf(&b, "     碟号: %s\n", CleanText(discText))
 		}
 		fmt.Fprintf(&b, "     拟写标签（仅归档副本；白名单 5 项；原值 → 拟写值）:\n")
 		for _, tw := range tr.TagWrites {
@@ -312,6 +334,13 @@ func RenderPlanSummaryFor(p archive.Proposal, planPath string) string {
 		fmt.Fprintf(&b, "  当前提案不可 apply。\n")
 	}
 	return b.String()
+}
+
+func orDashSummary(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "（未知）"
+	}
+	return CleanText(s)
 }
 
 func cleanOrEmpty(s string) string {
