@@ -98,7 +98,9 @@ func (c *Catalog) LookupRelease(ctx context.Context, title, artistID string) (co
 		return out, nil
 	}
 	rows, err := c.db.QueryContext(ctx, `
-		SELECT r.id, r.title, COALESCE(r.release_year, 0), r.status
+		SELECT r.id, r.title, COALESCE(r.release_year, 0), r.status,
+		       COALESCE(r.catalog_number, ''), COALESCE(r.label, ''),
+		       COALESCE(r.country, ''), COALESCE(r.format, '')
 		FROM releases r
 		JOIN release_artists ra ON ra.release_id = r.id
 		WHERE r.title = ? AND ra.artist_id = ?
@@ -109,7 +111,7 @@ func (c *Catalog) LookupRelease(ctx context.Context, title, artistID string) (co
 	defer rows.Close()
 	for rows.Next() {
 		var m core.ReleaseMatch
-		if err := rows.Scan(&m.ID, &m.Title, &m.ReleaseYear, &m.Status); err != nil {
+		if err := rows.Scan(&m.ID, &m.Title, &m.ReleaseYear, &m.Status, &m.CatalogNumber, &m.Label, &m.Country, &m.Format); err != nil {
 			return core.ReleaseLookup{}, fmt.Errorf("storage: scan release row: %w", err)
 		}
 		out.Matches = append(out.Matches, m)

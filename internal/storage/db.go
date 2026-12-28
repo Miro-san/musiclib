@@ -65,6 +65,46 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenForInit opens a database for `musiclib init` without --with-backup.
+// Brand-new databases (no migration history) and already-current databases
+// succeed normally. Existing older databases with migration history and pending
+// migrations fail closed with ErrSchemaUpgradeRequired so upgrades never run
+// without a verified pre-migration backup (Issue #28, DECISIONS #3).
+func OpenForInit(ctx context.Context, path string) (*sql.DB, error) {
+	db, err := openRaw(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := planMigrations(ctx, db, EmbeddedMigrations())
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if len(plan.pending) == 0 {
+		return db, nil
+	}
+	applied, err := readApplied(ctx, db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if len(applied) > 0 {
+		curVer, verErr := readSchemaVersion(ctx, db)
+		_ = db.Close()
+		if verErr != nil {
+			return nil, fmt.Errorf("%w: could not read schema_version (%v); requires pre-migration backup before upgrading to %d",
+				ErrSchemaUpgradeRequired, verErr, LatestSchemaVersion)
+		}
+		return nil, fmt.Errorf("%w: database at schema_version %d requires pre-migration backup before upgrading to %d",
+			ErrSchemaUpgradeRequired, curVer, LatestSchemaVersion)
+	}
+	if err := Migrate(ctx, db, EmbeddedMigrations()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
 // OpenNoMigrate opens an existing SQLite database at path, applies database
 // settings, and validates checksums and schema compatibility without applying
 // any pending migrations. If migrations are pending it closes the pool and

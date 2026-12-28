@@ -84,7 +84,7 @@ func RunInit(args []string, stdout, stderr io.Writer) int {
 	if withBackup {
 		db, err = storage.OpenWithBackup(ctx, dbPath)
 	} else {
-		db, err = storage.Open(ctx, dbPath)
+		db, err = storage.OpenForInit(ctx, dbPath)
 	}
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)

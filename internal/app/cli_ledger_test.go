@@ -492,3 +492,124 @@ func TestCLIK6MaintenanceRevokeSearchAndV1Backup(t *testing.T) {
 		t.Fatalf("v1 schema_version after backup = (%d, %v), want 1", ver, err)
 	}
 }
+
+// TestRunInitRefusesUpgradeWithoutWithBackupAndSucceedsWithBackup covers Issue #28:
+// opening an existing v2 DB with `init` without --with-backup must fail closed
+// leaving schema_version=2 and all rows intact; --with-backup without backups/
+// also fails closed; once backups/ exists it captures a verified v2 snapshot
+// before upgrading to v3; brand-new DB and already-v3 DB work without --with-backup.
+func TestRunInitRefusesUpgradeWithoutWithBackupAndSucceedsWithBackup(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "demo.db")
+	ctx := context.Background()
+
+	// Build a genuine v2 database with existing artist, release, item and decision rows.
+	m1, err := fs.ReadFile(storage.EmbeddedMigrations(), "001_initial.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := fs.ReadFile(storage.EmbeddedMigrations(), "002_ledger_decisions.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := storage.DSN(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2DB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Migrate(ctx, v2DB, fstest.MapFS{
+		"001_initial.sql":          &fstest.MapFile{Data: m1},
+		"002_ledger_decisions.sql": &fstest.MapFile{Data: m2},
+	}); err != nil {
+		_ = v2DB.Close()
+		t.Fatalf("migrate v2: %v", err)
+	}
+	ts := "2026-12-26T00:00:00Z"
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO artists (id, canonical_name, version, created_at, updated_at) VALUES ('a-v2', 'Legacy Artist', 1, ?, ?)`, []any{ts, ts}},
+		{`INSERT INTO releases (id, title, release_year, status, version, created_at, updated_at) VALUES ('r-v2', 'Legacy Album', 1998, 'confirmed', 1, ?, ?)`, []any{ts, ts}},
+		{`INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES ('r-v2', 'a-v2', 1, 'main', 'Legacy Artist')`, nil},
+		{`INSERT INTO collection_items (id, release_id, kind, version, created_at, updated_at) VALUES ('i-v2', 'r-v2', 'physical', 1, ?, ?)`, []any{ts, ts}},
+		{`INSERT INTO ledger_decisions (id, action, entity_type, entity_id, release_id, reason, evidence_json, decided_by, decided_at, created_at) VALUES ('d-v2', 'claim_collection', 'collection_item', 'i-v2', 'r-v2', 'owned', '{}', 'owner', ?, ?)`, []any{ts, ts}},
+	} {
+		if _, err := v2DB.ExecContext(ctx, stmt.q, stmt.args...); err != nil {
+			_ = v2DB.Close()
+			t.Fatalf("seed v2 %q: %v", stmt.q, err)
+		}
+	}
+	_ = v2DB.Close()
+
+	// 1. init without --with-backup must refuse to upgrade v2 -> v3.
+	code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", dbPath, "--json")
+	if code != ExitValidation || !strings.Contains(errOut, "SCHEMA_UPGRADE_REQUIRED") || !strings.Contains(errOut, "--with-backup") {
+		t.Fatalf("init without --with-backup: code=%d stderr=%s, want 4/SCHEMA_UPGRADE_REQUIRED", code, errOut)
+	}
+	checkVer := func(p string, want int) {
+		t.Helper()
+		d, err := sql.Open("sqlite", "file:"+filepath.ToSlash(p)+"?mode=ro")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		var v int
+		if err := d.QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil || v != want {
+			t.Fatalf("%s schema_version=%d (err=%v), want %d", p, v, err, want)
+		}
+	}
+	checkVer(dbPath, 2)
+
+	// 2. init --with-backup while backups/ does not exist must fail closed, keeping v2.
+	if code, _, _ := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", dbPath, "--with-backup", "--json"); code == ExitOK {
+		t.Fatal("expected init --with-backup to fail when backups/ does not exist")
+	}
+	checkVer(dbPath, 2)
+
+	// 3. Create backups/, run init --with-backup -> creates v2 snapshot then upgrades to v3.
+	backupsDir := storage.DefaultBackupDir(dbPath)
+	if err := os.Mkdir(backupsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", dbPath, "--with-backup", "--json"); code != ExitOK {
+		t.Fatalf("init --with-backup exit=%d stderr=%s", code, errOut)
+	}
+	checkVer(dbPath, storage.LatestSchemaVersion)
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 backup snapshot, got %v (err=%v)", entries, err)
+	}
+	checkVer(filepath.Join(backupsDir, entries[0].Name()), 2)
+
+	// Verify existing rows survived upgrade intact.
+	upDB, err := storage.OpenNoMigrate(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var itemCount, decCount int
+	_ = upDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM collection_items`).Scan(&itemCount)
+	_ = upDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger_decisions`).Scan(&decCount)
+	_ = upDB.Close()
+	if itemCount != 1 || decCount != 1 {
+		t.Fatalf("rows lost after upgrade: items=%d decisions=%d", itemCount, decCount)
+	}
+
+	// 4. Already-latest DB and brand-new DB both succeed without --with-backup.
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", dbPath, "--json"); code != ExitOK {
+		t.Fatalf("init on already-v3 db failed: code=%d stderr=%s", code, errOut)
+	}
+	freshPath := filepath.Join(dir, "fresh.db")
+	if code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunInit(a, o, e) },
+		"--db", freshPath, "--json"); code != ExitOK {
+		t.Fatalf("init on brand-new db failed: code=%d stderr=%s", code, errOut)
+	}
+	checkVer(freshPath, storage.LatestSchemaVersion)
+}
