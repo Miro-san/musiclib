@@ -44,10 +44,15 @@ var expectedV1Tables = []string{
 	"source_metadata",
 }
 
-// expectedTables is the full current table set after migration 002: 13 tables.
+// expectedTables is the full current table set after migration 004: 18 tables.
 var expectedTables = []string{
 	"artist_aliases",
 	"artists",
+	"asset_digital_copies",
+	"asset_file_sets",
+	"asset_files",
+	"asset_storage_locations",
+	"asset_verify_logs",
 	"collection_items",
 	"display_preference_history",
 	"display_preferences",

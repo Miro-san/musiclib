@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"io"
 	"math"
 	"net/http"
@@ -283,6 +286,61 @@ func TestRunDoctorReadOnlySyntheticSuite(t *testing.T) {
 	stderr.Reset()
 	if code := RunDoctor([]string{"--strict", fakeDir}, &stdout, &stderr); code != ExitNeedsReview {
 		t.Fatalf("RunDoctor(--strict fake lossless) exit=%d, want %d", code, ExitNeedsReview)
+	}
+}
+
+func TestRunDoctorAcceptsArchivedLayout(t *testing.T) {
+	runner, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	disc1 := filepath.Join(dir, "Disc 01")
+	disc2 := filepath.Join(dir, "Disc 02")
+	booklet := filepath.Join(dir, "Booklet")
+	for _, d := range []string{disc1, disc2, booklet} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	genSyntheticAudio(t, runner.Binary(), filepath.Join(disc1, "01 - One.flac"), map[string]string{
+		"title": "One", "artist": "Artist", "album": "Double", "album_artist": "Artist",
+		"date": "2025", "track": "1/1", "disc": "1/2",
+	})
+	genSyntheticAudio(t, runner.Binary(), filepath.Join(disc2, "01 - Two.flac"), map[string]string{
+		"title": "Two", "artist": "Artist", "album": "Double", "album_artist": "Artist",
+		"date": "2025", "track": "1/1", "disc": "2/2",
+	})
+	if err := os.WriteFile(filepath.Join(disc1, "01 - One.lrc"), []byte("[00:00.00]One\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var covBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 600, 600))
+	img.SetRGBA(0, 0, color.RGBA{R: 100, G: 120, B: 140, A: 255})
+	if err := jpeg.Encode(&covBuf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cover.jpg"), covBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tidy-manifest.json"), []byte(`{"schema_version":"tidy_manifest/v1"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(booklet, "scan.pdf"), []byte("%PDF-1.4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := RunDoctor([]string{"--strict", "--skip-quality", "--json", dir}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("RunDoctor(--strict archived multi-disc) exit=%d, want 0; out=%s err=%s", code, stdout.String(), stderr.String())
+	}
+	var rep hygiene.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Summary.Albums != 1 || rep.Summary.Tracks != 2 || rep.Summary.Errors != 0 || rep.Summary.Warnings != 0 {
+		t.Fatalf("unexpected archived layout report: summary=%+v findings=%+v", rep.Summary, rep.Albums[0].Findings)
 	}
 }
 

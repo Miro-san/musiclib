@@ -127,8 +127,12 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 
 	// Per-track checks: H-101, H-002, H-006/H-007 collection.
 	for _, tr := range tracks {
-		stem := stemOf(tr.FileName)
-		trackStems[strings.ToLower(stem)] = tr.FileName
+		rel := tr.RelPath
+		if rel == "" {
+			rel = tr.FileName
+		}
+		trackStems[strings.ToLower(stemOf(rel))] = tr.FileName
+		trackStems[strings.ToLower(stemOf(tr.FileName))] = tr.FileName
 
 		// H-101: audio corrupt / probe error / magic mismatch / decode failure.
 		switch {
@@ -764,6 +768,10 @@ func evaluateEntries(entries []EntryInput, tracks []TrackInput, trackStems map[s
 			continue
 		}
 		if e.IsDir {
+			if strings.EqualFold(e.FileName, "Booklet") {
+				// Legitimate archive booklet attachment directory.
+				continue
+			}
 			findings = append(findings, Finding{
 				RuleID:      RuleUnknownFile,
 				Severity:    SeverityWarn,
@@ -774,16 +782,28 @@ func evaluateEntries(entries []EntryInput, tracks []TrackInput, trackStems map[s
 			})
 			continue
 		}
+		if strings.EqualFold(e.FileName, "tidy-manifest.json") {
+			// MusicLib's own archive manifest metadata file.
+			continue
+		}
 		ext := strings.ToLower(path.Ext(e.FileName))
 		switch ext {
 		case ".lrc":
-			if match, ok := trackStems[strings.ToLower(stemOf(e.FileName))]; ok {
+			lrcRel := e.RelPath
+			if lrcRel == "" {
+				lrcRel = e.FileName
+			}
+			match, ok := trackStems[strings.ToLower(stemOf(lrcRel))]
+			if !ok {
+				match, ok = trackStems[strings.ToLower(stemOf(e.FileName))]
+			}
+			if ok {
 				findings = append(findings, Finding{
 					RuleID:       RuleSidecarLRC,
 					Severity:     SeverityInfo,
 					AutoFix:      true,
-					FileRelPath:  e.FileName,
-					MessageUser:  fmt.Sprintf("同步歌词 %s 将与对应曲目 %s 同目录、同基名放置（不进 Booklet/）", e.FileName, match),
+					FileRelPath:  lrcRel,
+					MessageUser:  fmt.Sprintf("同步歌词 %s 将与对应曲目 %s 同目录、同基名放置（不进 Booklet/）", lrcRel, match),
 					DetailTech:   "matched_track=" + match,
 					SuggestedFix: map[string]string{"destination": "same_dir_as_track", "track": match},
 				})
@@ -792,8 +812,8 @@ func evaluateEntries(entries []EntryInput, tracks []TrackInput, trackStems map[s
 					RuleID:      RuleUnknownFile,
 					Severity:    SeverityWarn,
 					AutoFix:     false,
-					FileRelPath: e.FileName,
-					MessageUser: fmt.Sprintf("孤立歌词文件（未匹配到同基名曲目）: %s，请决定归入 Booklet/ 或跳过", e.FileName),
+					FileRelPath: lrcRel,
+					MessageUser: fmt.Sprintf("孤立歌词文件（未匹配到同基名曲目）: %s，请决定归入 Booklet/ 或跳过", lrcRel),
 					DetailTech:  "orphan .lrc",
 				})
 			}

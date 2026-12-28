@@ -15,15 +15,17 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-27，分支 `feat/core-k6`，基线 `main` = `4d8006e`）
+## 1. 当前状态（2026-12-28）
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v3：13 表 / 18 索引 / 23 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-5 已合入 `main`（`4d8006e`）；K-6（v3）在分支 `feat/core-k6` 待审计 |
-| **内核 v1（K-1～K-5）：登记、查询、修改、版次确认、统计收藏** | ✅ 已合入 `main`（`4d8006e`；含 20 条记录端到端验收测试） |
-| 归档分支：只读扫描 + ffprobe + SHA-256 + 提案 + 审阅验证（零写入） | ✅ CLI `plan` / `apply` 可用（回归 0 字节差异） |
-| 架构门禁：core / branches / adapters / 零中文四组防线 | ✅ `internal/architecture` 测试 |
-| 归档分支接上入库、归档复制、写标签、备份状态、唱片墙、外部源、播放 | ❌ 待 B 阶段推进 |
+| SQLite 账本 schema（v4：18 表 / 23 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + B2 迁移 `004_asset_tables.sql`（`LatestSchemaVersion = 4`）已实现，待评审合入 |
+| **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含端到端验收测试） |
+| 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-108`）+ `rawmeta` + `ffmpeg` + Apple/iTunes 只读 `lookup` | ✅ 已实现（支持已归档多碟 / `Booklet/` / `tidy-manifest.json` 复检） |
+| **B1 数字归档整理**：旧 `plan`/`apply`（只读零写入）+ 新 `tidy <plan\|apply\|resume>` 写入闭环（暂存清洗、五道 Verify 硬门槛、原子不覆盖落位、双阶段 WAL、`album_fingerprint`） | ✅ 已实现（合成 FLAC / ALAC M4A 端到端通过），待评审 |
+| **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导（未扫描 ≠ 未抓轨、单份 FLAC ≠ 已备份）、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已实现，待评审 |
+| 架构门禁：core / branches / adapters / hygiene / 零中文五组防线 | ✅ `internal/architecture` 测试 |
+| B3 唱片墙 / Web PWA、B4 Discogs/MusicBrainz、B5 拆轨、B6 AI 淘碟、B7 播放 | ⏳ 待推进（B3 设计稿由 Owner 同步中） |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -52,8 +54,8 @@ flowchart LR
 
 | 分支 | 内容 | 来自原规划 |
 | --- | --- | --- |
-| **B1 数字归档整理** | 已有扫描/提案/审批；下一步：审批后调用内核 `AddItem` 登记收藏 → 安全复制归档 → 副本写标签。详见 [branches/archive.md](branches/archive.md) | R-001～R-006、Slice 4 |
-| **B2 数字资产与备份状态** | `File` / `Digital Copy` / `File Set` / `Storage Location` / `Provenance`；"已抓轨 / 已备份 / 未验证"由记录推导 | Slice 3 |
+| **B1 数字归档整理** | ✅ 只读 `plan`/`apply`、`doctor` 体检及 `tidy <plan\|apply\|resume>` 写入闭环（暂存清洗、五道 Verify、原子不覆盖落位、双阶段 WAL、可选 `--claim`/`--attach-item` 入账登记）已实现待评审。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
+| **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4）、R-01 状态推导及 `musiclib asset` CLI 已实现待评审。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
 | **B3 录入与唱片墙** | 手机 PWA、扫码/条码录入、唱片墙、箱子与标签 | Slice 2 |
 | **B4 外部候选源** | MusicBrainz / Discogs，只提供候选与证据 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
