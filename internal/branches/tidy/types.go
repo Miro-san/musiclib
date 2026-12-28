@@ -96,6 +96,9 @@ type TrackPlan struct {
 type CoverPlan struct {
 	Action          string   `json:"action"` // "copy_best" | "extract_embedded" | "none"
 	SourceFileName  string   `json:"source_file_name,omitempty"`
+	SourceRelPath   string   `json:"source_rel_path,omitempty"`
+	SourceSizeBytes int64    `json:"source_size_bytes,omitempty"`
+	SourceSHA256    string   `json:"source_sha256,omitempty"`
 	SourceTrackName string   `json:"source_track_name,omitempty"`
 	TargetRelPath   string   `json:"target_rel_path,omitempty"` // "cover.jpg"
 	DroppedCovers   []string `json:"dropped_covers,omitempty"`
@@ -103,11 +106,13 @@ type CoverPlan struct {
 
 // SidecarPlan describes how a non-audio, non-cover file is handled.
 type SidecarPlan struct {
-	SourceFileName string `json:"source_file_name"`
-	SourceRelPath  string `json:"source_rel_path"`
-	Action         string `json:"action"` // "same_dir_lrc" | "booklet" | "ignore" | "skip"
-	TargetRelPath  string `json:"target_rel_path,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	SourceFileName  string `json:"source_file_name"`
+	SourceRelPath   string `json:"source_rel_path"`
+	SourceSizeBytes int64  `json:"source_size_bytes,omitempty"`
+	SourceSHA256    string `json:"source_sha256,omitempty"`
+	Action          string `json:"action"` // "same_dir_lrc" | "booklet" | "ignore" | "skip"
+	TargetRelPath   string `json:"target_rel_path,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 // AlbumPlan is the deterministic cleanup plan for one album directory.
@@ -126,6 +131,7 @@ type AlbumPlan struct {
 	IsCompilation     bool          `json:"is_compilation,omitempty"`
 	IsMultiDisc       bool          `json:"is_multi_disc,omitempty"`
 	TargetAlbumRelDir string        `json:"target_album_rel_dir"`
+	RegisterOnly      bool          `json:"register_only,omitempty"`
 	Blockers          []string      `json:"blockers,omitempty"`
 	PendingDecisions  []string      `json:"pending_decisions,omitempty"`
 	ApprovedWarnings  []string      `json:"approved_warnings,omitempty"`
@@ -209,11 +215,14 @@ type WALEntry struct {
 
 // ProcessedRecord records a completed album fingerprint (replaces --move-processed, K9).
 type ProcessedRecord struct {
-	AlbumFingerprint string `json:"album_fingerprint"`
-	RequestHash      string `json:"request_hash"`
-	SourceRootID     string `json:"source_root_id"`
-	SourceRelPath    string `json:"source_rel_path"`
-	ArchiveRootID    string `json:"archive_root_id"`
-	TargetRelDir     string `json:"target_rel_dir"`
-	CompletedAt      string `json:"completed_at"`
+	AlbumFingerprint string           `json:"album_fingerprint"`
+	RequestHash      string           `json:"request_hash"`
+	SourceRootID     string           `json:"source_root_id"`
+	SourceRelPath    string           `json:"source_rel_path"`
+	ArchiveRootID    string           `json:"archive_root_id"`
+	ArchiveRootDir   string           `json:"archive_root_dir,omitempty"`
+	TargetRelDir     string           `json:"target_rel_dir"`
+	LedgerCompleted  bool             `json:"ledger_completed,omitempty"`
+	CollectionIntent CollectionIntent `json:"collection_intent,omitempty"`
+	CompletedAt      string           `json:"completed_at"`
 }

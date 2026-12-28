@@ -129,6 +129,7 @@ type TrackInput struct {
 type CoverFileInput struct {
 	FileName string
 	RelPath  string
+	SHA256   string
 	Info     CoverInfo
 }
 
@@ -140,6 +141,7 @@ type EntryInput struct {
 	IsDir     bool
 	IsRegular bool
 	SizeBytes int64
+	SHA256    string
 }
 
 // LookupSuggestion holds read-only external metadata suggestions attached by

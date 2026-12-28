@@ -210,6 +210,10 @@ func runAssetRegister(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return writeCLIError(stderr, asJSON, "SCAN_FAILED", err.Error(), "确认目录存在且不含符号链接", ExitValidation)
 	}
+	physJSON, err := marshalDirPhysicalIdentity(dirPath)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "PHYSICAL_IDENTITY_FAILED", err.Error(), "确认目录可读取且不含符号链接", ExitValidation)
+	}
 	var manifestSHA, albumFP, coverRel string
 	if strings.TrimSpace(manifestPath) != "" {
 		b, merr := os.ReadFile(manifestPath)
@@ -280,6 +284,7 @@ func runAssetRegister(args []string, stdout, stderr io.Writer) int {
 		Role:             asset.FileSetRole(role),
 		ManifestSHA256:   manifestSHA,
 		VerifyStatus:     asset.VerifyUnverified,
+		PhysicalIdentity: physJSON,
 		Files:            files,
 	})
 	if err != nil {
@@ -322,9 +327,37 @@ func runAssetBackupRegister(args []string, stdout, stderr io.Writer) int {
 	defer db.Close()
 	svc := NewAssetService(db)
 
-	_, primaryFiles, err := svc.ListPrimaryFilesByCopy(ctx, copyID)
+	primarySet, primaryFiles, err := svc.ListPrimaryFilesByCopy(ctx, copyID)
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)
+	}
+	backupLoc, err := svc.GetLocationByRootID(ctx, rootID)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if backupLoc.ID == primarySet.StorageLocationID {
+		return writeCLIError(stderr, asJSON, "BACKUP_SAME_STORAGE_LOCATION",
+			"备份位置与主拷贝属于同一逻辑存储位置，拒绝登记为独立备份",
+			"请将备份存放到独立的存储位置并分别登记 root_id", ExitValidation)
+	}
+	backupPhys, err := localfs.InspectDirPhysicalIdentity(dirPath)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "PHYSICAL_IDENTITY_FAILED", err.Error(), "确认备份目录存在且不含符号链接", ExitValidation)
+	}
+	primaryPhys := asset.ParsePhysicalIdentity(primarySet.PhysicalIdentity)
+	if isAlias, reason := asset.PhysicalAliasReason(primaryPhys, asset.PhysicalIdentity{
+		RealPath: backupPhys.RealPath,
+		DevID:    backupPhys.DevID,
+		DirIno:   backupPhys.DirIno,
+		FileIDs:  backupPhys.FileIDs,
+	}); isAlias {
+		return writeCLIError(stderr, asJSON, "BACKUP_SAME_PHYSICAL_LOCATION",
+			fmt.Sprintf("备份目录与主拷贝指向同一物理对象（%s），不能算作独立备份", reason),
+			"请勿对同一目录、符号链接别名或硬链接副本登记为备份", ExitValidation)
+	}
+	backupPhysBytes, err := json.Marshal(backupPhys)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "JSON_ENCODE_ERROR", err.Error(), "", ExitRuntime)
 	}
 	backupFiles, err := scanAssetDirectoryReadOnly(dirPath)
 	if err != nil {
@@ -352,14 +385,15 @@ func runAssetBackupRegister(args []string, stdout, stderr io.Writer) int {
 	}
 
 	res, err := svc.RegisterBackup(ctx, RegisterBackupRequest{
-		IdempotencyKey:  idemKey,
-		DigitalCopyID:   copyID,
-		RootID:          rootID,
-		RelDir:          relDir,
-		VerifyStatus:    asset.VerifyVerified,
-		VerifyDetail:    fmt.Sprintf("matched %d primary files by SHA-256", len(primaryFiles)),
-		Files:           backupFiles,
-		VerifyLogDetail: map[string]any{"source": "backup_register", "matched_primary_files": len(primaryFiles)},
+		IdempotencyKey:   idemKey,
+		DigitalCopyID:    copyID,
+		RootID:           rootID,
+		RelDir:           relDir,
+		VerifyStatus:     asset.VerifyVerified,
+		VerifyDetail:     fmt.Sprintf("matched %d primary files by SHA-256", len(primaryFiles)),
+		PhysicalIdentity: string(backupPhysBytes),
+		Files:            backupFiles,
+		VerifyLogDetail:  map[string]any{"source": "backup_register", "matched_primary_files": len(primaryFiles)},
 	})
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)
@@ -519,12 +553,49 @@ func runAssetStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "备份状态: 已双位置验证备份 %d ｜ 有备份待验证 %d ｜ 仅单份拷贝 %d ｜ 校验失败 %d ｜ 无文件 %d\n",
 		sum.VerifiedBackedUp, sum.BackedUpUnverified, sum.SingleCopyOnly, sum.AttentionRequired, sum.NoFiles)
 	for _, s := range statuses {
-		fmt.Fprintf(stdout, "- [%s] %s — %s ｜ 数字化=%s ｜ 备份=%s ｜ 位置=%d（已验证 %d）\n",
+		verifiedAt := s.LastVerifiedAt
+		if verifiedAt == "" {
+			verifiedAt = "未验证"
+		}
+		fmt.Fprintf(stdout, "- [%s] %s — %s ｜ 数字化=%s ｜ 备份=%s ｜ 文件一致性=%s ｜ 存储独立性=%s ｜ 上次验证=%s ｜ 位置=%d（已验证 %d）\n",
 			s.Kind, s.ArtistDisplay, s.ReleaseTitle,
 			digitizationCN(s.DigitizationStatus), backupCN(s.BackupStatus),
+			consistencyCN(s.ConsistencyVerified), independenceCN(s.StorageIndependence), verifiedAt,
 			s.DistinctLocations, s.VerifiedLocations)
 	}
 	return ExitOK
+}
+
+func marshalDirPhysicalIdentity(dir string) (string, error) {
+	id, err := localfs.InspectDirPhysicalIdentity(dir)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(id)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func consistencyCN(ok bool) string {
+	if ok {
+		return "已核验"
+	}
+	return "未完成"
+}
+
+func independenceCN(status string) string {
+	switch status {
+	case asset.StorageIndependenceSamePhysicalAlias:
+		return "同一物理别名（不可信）"
+	case asset.StorageIndependenceSameFilesystemDevice:
+		return "同一文件系统设备（未物理隔离）"
+	case asset.StorageIndependenceDistinctDeviceUnconfirms:
+		return "不同设备号（存储池独立性待人工确认）"
+	default:
+		return "未知"
+	}
 }
 
 func digitizationCN(s asset.DigitizationStatus) string {

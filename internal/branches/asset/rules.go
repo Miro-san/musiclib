@@ -1,6 +1,7 @@
 package asset
 
 import (
+	"encoding/json"
 	"fmt"
 	"path"
 	"sort"
@@ -92,15 +93,16 @@ func DeriveItemStatus(
 	locs map[string]StorageLocation,
 ) ItemAssetStatus {
 	st := ItemAssetStatus{
-		ItemID:             item.ID,
-		ReleaseID:          item.ReleaseID,
-		ReleaseTitle:       releaseTitle,
-		ArtistDisplay:      artistDisplay,
-		Kind:               string(item.Kind),
-		DigitizationStatus: DigitizationNotRecorded,
-		BackupStatus:       BackupNoFiles,
-		CopyCount:          len(copies),
-		FileSetCount:       len(sets),
+		ItemID:              item.ID,
+		ReleaseID:           item.ReleaseID,
+		ReleaseTitle:        releaseTitle,
+		ArtistDisplay:       artistDisplay,
+		Kind:                string(item.Kind),
+		DigitizationStatus:  DigitizationNotRecorded,
+		BackupStatus:        BackupNoFiles,
+		StorageIndependence: StorageIndependenceUnknown,
+		CopyCount:           len(copies),
+		FileSetCount:        len(sets),
 	}
 
 	if len(sets) == 0 {
@@ -143,17 +145,18 @@ func DeriveItemStatus(
 			}
 		}
 		summaries = append(summaries, FileSetSummary{
-			FileSetID:    fs.ID,
-			CopyID:       fs.DigitalCopyID,
-			RootID:       loc.RootID,
-			LocationName: loc.Name,
-			LocationKind: loc.Kind,
-			Role:         fs.Role,
-			RelDir:       fs.RelDir,
-			VerifyStatus: fs.VerifyStatus,
-			AudioFiles:   audioCount,
-			TotalFiles:   len(files),
-			TotalBytes:   totalBytes,
+			FileSetID:      fs.ID,
+			CopyID:         fs.DigitalCopyID,
+			RootID:         loc.RootID,
+			LocationName:   loc.Name,
+			LocationKind:   loc.Kind,
+			Role:           fs.Role,
+			RelDir:         fs.RelDir,
+			VerifyStatus:   fs.VerifyStatus,
+			LastVerifiedAt: fs.LastVerifiedAt,
+			AudioFiles:     audioCount,
+			TotalFiles:     len(files),
+			TotalBytes:     totalBytes,
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {
@@ -175,14 +178,40 @@ func DeriveItemStatus(
 		}
 	}
 
+	// Compute oldest verification timestamp across non-staging verified sets
+	// so stale backups are never masked by a fresher primary verification.
+	var oldestVerified string
+	allNonStagingVerified := len(distinctLocs) > 0
+	for _, fs := range sets {
+		if fs.Role == RoleStaging {
+			continue
+		}
+		if fs.VerifyStatus != VerifyVerified {
+			allNonStagingVerified = false
+			continue
+		}
+		if fs.LastVerifiedAt != "" && (oldestVerified == "" || fs.LastVerifiedAt < oldestVerified) {
+			oldestVerified = fs.LastVerifiedAt
+		}
+	}
+	st.LastVerifiedAt = oldestVerified
+	st.ConsistencyVerified = allNonStagingVerified
+
+	protected, independence := evaluateCopiesProtection(copies, byCopy, filesBySet)
+	if len(distinctLocs) >= 2 && independence != "" {
+		st.StorageIndependence = independence
+	}
+
 	switch {
 	case hasFailed:
 		st.BackupStatus = BackupAttentionRequired
+		st.ConsistencyVerified = false
 	case len(distinctLocs) == 0:
 		st.BackupStatus = BackupNoFiles
+		st.ConsistencyVerified = false
 	case len(distinctLocs) == 1:
 		st.BackupStatus = BackupSingleCopyOnly
-	case allCopiesProtected(copies, byCopy, filesBySet):
+	case protected:
 		st.BackupStatus = BackupVerified
 	default:
 		st.BackupStatus = BackupUnverified
@@ -222,31 +251,85 @@ func SummarizeLibraryStatus(statuses []ItemAssetStatus) LibraryAssetSummary {
 	return sum
 }
 
-// Never let two different rips, or two root labels on a single set, add up
-// to a verified backup. Physical device independence needs separate evidence.
-func allCopiesProtected(copies []DigitalCopy, byCopy map[string][]FileSet, files map[string][]AssetFile) bool {
-	if len(copies) == 0 || len(byCopy) != len(copies) {
-		return false
+// ParsePhysicalIdentity decodes JSON physical identity evidence, returning an
+// empty value when absent or unparseable.
+func ParsePhysicalIdentity(raw string) PhysicalIdentity {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return PhysicalIdentity{}
 	}
+	var out PhysicalIdentity
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return PhysicalIdentity{}
+	}
+	return out
+}
+
+// PhysicalAliasReason reports whether primary and backup refer to the same
+// physical directory, directory inode, or hardlinked regular file inode.
+func PhysicalAliasReason(primary, backup PhysicalIdentity) (bool, string) {
+	if primary.RealPath != "" && backup.RealPath != "" && primary.RealPath == backup.RealPath {
+		return true, "same_real_path"
+	}
+	if primary.DevID != "" && primary.DirIno != "" && backup.DevID != "" && backup.DirIno != "" &&
+		primary.DevID == backup.DevID && primary.DirIno == backup.DirIno {
+		return true, "same_dir_inode"
+	}
+	if len(primary.FileIDs) > 0 && len(backup.FileIDs) > 0 {
+		seen := make(map[string]bool, len(primary.FileIDs))
+		for _, id := range primary.FileIDs {
+			if id != "" {
+				seen[id] = true
+			}
+		}
+		for _, id := range backup.FileIDs {
+			if id != "" && seen[id] {
+				return true, "same_file_inode_hardlink"
+			}
+		}
+	}
+	return false, ""
+}
+
+// Never let two different rips, two root labels on one physical directory,
+// symlink aliases, or hardlinked copies add up to a verified backup.
+func evaluateCopiesProtection(copies []DigitalCopy, byCopy map[string][]FileSet, files map[string][]AssetFile) (bool, string) {
+	if len(copies) == 0 || len(byCopy) != len(copies) {
+		return false, StorageIndependenceUnknown
+	}
+	sawAlias := false
+	sawSameDev := false
+	sawUnknownDev := false
+	sawDistinctDev := false
+	allProtected := true
+
 	for _, c := range copies {
 		var primary FileSet
+		copyOK := true
 		for _, set := range byCopy[c.ID] {
 			if set.VerifyStatus != VerifyVerified {
-				return false
+				copyOK = false
 			}
 			if set.Role == RolePrimary {
 				if primary.ID != "" {
-					return false
+					copyOK = false
 				}
 				primary = set
 			}
 		}
 		if primary.ID == "" || len(files[primary.ID]) == 0 {
-			return false
+			allProtected = false
+			continue
 		}
+		primaryPhys := ParsePhysicalIdentity(primary.PhysicalIdentity)
 		covered := false
 		for _, set := range byCopy[c.ID] {
 			if set.Role != RoleBackup || set.StorageLocationID == primary.StorageLocationID {
+				continue
+			}
+			backupPhys := ParsePhysicalIdentity(set.PhysicalIdentity)
+			if isAlias, _ := PhysicalAliasReason(primaryPhys, backupPhys); isAlias {
+				sawAlias = true
 				continue
 			}
 			indexed := make(map[string]AssetFile, len(files[set.ID]))
@@ -261,14 +344,36 @@ func allCopiesProtected(copies []DigitalCopy, byCopy map[string][]FileSet, files
 					break
 				}
 			}
-			if match {
+			if match && set.VerifyStatus == VerifyVerified {
 				covered = true
+				switch {
+				case primaryPhys.DevID == "" || backupPhys.DevID == "":
+					sawUnknownDev = true
+				case primaryPhys.DevID == backupPhys.DevID:
+					sawSameDev = true
+				default:
+					sawDistinctDev = true
+				}
 				break
 			}
 		}
-		if !covered {
-			return false
+		if !copyOK || !covered {
+			allProtected = false
 		}
 	}
-	return true
+
+	var independence string
+	switch {
+	case sawAlias:
+		independence = StorageIndependenceSamePhysicalAlias
+	case sawSameDev:
+		independence = StorageIndependenceSameFilesystemDevice
+	case sawUnknownDev:
+		independence = StorageIndependenceUnknown
+	case sawDistinctDev:
+		independence = StorageIndependenceDistinctDeviceUnconfirms
+	default:
+		independence = StorageIndependenceUnknown
+	}
+	return allProtected, independence
 }

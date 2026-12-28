@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -107,6 +108,7 @@ type RegisterCopyRequest struct {
 	ManifestSHA256   string             `json:"manifest_sha256,omitempty"`
 	VerifyStatus     asset.VerifyStatus `json:"verify_status"`
 	VerifyDetail     string             `json:"verify_detail,omitempty"`
+	PhysicalIdentity string             `json:"physical_identity,omitempty"`
 	Files            []asset.AssetFile  `json:"files"`
 	VerifyLogDetail  map[string]any     `json:"verify_log_detail,omitempty"`
 }
@@ -215,6 +217,7 @@ func (s *AssetService) RegisterCopy(ctx context.Context, req RegisterCopyRequest
 			ManifestSHA256:    req.ManifestSHA256,
 			VerifyStatus:      string(req.VerifyStatus),
 			VerifyDetail:      req.VerifyDetail,
+			PhysicalIdentity:  req.PhysicalIdentity,
 		},
 		fileRows,
 		initLog,
@@ -222,14 +225,15 @@ func (s *AssetService) RegisterCopy(ctx context.Context, req RegisterCopyRequest
 }
 
 type RegisterBackupRequest struct {
-	IdempotencyKey  string             `json:"-"`
-	DigitalCopyID   string             `json:"digital_copy_id"`
-	RootID          string             `json:"root_id"`
-	RelDir          string             `json:"rel_dir"`
-	VerifyStatus    asset.VerifyStatus `json:"verify_status"`
-	VerifyDetail    string             `json:"verify_detail,omitempty"`
-	Files           []asset.AssetFile  `json:"files"`
-	VerifyLogDetail map[string]any     `json:"verify_log_detail,omitempty"`
+	IdempotencyKey   string             `json:"-"`
+	DigitalCopyID    string             `json:"digital_copy_id"`
+	RootID           string             `json:"root_id"`
+	RelDir           string             `json:"rel_dir"`
+	VerifyStatus     asset.VerifyStatus `json:"verify_status"`
+	VerifyDetail     string             `json:"verify_detail,omitempty"`
+	PhysicalIdentity string             `json:"physical_identity,omitempty"`
+	Files            []asset.AssetFile  `json:"files"`
+	VerifyLogDetail  map[string]any     `json:"verify_log_detail,omitempty"`
 }
 
 func (s *AssetService) RegisterBackup(ctx context.Context, req RegisterBackupRequest) (storage.WriteResult[storage.AssetFileSetRow], error) {
@@ -302,6 +306,7 @@ func (s *AssetService) RegisterBackup(ctx context.Context, req RegisterBackupReq
 			Role:              string(asset.RoleBackup),
 			VerifyStatus:      string(req.VerifyStatus),
 			VerifyDetail:      req.VerifyDetail,
+			PhysicalIdentity:  req.PhysicalIdentity,
 		},
 		fileRows,
 		&storage.AssetVerifyLogRow{
@@ -365,25 +370,50 @@ func (s *AssetService) RecordVerifyResult(ctx context.Context, idemKey, fileSetI
 	}, status, summary)
 }
 
-// ComputeStatuses loads active ledger items plus all asset_* rows and derives
-// R-01 statuses purely via internal/branches/asset.
+// ComputeStatuses loads active ledger items plus asset_* rows and derives
+// R-01 statuses purely via internal/branches/asset. When filterItemID is set,
+// queries are pushed down to SQL so only that item is loaded.
 func (s *AssetService) ComputeStatuses(ctx context.Context, filterItemID string) ([]asset.ItemAssetStatus, asset.LibraryAssetSummary, error) {
+	filterItemID = strings.TrimSpace(filterItemID)
 	var allItems []core.CollectionItem
-	cursor := ""
-	for {
-		page, err := s.ledger.ListItems(ctx, storage.ItemFilter{Limit: 500, Cursor: cursor})
+	releaseCache := map[string]core.Release{}
+	var snap storage.AssetSnapshot
+	var err error
+
+	if filterItemID != "" {
+		detail, gerr := s.ledger.GetItem(ctx, filterItemID)
+		if errors.Is(gerr, core.ErrNotFound) {
+			return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
+		}
+		if gerr != nil {
+			return nil, asset.LibraryAssetSummary{}, gerr
+		}
+		if detail.Item.Status != core.ItemActive {
+			return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
+		}
+		allItems = []core.CollectionItem{detail.Item}
+		releaseCache[detail.Item.ReleaseID] = detail.Release
+		snap, err = s.store.LoadSnapshotForItem(ctx, filterItemID)
 		if err != nil {
 			return nil, asset.LibraryAssetSummary{}, err
 		}
-		allItems = append(allItems, page.Items...)
-		if page.NextCursor == "" {
-			break
+	} else {
+		cursor := ""
+		for {
+			page, lerr := s.ledger.ListItems(ctx, storage.ItemFilter{Limit: 500, Cursor: cursor})
+			if lerr != nil {
+				return nil, asset.LibraryAssetSummary{}, lerr
+			}
+			allItems = append(allItems, page.Items...)
+			if page.NextCursor == "" {
+				break
+			}
+			cursor = page.NextCursor
 		}
-		cursor = page.NextCursor
-	}
-	snap, err := s.store.LoadSnapshot(ctx)
-	if err != nil {
-		return nil, asset.LibraryAssetSummary{}, err
+		snap, err = s.store.LoadSnapshot(ctx)
+		if err != nil {
+			return nil, asset.LibraryAssetSummary{}, err
+		}
 	}
 
 	locs := make(map[string]asset.StorageLocation, len(snap.Locations))
@@ -432,6 +462,7 @@ func (s *AssetService) ComputeStatuses(ctx context.Context, filterItemID string)
 			VerifyStatus:      asset.VerifyStatus(fs.VerifyStatus),
 			LastVerifiedAt:    fs.LastVerifiedAt,
 			VerifyDetail:      fs.VerifyDetail,
+			PhysicalIdentity:  fs.PhysicalIdentity,
 			CreatedAt:         fs.CreatedAt,
 			UpdatedAt:         fs.UpdatedAt,
 		})
@@ -454,13 +485,8 @@ func (s *AssetService) ComputeStatuses(ctx context.Context, filterItemID string)
 		})
 	}
 
-	releaseCache := map[string]core.Release{}
-	filterItemID = strings.TrimSpace(filterItemID)
 	statuses := make([]asset.ItemAssetStatus, 0, len(allItems))
 	for _, it := range allItems {
-		if filterItemID != "" && it.ID != filterItemID {
-			continue
-		}
 		rel, ok := releaseCache[it.ReleaseID]
 		if !ok {
 			if r, rerr := s.ledger.GetRelease(ctx, it.ReleaseID); rerr == nil {

@@ -79,13 +79,14 @@ func WorstIdentityStatus(statuses ...IdentityStatus) IdentityStatus {
 
 // Sentinel errors for manual release selection validation.
 var (
-	ErrReleaseChoiceMissingTitle         = errors.New("release choice requires an album title")
-	ErrReleaseChoiceArtistUnresolved     = errors.New("release choice requires a uniquely matched artist")
-	ErrReleaseChoiceNoCandidates         = errors.New("no existing release candidates available")
-	ErrReleaseChoiceNotFound             = errors.New("chosen release id is not in candidate list")
-	ErrReleaseChoicePending              = errors.New("pending_confirmation release cannot be selected as confirmed")
-	ErrReleaseYearOverrideReasonRequired = errors.New("choosing a release with a different year requires an explicit reason")
-	ErrReleaseChoiceConflict             = errors.New("cannot specify both choose_release and new_release_edition")
+	ErrReleaseChoiceMissingTitle            = errors.New("release choice requires an album title")
+	ErrReleaseChoiceArtistUnresolved        = errors.New("release choice requires a uniquely matched artist")
+	ErrReleaseChoiceNoCandidates            = errors.New("no existing release candidates available")
+	ErrReleaseChoiceNotFound                = errors.New("chosen release id is not in candidate list")
+	ErrReleaseChoicePending                 = errors.New("pending_confirmation release cannot be selected as confirmed")
+	ErrReleaseYearOverrideReasonRequired    = errors.New("choosing a release with a different year requires an explicit reason")
+	ErrReleaseCatalogOverrideReasonRequired = errors.New("core: choose-reason is required when local catalog number differs from chosen release")
+	ErrReleaseChoiceConflict                = errors.New("cannot specify both choose_release and new_release_edition")
 )
 
 // ArtistResolution is the structured, locale-free result of matching a local
@@ -251,14 +252,22 @@ func ResolveRelease(ctx context.Context, in ReleaseResolveInput, catalog Catalog
 			return res, ErrReleaseChoicePending
 		}
 		yearMismatch := in.Year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != in.Year
+		localCat := normalizeCatalogNumber(in.CatalogNumber)
+		candCat := normalizeCatalogNumber(chosen.CatalogNumber)
+		catalogMismatch := localCat != "" && candCat != "" && localCat != candCat
 		reason := strings.TrimSpace(in.ChooseReason)
 		if yearMismatch && reason == "" {
 			return res, ErrReleaseYearOverrideReasonRequired
+		}
+		if catalogMismatch && reason == "" {
+			return res, ErrReleaseCatalogOverrideReasonRequired
 		}
 		res.Status = IdentityConfirmed
 		res.Outcome = ReleaseOutcomeManualSelected
 		res.MatchedID = chosen.ID
 		res.YearMismatch = yearMismatch
+		res.CatalogMismatch = catalogMismatch
+		res.CatalogMatched = localCat != "" && localCat == candCat
 		res.ChooseReason = reason
 		return res, nil
 	}
@@ -269,8 +278,8 @@ func ResolveRelease(ctx context.Context, in ReleaseResolveInput, catalog Catalog
 		res.Outcome = ReleaseOutcomeNoMatches
 	case 1:
 		m := matches[0]
-		localCat := strings.ToUpper(strings.TrimSpace(in.CatalogNumber))
-		candCat := strings.ToUpper(strings.TrimSpace(m.CatalogNumber))
+		localCat := normalizeCatalogNumber(in.CatalogNumber)
+		candCat := normalizeCatalogNumber(m.CatalogNumber)
 		if localCat != "" && candCat != "" && localCat != candCat {
 			res.Status = IdentityNeedsReview
 			res.Outcome = ReleaseOutcomeCatalogMismatch
@@ -290,6 +299,10 @@ func ResolveRelease(ctx context.Context, in ReleaseResolveInput, catalog Catalog
 		res.Outcome = ReleaseOutcomeAmbiguous
 	}
 	return res, nil
+}
+
+func normalizeCatalogNumber(cat string) string {
+	return strings.ToUpper(strings.TrimSpace(cat))
 }
 
 // ExtractYear returns the leading 4-digit year from date, or "" when absent.

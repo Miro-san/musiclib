@@ -46,6 +46,7 @@ type AssetFileSetRow struct {
 	VerifyStatus      string `json:"verify_status"`
 	LastVerifiedAt    string `json:"last_verified_at,omitempty"`
 	VerifyDetail      string `json:"verify_detail,omitempty"`
+	PhysicalIdentity  string `json:"physical_identity,omitempty"`
 	CreatedAt         string `json:"created_at"`
 	UpdatedAt         string `json:"updated_at"`
 }
@@ -219,11 +220,11 @@ func (s *AssetStore) RegisterDigitalCopy(
 			setRow.LastVerifiedAt = now
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, physical_identity, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			setRow.ID, setRow.DigitalCopyID, setRow.StorageLocationID, setRow.RelDir, setRow.Role,
 			nullString(setRow.ManifestSHA256), setRow.VerifyStatus, nullString(setRow.LastVerifiedAt),
-			nullString(setRow.VerifyDetail), setRow.CreatedAt, setRow.UpdatedAt); err != nil {
+			nullString(setRow.VerifyDetail), nullString(setRow.PhysicalIdentity), setRow.CreatedAt, setRow.UpdatedAt); err != nil {
 			if isUniqueViolation(err) {
 				return "", nil, fmt.Errorf("%w: file set already registered at rel_dir %q on this storage location", core.ErrConflict, setRow.RelDir)
 			}
@@ -294,11 +295,11 @@ func (s *AssetStore) RegisterBackupFileSet(
 			setRow.LastVerifiedAt = now
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, physical_identity, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			setRow.ID, setRow.DigitalCopyID, setRow.StorageLocationID, setRow.RelDir, setRow.Role,
 			nullString(setRow.ManifestSHA256), setRow.VerifyStatus, nullString(setRow.LastVerifiedAt),
-			nullString(setRow.VerifyDetail), setRow.CreatedAt, setRow.UpdatedAt); err != nil {
+			nullString(setRow.VerifyDetail), nullString(setRow.PhysicalIdentity), setRow.CreatedAt, setRow.UpdatedAt); err != nil {
 			if isUniqueViolation(err) {
 				return "", nil, fmt.Errorf("%w: file set already registered at rel_dir %q on this storage location", core.ErrConflict, setRow.RelDir)
 			}
@@ -380,11 +381,11 @@ func (s *AssetStore) RecordVerifyResult(ctx context.Context, idem IdempotencyReq
 
 func (s *AssetStore) GetFileSet(ctx context.Context, id string) (AssetFileSetRow, error) {
 	var r AssetFileSetRow
-	var manifest, lastVer, detail sql.NullString
+	var manifest, lastVer, detail, phys sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, created_at, updated_at
+		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, physical_identity, created_at, updated_at
 		   FROM asset_file_sets WHERE id = ?`, id).
-		Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &phys, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: file_set %q", core.ErrNotFound, id)
 	}
@@ -394,6 +395,7 @@ func (s *AssetStore) GetFileSet(ctx context.Context, id string) (AssetFileSetRow
 	r.ManifestSHA256 = manifest.String
 	r.LastVerifiedAt = lastVer.String
 	r.VerifyDetail = detail.String
+	r.PhysicalIdentity = phys.String
 	return r, nil
 }
 
@@ -410,11 +412,11 @@ func (s *AssetStore) ListFilesByFileSet(ctx context.Context, fileSetID string) (
 
 func (s *AssetStore) ListPrimaryFilesByCopy(ctx context.Context, copyID string) (AssetFileSetRow, []AssetFileRow, error) {
 	var r AssetFileSetRow
-	var manifest, lastVer, detail sql.NullString
+	var manifest, lastVer, detail, phys sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, created_at, updated_at
+		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, physical_identity, created_at, updated_at
 		   FROM asset_file_sets WHERE digital_copy_id = ? AND role = 'primary' ORDER BY created_at LIMIT 1`, copyID).
-		Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &phys, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, nil, fmt.Errorf("%w: primary file_set for digital_copy %q", core.ErrNotFound, copyID)
 	}
@@ -424,6 +426,7 @@ func (s *AssetStore) ListPrimaryFilesByCopy(ctx context.Context, copyID string) 
 	r.ManifestSHA256 = manifest.String
 	r.LastVerifiedAt = lastVer.String
 	r.VerifyDetail = detail.String
+	r.PhysicalIdentity = phys.String
 	files, err := s.ListFilesByFileSet(ctx, r.ID)
 	return r, files, err
 }
@@ -458,7 +461,7 @@ func (s *AssetStore) LoadSnapshot(ctx context.Context) (AssetSnapshot, error) {
 	}
 
 	sRows, err := s.db.QueryContext(ctx,
-		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, created_at, updated_at
+		`SELECT id, digital_copy_id, storage_location_id, rel_dir, role, manifest_sha256, verify_status, last_verified_at, verify_detail, physical_identity, created_at, updated_at
 		   FROM asset_file_sets ORDER BY created_at`)
 	if err != nil {
 		return snap, fmt.Errorf("storage: list asset_file_sets: %w", err)
@@ -466,13 +469,14 @@ func (s *AssetStore) LoadSnapshot(ctx context.Context) (AssetSnapshot, error) {
 	defer sRows.Close()
 	for sRows.Next() {
 		var r AssetFileSetRow
-		var manifest, lastVer, detail sql.NullString
-		if err := sRows.Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		var manifest, lastVer, detail, phys sql.NullString
+		if err := sRows.Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &phys, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return snap, err
 		}
 		r.ManifestSHA256 = manifest.String
 		r.LastVerifiedAt = lastVer.String
 		r.VerifyDetail = detail.String
+		r.PhysicalIdentity = phys.String
 		snap.FileSets = append(snap.FileSets, r)
 	}
 	if err := sRows.Err(); err != nil {
@@ -488,6 +492,101 @@ func (s *AssetStore) LoadSnapshot(ctx context.Context) (AssetSnapshot, error) {
 	defer fRows.Close()
 	snap.Files, err = scanAssetFiles(fRows)
 	return snap, err
+}
+
+// LoadSnapshotForItem loads only the asset_* rows belonging to a single
+// collection_item so single-item status lookups never scan the whole library.
+func (s *AssetStore) LoadSnapshotForItem(ctx context.Context, itemID string) (AssetSnapshot, error) {
+	var snap AssetSnapshot
+	cRows, err := s.db.QueryContext(ctx,
+		`SELECT id, collection_item_id, provenance, format_summary, album_fingerprint, cover_rel_path, source_notes, created_at, updated_at
+		   FROM asset_digital_copies WHERE collection_item_id = ? ORDER BY created_at`, itemID)
+	if err != nil {
+		return snap, fmt.Errorf("storage: list asset_digital_copies for item: %w", err)
+	}
+	defer cRows.Close()
+	for cRows.Next() {
+		var c AssetDigitalCopyRow
+		var fs, fp, cov, notes sql.NullString
+		if err := cRows.Scan(&c.ID, &c.CollectionItemID, &c.Provenance, &fs, &fp, &cov, &notes, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return snap, err
+		}
+		c.FormatSummary = fs.String
+		c.AlbumFingerprint = fp.String
+		c.CoverRelPath = cov.String
+		c.SourceNotes = notes.String
+		snap.Copies = append(snap.Copies, c)
+	}
+	if err := cRows.Err(); err != nil {
+		return snap, err
+	}
+	if len(snap.Copies) == 0 {
+		return snap, nil
+	}
+
+	sRows, err := s.db.QueryContext(ctx,
+		`SELECT fs.id, fs.digital_copy_id, fs.storage_location_id, fs.rel_dir, fs.role, fs.manifest_sha256, fs.verify_status, fs.last_verified_at, fs.verify_detail, fs.physical_identity, fs.created_at, fs.updated_at
+		   FROM asset_file_sets fs
+		   JOIN asset_digital_copies c ON c.id = fs.digital_copy_id
+		  WHERE c.collection_item_id = ?
+		  ORDER BY fs.created_at`, itemID)
+	if err != nil {
+		return snap, fmt.Errorf("storage: list asset_file_sets for item: %w", err)
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var r AssetFileSetRow
+		var manifest, lastVer, detail, phys sql.NullString
+		if err := sRows.Scan(&r.ID, &r.DigitalCopyID, &r.StorageLocationID, &r.RelDir, &r.Role, &manifest, &r.VerifyStatus, &lastVer, &detail, &phys, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return snap, err
+		}
+		r.ManifestSHA256 = manifest.String
+		r.LastVerifiedAt = lastVer.String
+		r.VerifyDetail = detail.String
+		r.PhysicalIdentity = phys.String
+		snap.FileSets = append(snap.FileSets, r)
+	}
+	if err := sRows.Err(); err != nil {
+		return snap, err
+	}
+
+	fRows, err := s.db.QueryContext(ctx,
+		`SELECT f.id, f.file_set_id, f.rel_path, f.file_role, f.size_bytes, f.sha256, f.pcm_sha256, f.streaminfo_md5, f.disc_number, f.track_number, f.track_title, f.created_at
+		   FROM asset_files f
+		   JOIN asset_file_sets fs ON fs.id = f.file_set_id
+		   JOIN asset_digital_copies c ON c.id = fs.digital_copy_id
+		  WHERE c.collection_item_id = ?
+		  ORDER BY f.file_set_id, f.rel_path`, itemID)
+	if err != nil {
+		return snap, fmt.Errorf("storage: list asset_files for item: %w", err)
+	}
+	defer fRows.Close()
+	if snap.Files, err = scanAssetFiles(fRows); err != nil {
+		return snap, err
+	}
+
+	lRows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT l.id, l.root_id, l.name, l.kind, l.mount_hint, l.notes, l.created_at, l.updated_at
+		   FROM asset_storage_locations l
+		   JOIN asset_file_sets fs ON fs.storage_location_id = l.id
+		   JOIN asset_digital_copies c ON c.id = fs.digital_copy_id
+		  WHERE c.collection_item_id = ?
+		  ORDER BY l.root_id`, itemID)
+	if err != nil {
+		return snap, fmt.Errorf("storage: list asset_storage_locations for item: %w", err)
+	}
+	defer lRows.Close()
+	for lRows.Next() {
+		var r AssetStorageLocationRow
+		var mountHint, notes sql.NullString
+		if err := lRows.Scan(&r.ID, &r.RootID, &r.Name, &r.Kind, &mountHint, &notes, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return snap, err
+		}
+		r.MountHint = mountHint.String
+		r.Notes = notes.String
+		snap.Locations = append(snap.Locations, r)
+	}
+	return snap, lRows.Err()
 }
 
 func scanAssetFiles(rows *sql.Rows) ([]AssetFileRow, error) {

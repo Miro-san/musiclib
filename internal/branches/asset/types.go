@@ -122,6 +122,25 @@ const (
 	BackupAttentionRequired BackupStatus = "attention_required"
 )
 
+// StorageIndependence reports how much physical independence evidence exists
+// between primary and backup file sets.
+const (
+	StorageIndependenceUnknown                  = "unknown"
+	StorageIndependenceSamePhysicalAlias        = "same_physical_alias"
+	StorageIndependenceSameFilesystemDevice     = "same_filesystem_device"
+	StorageIndependenceDistinctDeviceUnconfirms = "distinct_device_unconfirmed"
+)
+
+// PhysicalIdentity mirrors filesystem-level identity evidence captured by
+// adapters/localfs so pure derivation rules can reject same-path, symlink, or
+// hardlink aliases without performing IO.
+type PhysicalIdentity struct {
+	RealPath string            `json:"real_path,omitempty"`
+	DevID    string            `json:"dev_id,omitempty"`
+	DirIno   string            `json:"dir_ino,omitempty"`
+	FileIDs  map[string]string `json:"file_ids,omitempty"`
+}
+
 type StorageLocation struct {
 	ID        string       `json:"id"`
 	RootID    string       `json:"root_id"`
@@ -155,6 +174,7 @@ type FileSet struct {
 	VerifyStatus      VerifyStatus `json:"verify_status"`
 	LastVerifiedAt    string       `json:"last_verified_at,omitempty"`
 	VerifyDetail      string       `json:"verify_detail,omitempty"`
+	PhysicalIdentity  string       `json:"physical_identity,omitempty"`
 	CreatedAt         string       `json:"created_at"`
 	UpdatedAt         string       `json:"updated_at"`
 }
@@ -185,33 +205,37 @@ type VerifyLog struct {
 }
 
 type FileSetSummary struct {
-	FileSetID    string       `json:"file_set_id"`
-	CopyID       string       `json:"digital_copy_id"`
-	RootID       string       `json:"root_id"`
-	LocationName string       `json:"location_name"`
-	LocationKind LocationKind `json:"location_kind"`
-	Role         FileSetRole  `json:"role"`
-	RelDir       string       `json:"rel_dir"`
-	VerifyStatus VerifyStatus `json:"verify_status"`
-	AudioFiles   int          `json:"audio_files"`
-	TotalFiles   int          `json:"total_files"`
-	TotalBytes   int64        `json:"total_bytes"`
+	FileSetID      string       `json:"file_set_id"`
+	CopyID         string       `json:"digital_copy_id"`
+	RootID         string       `json:"root_id"`
+	LocationName   string       `json:"location_name"`
+	LocationKind   LocationKind `json:"location_kind"`
+	Role           FileSetRole  `json:"role"`
+	RelDir         string       `json:"rel_dir"`
+	VerifyStatus   VerifyStatus `json:"verify_status"`
+	LastVerifiedAt string       `json:"last_verified_at,omitempty"`
+	AudioFiles     int          `json:"audio_files"`
+	TotalFiles     int          `json:"total_files"`
+	TotalBytes     int64        `json:"total_bytes"`
 }
 
 type ItemAssetStatus struct {
-	ItemID             string             `json:"item_id"`
-	ReleaseID          string             `json:"release_id"`
-	ReleaseTitle       string             `json:"release_title"`
-	ArtistDisplay      string             `json:"artist_display,omitempty"`
-	Kind               string             `json:"kind"`
-	DigitizationStatus DigitizationStatus `json:"digitization_status"`
-	BackupStatus       BackupStatus       `json:"backup_status"`
-	Playable           bool               `json:"playable"`
-	CopyCount          int                `json:"copy_count"`
-	FileSetCount       int                `json:"file_set_count"`
-	DistinctLocations  int                `json:"distinct_locations"`
-	VerifiedLocations  int                `json:"verified_locations"`
-	FileSets           []FileSetSummary   `json:"file_sets,omitempty"`
+	ItemID              string             `json:"item_id"`
+	ReleaseID           string             `json:"release_id"`
+	ReleaseTitle        string             `json:"release_title"`
+	ArtistDisplay       string             `json:"artist_display,omitempty"`
+	Kind                string             `json:"kind"`
+	DigitizationStatus  DigitizationStatus `json:"digitization_status"`
+	BackupStatus        BackupStatus       `json:"backup_status"`
+	ConsistencyVerified bool               `json:"consistency_verified"`
+	StorageIndependence string             `json:"storage_independence"`
+	LastVerifiedAt      string             `json:"last_verified_at,omitempty"`
+	Playable            bool               `json:"playable"`
+	CopyCount           int                `json:"copy_count"`
+	FileSetCount        int                `json:"file_set_count"`
+	DistinctLocations   int                `json:"distinct_locations"`
+	VerifiedLocations   int                `json:"verified_locations"`
+	FileSets            []FileSetSummary   `json:"file_sets,omitempty"`
 }
 
 type LibraryAssetSummary struct {

@@ -122,3 +122,50 @@ func TestVerifiedBackupMustCoverEveryDigitalCopy(t *testing.T) {
 	sets[3].StorageLocationID = "nas"
 	check(false)
 }
+
+func TestPhysicalAliasAndIndependenceDerivation(t *testing.T) {
+	copies := []DigitalCopy{{ID: "a"}}
+	files := map[string][]AssetFile{
+		"p": {{FileRole: FileRoleAudio, RelPath: "01.flac", SHA256: "abc", SizeBytes: 1}},
+		"b": {{FileRole: FileRoleAudio, RelPath: "01.flac", SHA256: "abc", SizeBytes: 1}},
+	}
+	run := func(pPhys, bPhys, pAt, bAt string) ItemAssetStatus {
+		t.Helper()
+		sets := []FileSet{
+			{ID: "p", DigitalCopyID: "a", StorageLocationID: "nas", Role: RolePrimary, VerifyStatus: VerifyVerified, LastVerifiedAt: pAt, PhysicalIdentity: pPhys},
+			{ID: "b", DigitalCopyID: "a", StorageLocationID: "cold", Role: RoleBackup, VerifyStatus: VerifyVerified, LastVerifiedAt: bAt, PhysicalIdentity: bPhys},
+		}
+		return DeriveItemStatus(core.CollectionItem{Kind: core.KindPhysical}, "", "", copies, sets, files, nil)
+	}
+
+	// Same real path -> rejected as alias, not verified_backed_up.
+	st := run(`{"real_path":"/data/alb","dev_id":"1","dir_ino":"10"}`, `{"real_path":"/data/alb","dev_id":"1","dir_ino":"10"}`, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+	if st.BackupStatus != BackupUnverified || st.StorageIndependence != StorageIndependenceSamePhysicalAlias {
+		t.Fatalf("same real_path: %+v", st)
+	}
+	// Same dir inode (bind mount / alias) -> rejected.
+	st = run(`{"real_path":"/mnt/a","dev_id":"1","dir_ino":"10"}`, `{"real_path":"/mnt/b","dev_id":"1","dir_ino":"10"}`, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+	if st.BackupStatus != BackupUnverified || st.StorageIndependence != StorageIndependenceSamePhysicalAlias {
+		t.Fatalf("same dir inode: %+v", st)
+	}
+	// Hardlink file inode -> rejected.
+	st = run(`{"real_path":"/mnt/a","dev_id":"1","dir_ino":"10","file_ids":{"01.flac":"1:99"}}`, `{"real_path":"/mnt/b","dev_id":"1","dir_ino":"20","file_ids":{"01.flac":"1:99"}}`, "2026-12-01T00:00:00Z", "2026-12-02T00:00:00Z")
+	if st.BackupStatus != BackupUnverified || st.StorageIndependence != StorageIndependenceSamePhysicalAlias {
+		t.Fatalf("hardlink inode: %+v", st)
+	}
+	// Distinct directories & distinct file inodes on same device -> verified, same_filesystem_device, oldest timestamp.
+	st = run(`{"real_path":"/mnt/a","dev_id":"1","dir_ino":"10","file_ids":{"01.flac":"1:100"}}`, `{"real_path":"/mnt/b","dev_id":"1","dir_ino":"20","file_ids":{"01.flac":"1:200"}}`, "2026-12-10T00:00:00Z", "2026-12-02T00:00:00Z")
+	if st.BackupStatus != BackupVerified || !st.ConsistencyVerified || st.StorageIndependence != StorageIndependenceSameFilesystemDevice || st.LastVerifiedAt != "2026-12-02T00:00:00Z" {
+		t.Fatalf("same dev distinct dir: %+v", st)
+	}
+	// Distinct devices -> distinct_device_unconfirmed.
+	st = run(`{"real_path":"/mnt/a","dev_id":"1","dir_ino":"10","file_ids":{"01.flac":"1:100"}}`, `{"real_path":"/mnt/b","dev_id":"2","dir_ino":"20","file_ids":{"01.flac":"2:200"}}`, "2026-12-10T00:00:00Z", "2026-12-12T00:00:00Z")
+	if st.BackupStatus != BackupVerified || st.StorageIndependence != StorageIndependenceDistinctDeviceUnconfirms || st.LastVerifiedAt != "2026-12-10T00:00:00Z" {
+		t.Fatalf("distinct dev: %+v", st)
+	}
+	// Missing physical identity -> independence stays unknown.
+	st = run("", "", "", "")
+	if st.BackupStatus != BackupVerified || st.StorageIndependence != StorageIndependenceUnknown {
+		t.Fatalf("missing phys: %+v", st)
+	}
+}

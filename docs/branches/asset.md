@@ -9,7 +9,9 @@
 
 - 未扫描/未登记文件显示为 `not_recorded`（未登记文件），**绝不**误报为“未抓轨”；
 - 仅有 1 份主库 FLAC 显示为 `single_copy_only`（仅单份拷贝），**绝不**误报为“已备份”；
-- 每份数字拷贝都要有已验证的主文件集，以及位于另一逻辑位置、覆盖该主文件集所有相对路径、大小和 SHA-256 的已验证备份。所有参与的非暂存文件集都通过验证后，整件藏品才显示 `verified_backed_up`。逻辑位置的独立性由登记人确认。当前版本无法识别映射到同一物理目录的两个根标识。
+- 每份数字拷贝都要有已验证的主文件集，以及位于另一逻辑位置、**且非同一物理别名**、覆盖该主文件集所有相对路径、大小和 SHA-256 的已验证备份。所有参与的非暂存文件集都通过验证后，整件藏品才显示 `verified_backed_up`。
+- **物理别名拦截**：登记与校验阶段采集 `physical_identity`（`real_path`、`dev_id`、`dir_ino`、各文件 `dev:ino`）。`asset backup-register` 与状态推导会拒绝同一逻辑位置、同一真实路径、符号链接目录别名、同一目录 inode 及硬链接副本。
+- **诚实分层输出**：`asset status` 分开报告 `consistency_verified`（文件一致性）、`storage_independence`（`unknown` / `same_physical_alias` / `same_filesystem_device` / `distinct_device_unconfirmed`）与 `last_verified_at`（取参与验证的文件集中最早时间，避免新校验掩盖陈旧备份）。即使设备号不同，NAS 双共享名仍可能共享同一存储池，独立性最终需人工确认。
 
 ## 2. 分支表（迁移 `004_asset_tables.sql`，schema v4）
 
@@ -17,7 +19,7 @@
 | --- | --- | --- |
 | `asset_storage_locations` | 逻辑存储位置（`primary_library` / `backup` / `inbox` / `portable` / `other`） | `root_id` 唯一 |
 | `asset_digital_copies` | 一次数字来源拷贝（`cd_rip` / `vinyl_rip` / `digital_purchase` / `tidy_archive` / `legacy_import` / `other`） | `collection_item_id REFERENCES collection_items(id) ON DELETE RESTRICT` |
-| `asset_file_sets` | 某个数字拷贝在某一存储位置下的一份目录副本（`primary` / `backup` / `staging` / `other`） | `(storage_location_id, rel_dir)` 唯一；记录 `verify_status` |
+| `asset_file_sets` | 某个数字拷贝在某一存储位置下的一份目录副本（`primary` / `backup` / `staging` / `other`） | `(storage_location_id, rel_dir)` 唯一；记录 `verify_status`、`physical_identity` |
 | `asset_files` | 文件级元数据与哈希（`sha256`、`pcm_sha256`、`streaminfo_md5`、碟/轨号、曲名） | **暂按待决 Q4 倾向采用 N:1 单一归属**（待 Owner 评审确认） |
 | `asset_verify_logs` | 追加式校验记录 | `BEFORE UPDATE` / `BEFORE DELETE` 触发器强制只追加 |
 

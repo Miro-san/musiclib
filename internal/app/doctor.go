@@ -345,9 +345,14 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 		if doctorCoverNames[strings.ToLower(name)] {
 			cov, _ := rawmeta.InspectImageFile(full)
+			covSHA, herr := localfs.HashFile(full)
+			if herr != nil {
+				return hygiene.AlbumInput{}, lookup.Query{}, fmt.Errorf("hash cover %q: %w", full, herr)
+			}
 			alb.Covers = append(alb.Covers, hygiene.CoverFileInput{
 				FileName: name,
 				RelPath:  rel,
+				SHA256:   covSHA,
 				Info: hygiene.CoverInfo{
 					MIMEType:    cov.MIMEType,
 					Width:       cov.Width,
@@ -361,7 +366,11 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 		ext := strings.ToLower(filepath.Ext(name))
 		if !doctorAudioExts[ext] {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsRegular: true, SizeBytes: li.Size()})
+			sha, herr := localfs.HashFile(full)
+			if herr != nil {
+				return hygiene.AlbumInput{}, lookup.Query{}, fmt.Errorf("hash sidecar %q: %w", full, herr)
+			}
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: rel, IsRegular: true, SizeBytes: li.Size(), SHA256: sha})
 			continue
 		}
 

@@ -24,15 +24,17 @@ type AlbumSource struct {
 
 // BuildOptions supplies environment, overrides and ledger intent to BuildPlan.
 type BuildOptions struct {
-	ArchiveRootID    string
-	ArchiveRootDir   string
-	StagingRootDir   string
-	Config           hygiene.Config
-	ToolVersions     map[string]string
-	Overrides        DecisionOverrides
-	CollectionIntent CollectionIntent
-	ProcessedSet     map[string]bool
-	GeneratedAt      string
+	ArchiveRootID      string
+	ArchiveRootDir     string
+	StagingRootDir     string
+	Config             hygiene.Config
+	ToolVersions       map[string]string
+	Overrides          DecisionOverrides
+	CollectionIntent   CollectionIntent
+	ProcessedSet       map[string]bool
+	ProcessedRecords   map[string][]ProcessedRecord
+	ExistingTargetDirs map[string]bool // keyed by canonical TargetRelDir under ArchiveRootDir
+	GeneratedAt        string
 }
 
 // IdempotencyKeyFor returns the deterministic ledger/asset idempotency key for
@@ -123,7 +125,7 @@ func BuildPlan(sources []AlbumSource, opts BuildOptions) (TidyPlan, error) {
 	}
 
 	for idx, src := range sortedSrc {
-		ap := buildAlbumPlan(idx, src, cfg, opts.Overrides, allowSet, opts.ProcessedSet)
+		ap := buildAlbumPlan(idx, src, cfg, opts)
 		plan.Albums = append(plan.Albums, ap)
 	}
 
@@ -156,7 +158,15 @@ func BuildPlan(sources []AlbumSource, opts BuildOptions) (TidyPlan, error) {
 	return plan, nil
 }
 
-func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, ov DecisionOverrides, allowWarn map[string]bool, processed map[string]bool) AlbumPlan {
+func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOptions) AlbumPlan {
+	ov := opts.Overrides
+	allowWarn := map[string]bool{}
+	for _, r := range ov.AllowWarn {
+		r = strings.ToUpper(strings.TrimSpace(r))
+		if r != "" {
+			allowWarn[r] = true
+		}
+	}
 	ap := AlbumPlan{
 		Index:            idx,
 		SourceAbsDir:     src.AbsDir,
@@ -167,7 +177,40 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, ov DecisionOve
 		Status:           AlbumStatusReady,
 	}
 
-	if processed != nil && processed[src.Report.AlbumFingerprint] {
+	wantsLedger := opts.CollectionIntent.Claim || opts.CollectionIntent.AttachItemID != ""
+	if len(opts.ProcessedRecords) > 0 {
+		var matched *ProcessedRecord
+		ledgerDone := false
+		for i := range opts.ProcessedRecords[src.Report.AlbumFingerprint] {
+			rec := &opts.ProcessedRecords[src.Report.AlbumFingerprint][i]
+			if !sameArchiveRoot(rec, opts.ArchiveRootID, opts.ArchiveRootDir) {
+				continue
+			}
+			if opts.ExistingTargetDirs != nil {
+				key := localfs.CanonicalTargetPath(localfs.NormalizeNFC(rec.TargetRelDir))
+				if !opts.ExistingTargetDirs[key] {
+					continue
+				}
+			}
+			if matched == nil {
+				matched = rec
+			}
+			if rec.LedgerCompleted {
+				ledgerDone = true
+			}
+		}
+		if matched != nil {
+			ap.TargetAlbumRelDir = matched.TargetRelDir
+			if !wantsLedger || ledgerDone {
+				ap.Status = AlbumStatusAlreadyProcessed
+				return ap
+			}
+			// Archived files already exist at the same root, only ledger + B2 registration remains.
+			ap.RegisterOnly = true
+			ap.Status = AlbumStatusReady
+			return ap
+		}
+	} else if opts.ProcessedSet != nil && opts.ProcessedSet[src.Report.AlbumFingerprint] {
 		ap.Status = AlbumStatusAlreadyProcessed
 		return ap
 	}
@@ -505,52 +548,64 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, ov DecisionOve
 			}
 			if ok {
 				ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-					SourceFileName: e.FileName,
-					SourceRelPath:  srcRel,
-					Action:         "same_dir_lrc",
-					TargetRelPath:  targetStem + ".lrc",
+					SourceFileName:  e.FileName,
+					SourceRelPath:   srcRel,
+					SourceSizeBytes: e.SizeBytes,
+					SourceSHA256:    e.SHA256,
+					Action:          "same_dir_lrc",
+					TargetRelPath:   targetStem + ".lrc",
 				})
 			} else if orphanPolicy == "booklet" {
 				san, _, _ := archive.SanitizeFileName(localfs.NormalizeNFC(e.FileName), cfg.MaxSegmentBytes)
 				ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-					SourceFileName: e.FileName,
-					SourceRelPath:  srcRel,
-					Action:         "booklet",
-					TargetRelPath:  "Booklet/" + localfs.NormalizeNFC(san),
-					Reason:         "orphan_lrc_booklet_override",
+					SourceFileName:  e.FileName,
+					SourceRelPath:   srcRel,
+					SourceSizeBytes: e.SizeBytes,
+					SourceSHA256:    e.SHA256,
+					Action:          "booklet",
+					TargetRelPath:   "Booklet/" + localfs.NormalizeNFC(san),
+					Reason:          "orphan_lrc_booklet_override",
 				})
 			} else {
 				ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-					SourceFileName: e.FileName,
-					SourceRelPath:  srcRel,
-					Action:         "skip",
-					Reason:         "orphan_lrc",
+					SourceFileName:  e.FileName,
+					SourceRelPath:   srcRel,
+					SourceSizeBytes: e.SizeBytes,
+					SourceSHA256:    e.SHA256,
+					Action:          "skip",
+					Reason:          "orphan_lrc",
 				})
 			}
 		case ".pdf", ".log", ".zip", ".jpg", ".jpeg", ".png", ".webp", ".tiff", ".bmp", ".cue":
 			san, _, _ := archive.SanitizeFileName(localfs.NormalizeNFC(e.FileName), cfg.MaxSegmentBytes)
 			ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-				SourceFileName: e.FileName,
-				SourceRelPath:  srcRel,
-				Action:         "booklet",
-				TargetRelPath:  "Booklet/" + localfs.NormalizeNFC(san),
+				SourceFileName:  e.FileName,
+				SourceRelPath:   srcRel,
+				SourceSizeBytes: e.SizeBytes,
+				SourceSHA256:    e.SHA256,
+				Action:          "booklet",
+				TargetRelPath:   "Booklet/" + localfs.NormalizeNFC(san),
 			})
 		default:
 			if orphanPolicy == "booklet" {
 				san, _, _ := archive.SanitizeFileName(localfs.NormalizeNFC(e.FileName), cfg.MaxSegmentBytes)
 				ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-					SourceFileName: e.FileName,
-					SourceRelPath:  srcRel,
-					Action:         "booklet",
-					TargetRelPath:  "Booklet/" + localfs.NormalizeNFC(san),
-					Reason:         "unknown_booklet_override",
+					SourceFileName:  e.FileName,
+					SourceRelPath:   srcRel,
+					SourceSizeBytes: e.SizeBytes,
+					SourceSHA256:    e.SHA256,
+					Action:          "booklet",
+					TargetRelPath:   "Booklet/" + localfs.NormalizeNFC(san),
+					Reason:          "unknown_booklet_override",
 				})
 			} else {
 				ap.Sidecars = append(ap.Sidecars, SidecarPlan{
-					SourceFileName: e.FileName,
-					SourceRelPath:  srcRel,
-					Action:         "skip",
-					Reason:         "unknown_file",
+					SourceFileName:  e.FileName,
+					SourceRelPath:   srcRel,
+					SourceSizeBytes: e.SizeBytes,
+					SourceSHA256:    e.SHA256,
+					Action:          "skip",
+					Reason:          "unknown_file",
 				})
 			}
 		}
@@ -609,10 +664,13 @@ func buildCoverPlan(covers []hygiene.CoverFileInput, tracks []hygiene.TrackInput
 			dropped = append(dropped, c.FileName)
 		}
 		return CoverPlan{
-			Action:         "copy_best",
-			SourceFileName: best.FileName,
-			TargetRelPath:  "cover.jpg",
-			DroppedCovers:  dropped,
+			Action:          "copy_best",
+			SourceFileName:  best.FileName,
+			SourceRelPath:   firstNonEmpty(best.RelPath, best.FileName),
+			SourceSizeBytes: best.Info.SizeBytes,
+			SourceSHA256:    best.SHA256,
+			TargetRelPath:   "cover.jpg",
+			DroppedCovers:   dropped,
 		}
 	}
 	for _, tr := range tracks {
@@ -697,12 +755,22 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+func sameArchiveRoot(rec *ProcessedRecord, rootID, rootDir string) bool {
+	if rec.ArchiveRootID != rootID {
+		return false
+	}
+	if rec.ArchiveRootDir != "" && rootDir != "" {
+		return strings.TrimRight(rec.ArchiveRootDir, "/") == strings.TrimRight(rootDir, "/")
+	}
+	return true
+}
+
 // MarkTargetConflicts blocks a whole batch before publishing its first album.
 // Use the same canonical form for older saved plans and freshly built plans.
 func MarkTargetConflicts(plan *TidyPlan) {
 	groups := make(map[string][]int)
 	for i, ap := range plan.Albums {
-		if ap.Status == AlbumStatusReady {
+		if ap.Status == AlbumStatusReady && !ap.RegisterOnly {
 			key := localfs.CanonicalTargetPath(localfs.NormalizeNFC(ap.TargetAlbumRelDir))
 			groups[key] = append(groups[key], i)
 		}

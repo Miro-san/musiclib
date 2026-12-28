@@ -174,3 +174,73 @@ func TestTwoEditionsMustNotPublishToOneAlbumDirectory(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 }
+
+func TestProcessedRecordsRootTargetAndRegisterOnly(t *testing.T) {
+	cfg := hygiene.DefaultConfig()
+	cfg.SanitizeFileName = archive.SanitizeFileName
+	alb := hygiene.AlbumInput{
+		AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "album"},
+		Tracks: []hygiene.TrackInput{{
+			FileName: "01.flac", RelPath: "01.flac", Ext: ".flac", SizeBytes: 10, SHA256: "xyz",
+			Tags: core.Tags{Title: "T", Artist: "A", AlbumArtist: "A", Album: "Al", Date: "2022", Track: "1", TrackTotal: "1"},
+		}},
+	}
+	src := evalSource(t, "/inbox/album", alb)
+	rec := ProcessedRecord{
+		AlbumFingerprint: src.Report.AlbumFingerprint,
+		ArchiveRootID:    "lib1",
+		ArchiveRootDir:   "/lib1",
+		TargetRelDir:     "A/2022 - Al",
+		LedgerCompleted:  false,
+	}
+	recs := map[string][]ProcessedRecord{src.Report.AlbumFingerprint: {rec}}
+	exists := map[string]bool{"a/2022 - al": true}
+
+	// Same root, target exists, no ledger intent -> already_processed.
+	p1, err := BuildPlan([]AlbumSource{src}, BuildOptions{
+		ArchiveRootID: "lib1", ArchiveRootDir: "/lib1", Config: cfg,
+		ProcessedRecords: recs, ExistingTargetDirs: exists,
+	})
+	if err != nil || p1.Status != PlanStatusNoOp || p1.Albums[0].Status != AlbumStatusAlreadyProcessed {
+		t.Fatalf("same root no intent: err=%v plan=%+v", err, p1)
+	}
+	// Different archive root -> full ready plan (not skipped).
+	p2, err := BuildPlan([]AlbumSource{src}, BuildOptions{
+		ArchiveRootID: "lib2", ArchiveRootDir: "/lib2", Config: cfg,
+		ProcessedRecords: recs, ExistingTargetDirs: exists,
+		CollectionIntent: CollectionIntent{Claim: true, Kind: "digital"},
+	})
+	if err != nil || p2.Status != PlanStatusReady || p2.Albums[0].RegisterOnly {
+		t.Fatalf("different root should run full plan: err=%v plan=%+v", err, p2)
+	}
+	// Same root, target exists, --claim added, ledger not completed -> register_only.
+	p3, err := BuildPlan([]AlbumSource{src}, BuildOptions{
+		ArchiveRootID: "lib1", ArchiveRootDir: "/lib1", Config: cfg,
+		ProcessedRecords: recs, ExistingTargetDirs: exists,
+		CollectionIntent: CollectionIntent{Claim: true, Kind: "digital"},
+	})
+	if err != nil || p3.Status != PlanStatusReady || !p3.Albums[0].RegisterOnly {
+		t.Fatalf("same root pending claim should be register_only: err=%v plan=%+v", err, p3)
+	}
+	// Same root, target exists, ledger already completed -> already_processed (no duplicate).
+	recsDone := map[string][]ProcessedRecord{src.Report.AlbumFingerprint: {{
+		AlbumFingerprint: src.Report.AlbumFingerprint, ArchiveRootID: "lib1", ArchiveRootDir: "/lib1",
+		TargetRelDir: "A/2022 - Al", LedgerCompleted: true,
+	}}}
+	p4, err := BuildPlan([]AlbumSource{src}, BuildOptions{
+		ArchiveRootID: "lib1", ArchiveRootDir: "/lib1", Config: cfg,
+		ProcessedRecords: recsDone, ExistingTargetDirs: exists,
+		CollectionIntent: CollectionIntent{Claim: true, Kind: "digital"},
+	})
+	if err != nil || p4.Status != PlanStatusNoOp || p4.Albums[0].Status != AlbumStatusAlreadyProcessed {
+		t.Fatalf("ledger already done should be no-op: err=%v plan=%+v", err, p4)
+	}
+	// Target directory missing -> re-run full plan.
+	p5, err := BuildPlan([]AlbumSource{src}, BuildOptions{
+		ArchiveRootID: "lib1", ArchiveRootDir: "/lib1", Config: cfg,
+		ProcessedRecords: recs, ExistingTargetDirs: map[string]bool{},
+	})
+	if err != nil || p5.Status != PlanStatusReady || p5.Albums[0].RegisterOnly {
+		t.Fatalf("missing target should re-plan: err=%v plan=%+v", err, p5)
+	}
+}

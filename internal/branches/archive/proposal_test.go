@@ -1208,3 +1208,33 @@ func TestDiscNumberCannotExceedTotalEvenForPartialBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestChooseReleaseWithConflictingCatalogRequiresReason(t *testing.T) {
+	dir := t.TempDir()
+	tr := core.TrackCandidate{Path: filepath.Join(dir, "01.flac"), FileName: "01.flac", Ext: ".flac", SizeBytes: 10}
+	tr.Tags = core.Tags{Artist: "Artist", Album: "Album", Title: "Song", Track: "1/1", Date: "2020", CatalogNumber: "CL-9999"}
+	cat := &fakeCatalog{
+		artists:  map[string]core.ArtistLookup{"Artist": {Matches: []core.ArtistMatch{{ID: "a1", CanonicalName: "Artist", MatchedVia: "canonical_name"}}}},
+		releases: map[string]core.ReleaseLookup{"Album\x00a1": {Matches: []core.ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2020, Status: "confirmed", CatalogNumber: "CL-1355"}}}},
+	}
+	in := ProposalInput{
+		Album:           core.AlbumCandidate{Dir: dir, Tracks: []core.TrackCandidate{tr}},
+		FileHashes:      map[string]string{tr.Path: strings.Repeat("a", 64)},
+		Options:         NamingOptions{Template: DefaultNamingTemplate, UnknownText: "Unknown", UnknownNumber: "00"},
+		ChooseReleaseID: "r1",
+	}
+	if _, err := BuildProposal(context.Background(), in, cat); !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "目录号") {
+		t.Fatalf("expected catalog conflict ErrInvalidChooseRelease, got %v", err)
+	}
+	in.ChooseReason = "核对盘面确认为同一母版"
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("unexpected error with choose reason: %v", err)
+	}
+	if p.Identity.Release.Selection == nil || p.Identity.Release.Selection.Reason != in.ChooseReason {
+		t.Fatalf("expected selection reason recorded, got %+v", p.Identity.Release.Selection)
+	}
+	if !strings.Contains(strings.Join(p.Identity.Release.Selection.Basis, " "), "目录号") {
+		t.Fatalf("expected catalog override recorded in basis: %+v", p.Identity.Release.Selection.Basis)
+	}
+}

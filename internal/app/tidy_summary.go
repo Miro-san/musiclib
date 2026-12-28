@@ -47,6 +47,10 @@ func RenderTidyPlanSummary(plan tidy.TidyPlan) string {
 			fmt.Fprintf(&b, "  · 已完成过相同内容指纹的整理，自动跳过（源目录未动）\n")
 			continue
 		}
+		if ap.RegisterOnly {
+			fmt.Fprintf(&b, "  · [仅补登记账本与资产] 目标目录已存在且归档已完成: %s（不改动文件）\n", CleanText(ap.TargetAlbumRelDir))
+			continue
+		}
 		var flags []string
 		if ap.IsMultiDisc {
 			flags = append(flags, "多碟")

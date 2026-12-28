@@ -216,7 +216,7 @@ func TestTidyEndToEndFLACAndMP4AndResumeAndB2Backup(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := RunTidy([]string{
-		"plan", "--dir", flacSrc, "--archive-root", archRoot, "--processed-index", processedIdx,
+		"plan", "--dir", flacSrc, "--archive-root", archRoot, "--archive-root-id", "nas", "--processed-index", processedIdx,
 		"--skip-quality", "--json",
 	}, &out, &errBuf); code != ExitOK {
 		t.Fatalf("re-plan flac failed: %s", errBuf.String())

@@ -418,6 +418,8 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			return Proposal{}, fmt.Errorf("%w: 候选 %s 状态为 pending_confirmation（待确认记录不可被人工选为已确认版次）", ErrInvalidChooseRelease, relRes.Chosen.ID)
 		case errors.Is(err, core.ErrReleaseYearOverrideReasonRequired):
 			return Proposal{}, fmt.Errorf("%w: 本地年份 %s 与候选 %s 年份 %d 不一致，必须通过 --choose-reason 说明覆盖原因", ErrInvalidChooseRelease, year, relRes.Chosen.ID, relRes.Chosen.ReleaseYear)
+		case errors.Is(err, core.ErrReleaseCatalogOverrideReasonRequired):
+			return Proposal{}, fmt.Errorf("%w: 本地目录号 %q 与候选 %s 目录号 %q 不一致，必须通过 --choose-reason 说明覆盖原因", ErrInvalidChooseRelease, catTag, relRes.Chosen.ID, relRes.Chosen.CatalogNumber)
 		default:
 			return Proposal{}, fmt.Errorf("proposal: %w", err)
 		}
@@ -448,6 +450,9 @@ func BuildProposal(ctx context.Context, in ProposalInput, catalog core.CatalogRe
 			chosen.ID, chosen.Title, chosen.ReleaseYear, releaseStatusCN(chosen.Status), len(relRes.Matches))
 		if relRes.YearMismatch {
 			selBasis += fmt.Sprintf("；注意：本地年份 %s 与候选年份 %d 不一致（已由人工明确覆盖，原因：%s）", year, chosen.ReleaseYear, relRes.ChooseReason)
+		}
+		if relRes.CatalogMismatch {
+			selBasis += fmt.Sprintf("；注意：本地目录号 %q 与候选目录号 %q 不一致（已由人工明确覆盖，原因：%s）", catTag, chosen.CatalogNumber, relRes.ChooseReason)
 		}
 		relID.Selection = &ReleaseSelection{Mode: "manual", ReleaseID: chosen.ID, Reason: relRes.ChooseReason, CandidateCount: len(relRes.Matches), Basis: []string{selBasis}}
 		relID.Basis = append(relID.Basis, fmt.Sprintf("人工选定发行版本 %s（来自 %d 个专辑级候选；选择记录见 selection，非由本地标签自动推断）", chosen.ID, len(relRes.Matches)))

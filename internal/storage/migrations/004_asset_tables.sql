@@ -38,6 +38,7 @@ CREATE TABLE asset_file_sets (
                         CHECK (verify_status IN ('unverified','verified','failed')),
     last_verified_at    TEXT,
     verify_detail       TEXT,
+    physical_identity   TEXT,
     created_at          TEXT NOT NULL CHECK (length(trim(created_at)) > 0),
     updated_at          TEXT NOT NULL CHECK (length(trim(updated_at)) > 0),
     UNIQUE (storage_location_id, rel_dir)

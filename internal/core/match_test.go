@@ -283,3 +283,29 @@ func TestMatchHelpers(t *testing.T) {
 		t.Fatal("expected non-first-batch keys to return false")
 	}
 }
+
+func TestResolveReleaseCatalogOverrideRequiresReason(t *testing.T) {
+	ctx := context.Background()
+	confirmedArtist := ArtistResolution{Status: IdentityConfirmed, MatchedID: "a1"}
+	cat := &stubCatalog{
+		releases: map[string]ReleaseLookup{
+			"Album\x00a1": {Matches: []ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2020, Status: "confirmed", CatalogNumber: "CAT-001"}}},
+		},
+	}
+	_, err := ResolveRelease(ctx, ReleaseResolveInput{
+		Title: "Album", Year: "2020", CatalogNumber: "CAT-002", Artist: confirmedArtist, ChooseReleaseID: "r1",
+	}, cat)
+	if !errors.Is(err, ErrReleaseCatalogOverrideReasonRequired) {
+		t.Fatalf("expected ErrReleaseCatalogOverrideReasonRequired, got %v", err)
+	}
+	res, err := ResolveRelease(ctx, ReleaseResolveInput{
+		Title: "Album", Year: "2020", CatalogNumber: "cat-002", Artist: confirmedArtist,
+		ChooseReleaseID: "r1", ChooseReason: "confirmed obi reissue shares master",
+	}, cat)
+	if err != nil {
+		t.Fatalf("expected success with choose reason, got %v", err)
+	}
+	if res.Status != IdentityConfirmed || !res.CatalogMismatch || res.ChooseReason != "confirmed obi reissue shares master" {
+		t.Fatalf("unexpected resolution: %+v", res)
+	}
+}
