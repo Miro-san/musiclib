@@ -10,9 +10,11 @@
 
 | 能力 | 状态 |
 | --- | --- |
-| 内核账本（建库、登记/修改音乐人与发行版本、认领/修改/撤销/检索收藏件、版次确认、统计、备份恢复） | ✅ `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore`（K-1～K-5 已合入 `main`；K-6 在 `feat/core-k6`） |
-| 归档分支：扫描专辑目录 → 生成提案 → 中文审阅 / 人工选版 → 审批验证（零写入） | ✅ `musiclib plan` / `apply` |
-| 分支扩展：归档入库与复制、写标签、数字资产状态、唱片墙 PWA、外部源、播放 | ❌ 待 B 阶段推进 |
+| 内核账本（建库、登记/修改音乐人与发行版本、认领/修改/撤销/检索收藏件、版次确认、统计、备份恢复） | ✅ `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore`（K-1～K-6 已合入，含 `#33` #28/#30/#31 修复与目录号冲突 `--choose-reason` 约束） |
+| 归档分支：只读提案 + 体检 + 写入闭环 | ✅ `plan` / `apply`（零写入，含碟号越界拦截）、`doctor`（只读体检 `H-001`～`H-108`）、`tidy <plan\|apply\|resume>`（`#34` 唯一写入主线，含严格 WAL 恢复核验、多图保护、重名与伴随文件哈希拦截、`register_only` 补登记） |
+| 数字资产与备份状态（B2） | ✅ `asset <location\|register\|backup-register\|verify\|status>`（schema v4，逐份拷贝核验、拒绝同目录/软硬链接别名、分开显示一致性/独立性/验证时间） |
+| 唱片墙前端原型（B3，`web/`） | 🚧 React + TypeScript + Vite P0 原型已单独摘取并通过构建与数据测试，待在 Gemini App 完成下一轮设计审定后接入只读 API |
+| 后续：移植 `#32` 独有能力、B3 只读 HTTP API（#27 门禁）、多图无损改写与 NAS 实机验收 | ⏳ 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 详见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
@@ -39,7 +41,10 @@ make sample         # 生成合成测试专辑
 | [docs/PRODUCT.md](docs/PRODUCT.md) | 产品目标与业务规则（计数口径、版次身份、安全写入） |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 目录分层、依赖门禁、迁移、技术债 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 已做决定与待决问题 |
-| [docs/branches/](docs/branches/) | 各分支说明（当前：[archive.md](docs/branches/archive.md) 数字归档整理） |
+| [docs/FILE-STANDARD.md](docs/FILE-STANDARD.md) | 文件命名、体检规则（`H-xxx`）、审批哈希校验与中断恢复契约 |
+| [docs/branches/archive.md](docs/branches/archive.md) | 分支 B1：数字归档整理 |
+| [docs/branches/asset.md](docs/branches/asset.md) | 分支 B2：数字资产与备份状态 |
+| [docs/branches/design.md](docs/branches/design.md) | 分支 B3：前端产品与工程总纲（含 Gemini App 下一轮设计审问清单） |
 | [docs/DEV-MACOS.md](docs/DEV-MACOS.md) | macOS 开发环境 |
 
 ## 模块路径

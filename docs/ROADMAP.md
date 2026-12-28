@@ -15,17 +15,18 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-28）
+## 1. 当前状态（2026-12-28，整合分支 `apply_patches_update_status`）
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v4：18 表 / 23 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + B2 迁移 `004_asset_tables.sql`（`LatestSchemaVersion = 4`）已实现，待评审合入 |
-| **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含端到端验收测试） |
-| 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-108`）+ `rawmeta` + `ffmpeg` + Apple/iTunes 只读 `lookup` | ✅ 已实现（支持已归档多碟 / `Booklet/` / `tidy-manifest.json` 复检） |
-| **B1 数字归档整理**：旧 `plan`/`apply`（只读零写入）+ 新 `tidy <plan\|apply\|resume>` 写入闭环（暂存清洗、五道 Verify 硬门槛、原子不覆盖落位、双阶段 WAL、`album_fingerprint`） | ✅ 已实现（合成 FLAC / ALAC M4A 端到端通过），待评审 |
-| **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导（未扫描 ≠ 未抓轨、单份 FLAC ≠ 已备份）、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已实现，待评审 |
-| 架构门禁：core / branches / adapters / hygiene / 零中文五组防线 | ✅ `internal/architecture` 测试 |
-| B3 唱片墙 / Web PWA、B4 Discogs/MusicBrainz、B5 拆轨、B6 AI 淘碟、B7 播放 | ⏳ 待推进（B3 设计稿由 Owner 同步中） |
+| SQLite 账本 schema（v4：18 表 / 23 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `#33`（#28 v3→v4 升级前备份校验）+ B2 迁移 `004_asset_tables.sql`（含 `physical_identity`）已整合验证 |
+| **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含 `#33` #30 版次/目录号冲突保守匹配与 `--choose-reason` 强约束） |
+| 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-108`）+ `rawmeta` + `ffmpeg` + Apple/iTunes 只读 `lookup` | ✅ 已实现（覆盖外置封面与伴随文件 SHA-256 采样；支持已归档多碟 / `Booklet/` / `tidy-manifest.json` 复检） |
+| **B1 数字归档整理**：旧 `plan`/`apply`（只读零写入，含 `#33` #31 碟号越界拦截）+ `#34` 主线 `tidy <plan\|apply\|resume>` 写入闭环 | ✅ 已整合三份评审补丁并修完剩余 P0/P1（严格 WAL + `resume` 文件核验、多内嵌图阻断、单专辑 `--attach-item`、批内重名拦截、封面/歌词/附件审批哈希校验、已处理索引区分归档根与入账意图 + `register_only` 补登记）；`#32` 写入引擎已停用，仅待按需移植独有能力 |
+| **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已修完 P0（逐份数字拷贝核验备份、拒绝同目录/符号链接别名/硬链接副本、拆开显示文件一致性/存储独立性/上次验证时间）并下推单件 SQL 筛选 |
+| **B3 前端原型（`web/`）**：React + TypeScript + Vite P0 原型（从 `527569c` 单独摘取，未带入 `#32` 后端）+ 评审补丁 | ✅ 已通过 `npm ci`、`npm run build`、`node --experimental-strip-types --test test/collection.test.mjs`；视觉与交互迭代交由 Gemini App 基于 [branches/design.md](branches/design.md) 继续审定 |
+| 架构门禁：core / branches / adapters / hygiene / 零中文五组防线 | ✅ `internal/architecture` 全通过；`make check` 与 `make build-linux`（amd64/arm64，`CGO_ENABLED=0`）全通过 |
+| 后续优先级：选择性移植 `#32` 独有能力（MusicBrainz 降级、三级垃圾标签、隐私字段、故障测试）& 收尾旧 PR `#22`～`#26` / `#32` → B3 只读 HTTP API（含 #27 撤销过滤）→ 多图无损改写与 NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -46,7 +47,7 @@ flowchart LR
 | K-3 | 内核写命令（`internal/app/ledger_service.go` + `internal/storage/ledger.go`） | ✅ 已完成（`496ec1c`） |
 | K-4 | CLI：`init`、`artist`、`release`、`collection`、`stats`、`version --json` | ✅ 已完成（`6deafec`） |
 | K-5 | CLI：`backup` / `restore` + 20 条记录端到端验收测试 | ✅ 已完成（`3a87d0a`） |
-| K-6 | 内核维护与检索增强（B3 / 唱片墙开工前完成）：修改 Release 元数据、修改音乐人规范名、撤销/移除收藏件（追加式审计，不物理删除）、按音乐人或标题检索收藏件、以及 P3-20（`backup` 支持备份旧版本账本） | ✅ 已完成（分支 `feat/core-k6`，待审计合入） |
+| K-6 | 内核维护与检索增强（B3 / 唱片墙开工前完成）：修改 Release 元数据、修改音乐人规范名、撤销/移除收藏件（追加式审计，不物理删除）、按音乐人或标题检索收藏件、以及 P3-20（`backup` 支持备份旧版本账本） | ✅ 已完成（已合入 `main` `41de8ff`；`#33` 在此基础上修补 #28/#30/#31） |
 
 **验收**：只用 CLI，从空目录建库，手工登记 20 张唱片（含同版两张、实体+另购数字、pending 版次），重启后查询与统计全部正确；统计口径每条有测试数据与预期值。
 
@@ -54,9 +55,9 @@ flowchart LR
 
 | 分支 | 内容 | 来自原规划 |
 | --- | --- | --- |
-| **B1 数字归档整理** | ✅ 只读 `plan`/`apply`、`doctor` 体检及 `tidy <plan\|apply\|resume>` 写入闭环（暂存清洗、五道 Verify、原子不覆盖落位、双阶段 WAL、可选 `--claim`/`--attach-item` 入账登记）已实现待评审。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
-| **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4）、R-01 状态推导及 `musiclib asset` CLI 已实现待评审。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
-| **B3 录入与唱片墙** | 手机 PWA、扫码/条码录入、唱片墙、箱子与标签 | Slice 2 |
+| **B1 数字归档整理** | ✅ 已选 `#34` 为唯一写入主线并合入 `#33` 修复 + 评审补丁（严格 WAL/恢复核验、多图阻断、单专辑挂接、重名拦截、封面/伴随文件审批哈希校验、归档根与入账意图感知的 `processed-index` 与 `register_only`）。`#32` 写入引擎停用；待移植其独有查询/清洗能力后关闭旧 PR `#22`～`#26`、`#32`。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
+| **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4，含 `physical_identity`）、逐份数字拷贝备份核验、同目录/符号链接/硬链接拒绝、一致性/独立性/验证时间分离输出、单件 SQL 下推查询及 `musiclib asset` CLI 已实现并验证。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
+| **B3 录入与唱片墙** | 🚧 P0 原型 + 评审补丁已从 `527569c` 单独摘取并构建通过（移除 `framer-motion`、关联古尔德两次录音、展开全部同版复本、会话比较表）。视觉与体验方案交 Gemini App 基于 [branches/design.md](branches/design.md) 继续打磨；后端只读 HTTP API 须以 #27 撤销过滤为接入前提，#29 唱片店查版延后至下一轮验证 | Slice 2 |
 | **B4 外部候选源** | MusicBrainz / Discogs，只提供候选与证据 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
 | **B6 AI 淘碟** | 条码/目录号 → 单张图片 → 整箱识别 | Slice 6–7 |
