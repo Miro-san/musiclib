@@ -125,6 +125,20 @@ func WriteMP3(copyPath string, patch TagPatch, embeddedCoverJPEG []byte) error {
 		}
 		setText("TCMP", val)
 	}
+	for _, k := range patch.DeleteKeys {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		switch lk {
+		case "comment":
+			frames = filterOutFrame(frames, "COMM")
+		case "copyright":
+			frames = filterOutFrame(frames, "TCOP")
+		case "encodedby", "encoded_by":
+			frames = filterOutFrame(frames, "TENC")
+		}
+		if lk != "" {
+			frames = filterOutTXXX(frames, lk)
+		}
+	}
 	if len(embeddedCoverJPEG) > 0 {
 		var apic bytes.Buffer
 		apic.WriteByte(3) // UTF-8
@@ -191,6 +205,24 @@ func filterOutFrame(frames []id3Frame, id string) []id3Frame {
 		if fr.id != id {
 			out = append(out, fr)
 		}
+	}
+	return out
+}
+
+func filterOutTXXX(frames []id3Frame, keyLower string) []id3Frame {
+	out := frames[:0]
+	for _, fr := range frames {
+		if fr.id == "TXXX" && len(fr.payload) >= 2 {
+			body := fr.payload[1:]
+			desc := body
+			if idx := bytes.IndexByte(body, 0); idx >= 0 {
+				desc = body[:idx]
+			}
+			if strings.EqualFold(strings.TrimSpace(string(desc)), keyLower) {
+				continue
+			}
+		}
+		out = append(out, fr)
 	}
 	return out
 }

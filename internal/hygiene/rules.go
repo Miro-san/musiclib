@@ -121,9 +121,15 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 	var progressiveCovers []string
 	maxCoverPx := 0
 	var yuvj444pCovers []string
-	var trailingFLACs []string
-	trailingTags := map[string]bool{}
-	trailingDetails := map[string]bool{}
+	var containerFLACs []string
+	containerMarkers := map[string]bool{}
+	containerDetails := map[string]bool{}
+	junkTrackCount := 0
+	junkDeleteKeys := map[string]bool{}
+	junkDescMap := map[string]bool{}
+	junkTechMap := map[string]bool{}
+	privacyTrackCount := 0
+	privacyAtomSet := map[string]bool{}
 
 	// Per-track checks: H-101, H-002, H-006/H-007 collection.
 	for _, tr := range tracks {
@@ -174,11 +180,35 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 			})
 		}
 
-		if tr.FLACTrailingData != "" {
-			trailingFLACs = append(trailingFLACs, tr.FileName)
-			trailingTags[tr.FLACTrailingData] = true
+		if tr.FLACLeadingTag != "" || tr.FLACTrailingData != "" {
+			containerFLACs = append(containerFLACs, tr.FileName)
+			if tr.FLACLeadingTag != "" {
+				containerMarkers[tr.FLACLeadingTag] = true
+			}
+			if tr.FLACTrailingData != "" {
+				containerMarkers[tr.FLACTrailingData] = true
+			}
 			if tr.FLACTrailingDetail != "" {
-				trailingDetails[tr.FLACTrailingDetail] = true
+				containerDetails[tr.FLACTrailingDetail] = true
+			}
+		}
+
+		// H-011: deterministic Tier-2 metadata junk tags.
+		if jms := ClassifyJunkTags(tr.RawTags); len(jms) > 0 {
+			junkTrackCount++
+			for _, jm := range jms {
+				lk := strings.ToLower(strings.TrimSpace(jm.RawKey))
+				junkDeleteKeys[lk] = true
+				junkDescMap[jm.RawKey+": "+jm.Reason] = true
+				junkTechMap[jm.RawKey+":"+jm.Category] = true
+			}
+		}
+
+		// H-109: MP4 buyer-PII privacy atoms (names only, values never inspected or printed).
+		if len(tr.PrivacyAtoms) > 0 {
+			privacyTrackCount++
+			for _, a := range tr.PrivacyAtoms {
+				privacyAtomSet[a] = true
 			}
 		}
 
@@ -336,13 +366,13 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 		})
 	}
 
-	// H-010: FLAC trailing non-standard data verified bit-perfect via STREAMINFO MD5.
-	if len(trailingFLACs) > 0 {
-		tags := sortedKeys(trailingTags)
+	// H-010: FLAC non-standard leading/trailing container data verified bit-perfect via STREAMINFO MD5.
+	if len(containerFLACs) > 0 {
+		tags := sortedKeys(containerMarkers)
 		tagDesc := strings.Join(tags, ", ")
-		detail := fmt.Sprintf("count=%d markers=%s streaminfo_md5_verified=true", len(trailingFLACs), tagDesc)
-		if len(trailingDetails) > 0 {
-			rawSample := sortedKeys(trailingDetails)[0]
+		detail := fmt.Sprintf("count=%d markers=%s streaminfo_md5_verified=true", len(containerFLACs), tagDesc)
+		if len(containerDetails) > 0 {
+			rawSample := sortedKeys(containerDetails)[0]
 			if len(rawSample) > 240 {
 				rawSample = rawSample[:240] + "…"
 			}
@@ -352,8 +382,35 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 			RuleID:      RuleFLACTrailingData,
 			Severity:    SeverityWarn,
 			AutoFix:     true,
-			MessageUser: fmt.Sprintf("%d 首 FLAC 尾部含非标准附加数据（%s），音频无损 MD5 校验完全完好，整理副本时将自动清理", len(trailingFLACs), tagDesc),
+			MessageUser: fmt.Sprintf("%d 首 FLAC 含非标准容器附加数据（%s），音频无损 MD5 校验完全完好，整理副本时将自动清理", len(containerFLACs), tagDesc),
 			DetailTech:  detail,
+		})
+	}
+
+	// H-011: aggregated Tier-2 metadata junk cleanup (explicit audit record in manifest).
+	if junkTrackCount > 0 {
+		descs := sortedKeys(junkDescMap)
+		techs := sortedKeys(junkTechMap)
+		delKeys := sortedKeys(junkDeleteKeys)
+		findings = append(findings, Finding{
+			RuleID:       RuleMetadataJunk,
+			Severity:     SeverityWarn,
+			AutoFix:      true,
+			MessageUser:  fmt.Sprintf("%d 首含平台/抓取垃圾标签（%s），整理副本时将自动清理并写入审计清单", junkTrackCount, strings.Join(descs, "；")),
+			DetailTech:   "tracks=" + strconv.Itoa(junkTrackCount) + " tags=" + strings.Join(techs, ","),
+			SuggestedFix: map[string]string{"delete_tags": strings.Join(delKeys, ",")},
+		})
+	}
+
+	// H-109: MP4 buyer-PII privacy warning (never displays values).
+	if privacyTrackCount > 0 {
+		atoms := sortedKeys(privacyAtomSet)
+		findings = append(findings, Finding{
+			RuleID:      RulePrivacyMetadata,
+			Severity:    SeverityWarn,
+			AutoFix:     false,
+			MessageUser: fmt.Sprintf("%d 首音频含购买账号隐私标签（%s，未展示内容），建议确认是否清理", privacyTrackCount, strings.Join(atoms, ", ")),
+			DetailTech:  "privacy_atoms=" + strings.Join(atoms, ","),
 		})
 	}
 
@@ -365,11 +422,12 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 
 	// External official track count comparison (H-102, read-only suggestion).
 	if alb.Lookup != nil && alb.Lookup.Status == "unique" && alb.Lookup.TrackCount > 0 && alb.Lookup.TrackCount != len(tracks) {
+		pLabel := lookupProviderLabel(alb.Lookup.Provider)
 		findings = append(findings, Finding{
 			RuleID:      RuleTrackSequenceGap,
 			Severity:    SeverityWarn,
 			AutoFix:     false,
-			MessageUser: fmt.Sprintf("疑似曲目数不符：本地 %d 首 vs Apple 参考 %d 首（%s），请核对是否缺歌或版次不同", len(tracks), alb.Lookup.TrackCount, alb.Lookup.AlbumName),
+			MessageUser: fmt.Sprintf("疑似曲目数不符：本地 %d 首 vs %s 参考 %d 首（%s），请核对是否缺歌或版次不同", len(tracks), pLabel, alb.Lookup.TrackCount, alb.Lookup.AlbumName),
 			DetailTech:  fmt.Sprintf("provider=%s collection_id=%d local=%d official=%d", alb.Lookup.Provider, alb.Lookup.CollectionID, len(tracks), alb.Lookup.TrackCount),
 		})
 	}
@@ -633,10 +691,10 @@ func evaluateMetadata(tracks []TrackInput, lk *LookupSuggestion) []Finding {
 				suggested["year"] = y
 			}
 			if len(parts) > 0 {
-				hint = fmt.Sprintf(" → 建议值：%s（来源：Apple，待确认版次）", strings.Join(parts, "  "))
+				hint = fmt.Sprintf(" → 建议值：%s（来源：%s，待确认版次）", strings.Join(parts, "  "), lookupProviderLabel(lk.Provider))
 			}
 		case lk != nil && lk.Status == "ambiguous":
-			hint = fmt.Sprintf("（Apple 命中 %d 个候选版本，需人工确认）", lk.CandidateCount)
+			hint = fmt.Sprintf("（%s 命中 %d 个候选版本，需人工确认）", lookupProviderLabel(lk.Provider), lk.CandidateCount)
 		case len(aaSet) == 0 && len(artistSet) == 1:
 			for a := range artistSet {
 				hint = fmt.Sprintf("（可参考单曲歌手: %s）", a)
@@ -860,6 +918,15 @@ func evaluateEntries(entries []EntryInput, tracks []TrackInput, trackStems map[s
 		}
 	}
 	return findings
+}
+
+func lookupProviderLabel(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "musicbrainz":
+		return "MusicBrainz"
+	default:
+		return "Apple"
+	}
 }
 
 func pickBestCover(covers []CoverFileInput) CoverFileInput {

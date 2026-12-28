@@ -338,6 +338,9 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		if f.RuleID == hygiene.RuleUnknownFile && (orphanPolicy == "booklet" || orphanPolicy == "skip") {
 			continue
 		}
+		if f.RuleID == hygiene.RulePrivacyMetadata && ov.StripPrivacy {
+			continue
+		}
 		if allowWarn[f.RuleID] {
 			approvedSet[f.RuleID] = true
 			continue
@@ -480,6 +483,33 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			patch.Compilation = &b
 			diffs = append(diffs, "COMPILATION: 0 -> 1")
 		}
+		// H-011: deterministic Tier-2 metadata junk cleanup.
+		if jms := hygiene.ClassifyJunkTags(tr.RawTags); len(jms) > 0 {
+			seen := map[string]bool{}
+			for _, jm := range jms {
+				lk := strings.ToLower(strings.TrimSpace(jm.RawKey))
+				if lk == "" || seen[lk] {
+					continue
+				}
+				seen[lk] = true
+				patch.DeleteKeys = append(patch.DeleteKeys, jm.RawKey)
+			}
+			sort.Strings(patch.DeleteKeys)
+			diffs = append(diffs, "清理垃圾标签: "+strings.Join(patch.DeleteKeys, ", "))
+		}
+		// H-109: opt-in MP4 buyer-PII atom removal (names only).
+		if ov.StripPrivacy && len(tr.PrivacyAtoms) > 0 {
+			seen := map[string]bool{}
+			for _, atom := range tr.PrivacyAtoms {
+				if atom == "" || seen[atom] {
+					continue
+				}
+				seen[atom] = true
+				patch.DeletePrivacyAtoms = append(patch.DeletePrivacyAtoms, atom)
+			}
+			sort.Strings(patch.DeletePrivacyAtoms)
+			diffs = append(diffs, "清理隐私原子: "+strings.Join(patch.DeletePrivacyAtoms, ", "))
+		}
 
 		resizeEmbed := false
 		for _, c := range tr.EmbeddedCovers {
@@ -510,7 +540,7 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			TrackNumber:         tn,
 			TrackTitle:          title,
 			TagPatch:            patch,
-			StripFLACTrailing:   tr.FLACTrailingData != "",
+			StripFLACTrailing:   tr.FLACTrailingData != "" || tr.FLACLeadingTag != "",
 			ResizeEmbedCover:    resizeEmbed,
 			TagDiff:             diffs,
 		})

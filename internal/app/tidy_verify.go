@@ -285,10 +285,36 @@ func verifyNonWhitelistedPreserved(before, after rawmeta.Info, patch tidy.TagCha
 			if patched[k] {
 				continue
 			}
+			if isDeletedKey(patch.DeleteKeys, k) {
+				if _, still := after.VorbisComments[k]; still {
+					return fmt.Errorf("junk vorbis comment %q was not removed", k)
+				}
+				continue
+			}
 			if got, ok := after.VorbisComments[k]; !ok || got != v {
 				return fmt.Errorf("vorbis comment %q changed/lost (before=%q after=%q)", k, v, got)
 			}
 		}
 	}
+	if len(patch.DeletePrivacyAtoms) > 0 && len(after.PrivacyAtoms) > 0 {
+		del := map[string]bool{}
+		for _, a := range patch.DeletePrivacyAtoms {
+			del[a] = true
+		}
+		for _, a := range after.PrivacyAtoms {
+			if del[a] {
+				return fmt.Errorf("privacy atom %q was not removed", a)
+			}
+		}
+	}
 	return nil
+}
+
+func isDeletedKey(keys []string, upper string) bool {
+	for _, k := range keys {
+		if strings.EqualFold(strings.TrimSpace(k), upper) {
+			return true
+		}
+	}
+	return false
 }

@@ -193,3 +193,87 @@ func TestTidySidecarTamperAndProcessedRootIntentE2E(t *testing.T) {
 		t.Fatalf("expected 1 digital item, got %+v err=%v", stats, err)
 	}
 }
+
+func TestTidyCleansJunkTagsH011WhilePreservingProtectedAndPCM(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe", "flac", "metaflac", "AtomicParsley"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not installed")
+		}
+	}
+	tmp := t.TempDir()
+	flacSrc := filepath.Join(tmp, "flac-src")
+	m4aSrc := filepath.Join(tmp, "m4a-src")
+	arch := filepath.Join(tmp, "lib")
+	stage := filepath.Join(tmp, "stage")
+	for _, d := range []string{flacSrc, m4aSrc, arch, stage} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. FLAC with Tier-2 junk tag (QBZ:TID) and protected ISRC.
+	flacFile := filepath.Join(flacSrc, "01.flac")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:a", "flac",
+		"-metadata", "title=Song", "-metadata", "artist=Artist", "-metadata", "album_artist=Artist",
+		"-metadata", "album=FlacJunk", "-metadata", "date=2024", "-metadata", "track=1/1", "-metadata", "disc=1/1",
+		"-metadata", "ISRC=TWA219913801", "-metadata", "QBZ:TID=179901764",
+		flacFile).CombinedOutput(); err != nil {
+		t.Fatalf("create flac: %v %s", err, out)
+	}
+	var out, errs bytes.Buffer
+	flacPlan := filepath.Join(tmp, "flac-plan.json")
+	if c := RunTidy([]string{"plan", "--dir", flacSrc, "--archive-root", arch, "--staging-root", stage, "--skip-quality", "--out", flacPlan, "--json"}, &out, &errs); c != ExitOK {
+		t.Fatalf("plan flac failed (%d): %s %s", c, out.String(), errs.String())
+	}
+	var fp tidy.TidyPlan
+	if err := json.Unmarshal(out.Bytes(), &fp); err != nil || fp.Status != tidy.PlanStatusReady {
+		t.Fatalf("flac plan not ready: err=%v %s", err, out.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if c := RunTidy([]string{"apply", "--plan", flacPlan, "--approve", "--confirm-hash", fp.RequestHash}, &out, &errs); c != ExitOK {
+		t.Fatalf("apply flac failed (%d): %s %s", c, out.String(), errs.String())
+	}
+	landedFLAC := filepath.Join(arch, "Artist", "2024 - FlacJunk")
+	out.Reset()
+	errs.Reset()
+	if c := RunDoctor([]string{"--strict", "--skip-quality", landedFLAC}, &out, &errs); c != ExitOK {
+		t.Fatalf("doctor --strict failed on cleaned flac (%d): %s %s", c, out.String(), errs.String())
+	}
+
+	// 2. M4A with Tier-2 ripper comment ("AM JP Kick") and custom ---- atom.
+	m4aFile := filepath.Join(m4aSrc, "01.m4a")
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+		"-c:a", "alac",
+		"-metadata", "title=Song", "-metadata", "artist=Artist", "-metadata", "album_artist=Artist",
+		"-metadata", "album=M4AJunk", "-metadata", "date=2024", "-metadata", "track=1/1", "-metadata", "disc=1/1",
+		"-metadata", "comment=AM JP Kick",
+		m4aFile).CombinedOutput(); err != nil {
+		t.Fatalf("create m4a: %v %s", err, out)
+	}
+	if out, err := exec.Command("AtomicParsley", m4aFile, "--rDNSatom", "kept-value", "name=CustomTag", "domain=com.musiclib.test", "--overWrite").CombinedOutput(); err != nil {
+		t.Fatalf("add custom atom: %v %s", err, out)
+	}
+	out.Reset()
+	errs.Reset()
+	m4aPlan := filepath.Join(tmp, "m4a-plan.json")
+	if c := RunTidy([]string{"plan", "--dir", m4aSrc, "--archive-root", arch, "--staging-root", stage, "--skip-quality", "--out", m4aPlan, "--json"}, &out, &errs); c != ExitOK {
+		t.Fatalf("plan m4a failed (%d): %s %s", c, out.String(), errs.String())
+	}
+	var mp tidy.TidyPlan
+	if err := json.Unmarshal(out.Bytes(), &mp); err != nil || mp.Status != tidy.PlanStatusReady {
+		t.Fatalf("m4a plan not ready: err=%v %s", err, out.String())
+	}
+	out.Reset()
+	errs.Reset()
+	if c := RunTidy([]string{"apply", "--plan", m4aPlan, "--approve", "--confirm-hash", mp.RequestHash}, &out, &errs); c != ExitOK {
+		t.Fatalf("apply m4a failed (%d): %s %s", c, out.String(), errs.String())
+	}
+	landedM4A := filepath.Join(arch, "Artist", "2024 - M4AJunk")
+	out.Reset()
+	errs.Reset()
+	if c := RunDoctor([]string{"--strict", "--skip-quality", landedM4A}, &out, &errs); c != ExitOK {
+		t.Fatalf("doctor --strict failed on cleaned m4a (%d): %s %s", c, out.String(), errs.String())
+	}
+}

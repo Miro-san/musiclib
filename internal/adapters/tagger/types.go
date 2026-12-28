@@ -10,22 +10,25 @@ import (
 	"strings"
 )
 
-// TagPatch contains optional whitelisted metadata updates. A nil pointer means
-// "leave existing value untouched" (never blank or delete an existing tag).
+// TagPatch contains optional whitelisted metadata updates and approved
+// Tier-2 junk / privacy atom deletions. A nil pointer leaves the existing
+// value untouched (never blank or delete an existing tag unintentionally).
 type TagPatch struct {
-	Title       *string
-	Artist      *string
-	AlbumArtist *string
-	Album       *string
-	Date        *string
-	TrackNumber *int
-	TrackTotal  *int
-	DiscNumber  *int
-	DiscTotal   *int
-	Compilation *bool
+	Title              *string
+	Artist             *string
+	AlbumArtist        *string
+	Album              *string
+	Date               *string
+	TrackNumber        *int
+	TrackTotal         *int
+	DiscNumber         *int
+	DiscTotal          *int
+	Compilation        *bool
+	DeleteKeys         []string
+	DeletePrivacyAtoms []string
 }
 
-// IsEmpty reports whether no whitelisted tag field is requested for update.
+// IsEmpty reports whether no whitelisted tag field or deletion is requested.
 func (p TagPatch) IsEmpty() bool {
 	return p.Title == nil &&
 		p.Artist == nil &&
@@ -36,7 +39,9 @@ func (p TagPatch) IsEmpty() bool {
 		p.TrackTotal == nil &&
 		p.DiscNumber == nil &&
 		p.DiscTotal == nil &&
-		p.Compilation == nil
+		p.Compilation == nil &&
+		len(p.DeleteKeys) == 0 &&
+		len(p.DeletePrivacyAtoms) == 0
 }
 
 // Options optionally overrides external CLI binary locations.

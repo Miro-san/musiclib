@@ -32,6 +32,7 @@ type DecisionOverrides struct {
 	AlbumArtist  string   `json:"album_artist,omitempty"`
 	Album        string   `json:"album,omitempty"`
 	AcceptLookup bool     `json:"accept_lookup,omitempty"`
+	StripPrivacy bool     `json:"strip_privacy,omitempty"`
 	OrphanPolicy string   `json:"orphan_policy,omitempty"` // "" | "booklet" | "skip"
 	AllowWarn    []string `json:"allow_warn,omitempty"`    // e.g. ["H-108"]
 }
@@ -49,16 +50,18 @@ type CollectionIntent struct {
 // TagChanges lists only whitelisted tag values to write onto staged copies.
 // Nil pointers leave existing tags untouched.
 type TagChanges struct {
-	Title       *string `json:"title,omitempty"`
-	Artist      *string `json:"artist,omitempty"`
-	AlbumArtist *string `json:"album_artist,omitempty"`
-	Album       *string `json:"album,omitempty"`
-	Date        *string `json:"date,omitempty"`
-	TrackNumber *int    `json:"track_number,omitempty"`
-	TrackTotal  *int    `json:"track_total,omitempty"`
-	DiscNumber  *int    `json:"disc_number,omitempty"`
-	DiscTotal   *int    `json:"disc_total,omitempty"`
-	Compilation *bool   `json:"compilation,omitempty"`
+	Title              *string  `json:"title,omitempty"`
+	Artist             *string  `json:"artist,omitempty"`
+	AlbumArtist        *string  `json:"album_artist,omitempty"`
+	Album              *string  `json:"album,omitempty"`
+	Date               *string  `json:"date,omitempty"`
+	TrackNumber        *int     `json:"track_number,omitempty"`
+	TrackTotal         *int     `json:"track_total,omitempty"`
+	DiscNumber         *int     `json:"disc_number,omitempty"`
+	DiscTotal          *int     `json:"disc_total,omitempty"`
+	Compilation        *bool    `json:"compilation,omitempty"`
+	DeleteKeys         []string `json:"delete_keys,omitempty"`
+	DeletePrivacyAtoms []string `json:"delete_privacy_atoms,omitempty"`
 }
 
 func (t TagChanges) IsEmpty() bool {
@@ -71,7 +74,9 @@ func (t TagChanges) IsEmpty() bool {
 		t.TrackTotal == nil &&
 		t.DiscNumber == nil &&
 		t.DiscTotal == nil &&
-		t.Compilation == nil
+		t.Compilation == nil &&
+		len(t.DeleteKeys) == 0 &&
+		len(t.DeletePrivacyAtoms) == 0
 }
 
 // TrackPlan describes the planned cleanup and destination for one audio file.

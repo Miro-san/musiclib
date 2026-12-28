@@ -12,15 +12,24 @@ import (
 )
 
 // StripFLACTrailingData remuxes a staged FLAC copy with the official flac CLI
-// to discard non-standard trailing bytes/watermarks (H-010). Callers MUST only
-// invoke this after verifying decoded raw PCM MD5 matches a non-zero
-// STREAMINFO MD5 bit-for-bit.
+// to discard non-standard leading ID3v2 / trailing bytes/watermarks (H-010).
+// Callers MUST only invoke this after verifying decoded raw PCM MD5 matches
+// a non-zero STREAMINFO MD5 bit-for-bit.
 func StripFLACTrailingData(ctx context.Context, copyPath string, opts Options) error {
 	flacBin, err := resolveBinary(opts.FLACBin, "flac")
 	if err != nil {
 		return err
 	}
 	dir := filepath.Dir(copyPath)
+	srcPath := copyPath
+	var leadingTmp string
+	if stripped, ok, serr := stripLeadingID3v2Temp(copyPath, dir); serr != nil {
+		return serr
+	} else if ok {
+		leadingTmp = stripped
+		srcPath = stripped
+		defer os.Remove(leadingTmp)
+	}
 	tmpFile, err := os.CreateTemp(dir, ".musiclib-strip-*.flac")
 	if err != nil {
 		return fmt.Errorf("tagger: create temp flac in %q: %w", dir, err)
@@ -35,7 +44,7 @@ func StripFLACTrailingData(ctx context.Context, copyPath string, opts Options) e
 	}()
 
 	// Re-encode losslessly with --force --verify from the staged copy.
-	cmd := exec.CommandContext(ctx, flacBin, "--silent", "--verify", "--force", "--preserve-modtime", "-o", tmpPath, copyPath)
+	cmd := exec.CommandContext(ctx, flacBin, "--silent", "--verify", "--force", "--preserve-modtime", "-o", tmpPath, srcPath)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -46,6 +55,38 @@ func StripFLACTrailingData(ctx context.Context, copyPath string, opts Options) e
 	}
 	cleanup = false
 	return nil
+}
+
+func stripLeadingID3v2Temp(path, dir string) (string, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false, fmt.Errorf("tagger: read flac %q: %w", path, err)
+	}
+	if len(data) < 10 || string(data[:3]) != "ID3" {
+		return "", false, nil
+	}
+	id3Size := 10 + int(decodeSyncsafe(data[6:10]))
+	if data[5]&0x10 != 0 {
+		id3Size += 10
+	}
+	if id3Size <= 0 || id3Size+4 > len(data) || string(data[id3Size:id3Size+4]) != "fLaC" {
+		return "", false, nil
+	}
+	f, err := os.CreateTemp(dir, ".musiclib-noid3-*.flac")
+	if err != nil {
+		return "", false, fmt.Errorf("tagger: create temp no-id3 flac: %w", err)
+	}
+	tmpPath := f.Name()
+	if _, err := f.Write(data[id3Size:]); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", false, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", false, err
+	}
+	return tmpPath, true, nil
 }
 
 // WriteFLAC updates only the whitelisted Vorbis Comment keys present in patch
@@ -98,6 +139,15 @@ func WriteFLAC(ctx context.Context, copyPath string, patch TagPatch, embeddedCov
 			val = "1"
 		}
 		setKey("COMPILATION", val)
+	}
+	seenDel := map[string]bool{}
+	for _, k := range patch.DeleteKeys {
+		uk := strings.ToUpper(strings.TrimSpace(k))
+		if uk == "" || seenDel[uk] {
+			continue
+		}
+		seenDel[uk] = true
+		args = append(args, "--remove-tag="+uk)
 	}
 
 	// metaflac forbids mixing major operations (--remove) with shorthand

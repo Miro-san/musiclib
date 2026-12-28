@@ -225,3 +225,88 @@ func TestAlbumFingerprintSensitiveToChanges(t *testing.T) {
 		t.Fatal("fingerprint did not change when file name changed")
 	}
 }
+
+func TestMetadataJunkThreeTierH011AndPrivacyH109(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "JunkTest"},
+		Tracks: []TrackInput{
+			{
+				FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "a",
+				Tags:        core.Tags{Title: "www.com", Artist: "Singer", Album: "Alb", Date: "0000", AlbumArtist: "Singer", Track: "1", TrackTotal: "2"},
+				HasRawTrack: true, RawTrackNum: 1, RawTrackTotal: 2,
+				FLACLeadingTag: "ID3v2",
+				RawTags: map[string]string{
+					"TITLE":                 "www.com",
+					"ARTIST":                "Singer",
+					"ISRC":                  "TWA219913801",
+					"UPC":                   "190295574086",
+					"ITUNESALBUMID":         "1416149926",
+					"LABEL":                 "Gold Typhoon",
+					"COPYRIGHT":             "℗ 1997 Gold Typhoon Music Co. Ltd.",
+					"iTunSMPB":              "00000000 00000840 00000338",
+					"iTunNORM":              "0000041C",
+					"REPLAYGAIN_TRACK_GAIN": "-6.2 dB",
+					"DATE":                  "0000",
+					"C":                     "This Hi-res. music track is downloaded from Sony Select, and sales in mainland China only.",
+					"QBZ:TID":               "179901764",
+					"COMMENT":               "163 key(Don't modify):L64FU3W4YxX3ZFTmbZ+8",
+					"DESCRIPTION":           "关注微信公众号免费下载无损音乐",
+					"CUSTOM_NOTE":           "kept-tier3",
+				},
+			},
+			{
+				FileName: "02.m4a", Ext: ".m4a", SizeBytes: 100, SHA256: "b",
+				Tags:        core.Tags{Title: "別", Artist: "宋冬野", Album: "再想想", Date: "2026-06-29", AlbumArtist: "宋冬野", Track: "2", TrackTotal: "2"},
+				HasRawTrack: true, RawTrackNum: 2, RawTrackTotal: 2,
+				PrivacyAtoms: []string{"apID", "ownr"},
+				RawTags: map[string]string{
+					"title":     "別",
+					"comment":   "AM JP Kick",
+					"copyright": "QQ音乐",
+					"BAD_EMPTY": "   ",
+					"BAD_NUL":   "abc\x00def",
+				},
+			},
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{alb}, DefaultConfig(), nil, "2026-12-28T00:00:00Z")
+	fs := rep.Albums[0].Findings
+
+	f10, ok := hasRule(fs, RuleFLACTrailingData)
+	if !ok || !strings.Contains(f10.MessageUser, "ID3v2") {
+		t.Fatalf("H-010 should report leading ID3v2: %+v", f10)
+	}
+	f11, ok := hasRule(fs, RuleMetadataJunk)
+	if !ok || f11.Severity != SeverityWarn || !f11.AutoFix {
+		t.Fatalf("missing or wrong H-011 finding: %+v", fs)
+	}
+	del := f11.SuggestedFix["delete_tags"]
+	for _, want := range []string{"c", "qbz:tid", "comment", "description", "copyright", "date", "bad_empty", "bad_nul"} {
+		if !strings.Contains(","+del+",", ","+want+",") {
+			t.Errorf("H-011 delete_tags missing %q: %q", want, del)
+		}
+	}
+	for _, protect := range []string{"title", "artist", "isrc", "upc", "itunesalbumid", "label", "itunsmpb", "itunnorm", "replaygain_track_gain", "custom_note"} {
+		if strings.Contains(","+del+",", ","+protect+",") {
+			t.Errorf("H-011 falsely flagged protected/tier-3 tag %q: %q", protect, del)
+		}
+	}
+
+	f109, ok := hasRule(fs, RulePrivacyMetadata)
+	if !ok || f109.Severity != SeverityWarn || f109.AutoFix {
+		t.Fatalf("missing or wrong H-109 finding: %+v", fs)
+	}
+	if !strings.Contains(f109.MessageUser, "apID, ownr") {
+		t.Fatalf("H-109 message missing atom names: %q", f109.MessageUser)
+	}
+
+	cleanMatches := ClassifyJunkTags(map[string]string{
+		"TITLE":     "www.com",
+		"COMMENT":   "Live in Tokyo 1998",
+		"COPYRIGHT": "℗ 1997 Gold Typhoon Music Co. Ltd.",
+		"ISRC":      "TWC219701001",
+	})
+	if len(cleanMatches) != 0 {
+		t.Fatalf("unexpected false positives: %+v", cleanMatches)
+	}
+}

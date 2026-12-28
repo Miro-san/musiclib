@@ -49,7 +49,7 @@ type albumLookupClient interface {
 }
 
 var newLookupClient = func(cacheDir string) (albumLookupClient, error) {
-	return lookup.NewAppleClient(lookup.Options{CacheDir: cacheDir})
+	return lookup.NewChainedClient(lookup.Options{CacheDir: cacheDir})
 }
 
 // DoctorOptions are the CLI flags for `musiclib doctor`.
@@ -173,6 +173,7 @@ func RunDoctor(args []string, stdout, stderr io.Writer) int {
 				sug.ReleaseYear = res.Best.ReleaseYear
 				sug.TrackCount = res.Best.TrackCount
 				sug.CollectionID = res.Best.CollectionID
+				sug.MBID = res.Best.MBID
 				sug.Country = res.Best.Country
 			}
 			albumInputs[i].Lookup = sug
@@ -391,6 +392,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		if perr != nil {
 			tr.ProbeError = perr.Error()
 		} else {
+			tr.RawTags = res.RawTags
 			tr.Tags = core.NormalizeTags(res.RawTags)
 			if v := strings.TrimSpace(tr.Tags.Album); v != "" {
 				albumCounts[v]++
@@ -426,6 +428,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			tr.Compilation = rm.Compilation
 			tr.StreamInfoMD5 = rm.StreamInfoMD5
 			tr.RawDetail = rm.RawDetail
+			tr.PrivacyAtoms = rm.PrivacyAtoms
 			for _, c := range rm.EmbeddedCovers {
 				tr.EmbeddedCovers = append(tr.EmbeddedCovers, hygiene.CoverInfo{
 					MIMEType:    c.MIMEType,
@@ -439,6 +442,11 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 
 		if !skipDecode && tr.FormatMismatchError == "" && runner != nil {
+			if rm.LeadingTag != "" {
+				if _, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
+					tr.FLACLeadingTag = rm.LeadingTag
+				}
+			}
 			if derr := runner.DecodeCheck(ctx, full); derr != nil {
 				if marker, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
 					tr.FLACTrailingData = marker
@@ -516,6 +524,9 @@ func verifyFLACBitPerfect(ctx context.Context, runner *ffmpeg.Runner, ext, full 
 	}
 	if rm.TrailingTag != "" {
 		return rm.TrailingTag, true
+	}
+	if rm.LeadingTag != "" {
+		return rm.LeadingTag, true
 	}
 	return "trailing_bytes", true
 }

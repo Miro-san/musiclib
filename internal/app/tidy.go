@@ -150,7 +150,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy plan", stderr)
 	var dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath string
 	var year int
-	var yearUnknown, acceptLookup, doLookup, claim, asJSON, skipQuality bool
+	var yearUnknown, acceptLookup, doLookup, stripPrivacy, claim, asJSON, skipQuality bool
 	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, reason, decidedBy string
 
 	fs.StringVar(&dir, "dir", "", "source album or inbox directory (read-only)")
@@ -159,13 +159,14 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&archiveRootID, "archive-root-id", "library", "logical target archive root identifier")
 	fs.StringVar(&stagingRoot, "staging-root", "", "optional staging root (must be same volume and disjoint from archive-root)")
 	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path")
-	fs.BoolVar(&doLookup, "lookup", false, "query Apple Music/iTunes read-only (fails closed if offline)")
+	fs.BoolVar(&doLookup, "lookup", false, "query Apple Music/iTunes (+ MusicBrainz fallback) read-only (fails closed if offline)")
 	fs.StringVar(&lookupCacheDir, "lookup-cache-dir", "", "standalone lookup cache directory")
 	fs.IntVar(&year, "year", 0, "explicit release year override")
 	fs.BoolVar(&yearUnknown, "year-unknown", false, "explicitly omit unknown year from directory name")
 	fs.StringVar(&albumArtist, "album-artist", "", "explicit album artist override")
 	fs.StringVar(&albumTitle, "album", "", "explicit album title override")
-	fs.BoolVar(&acceptLookup, "accept-lookup", false, "apply unique Apple lookup suggestions to missing fields")
+	fs.BoolVar(&acceptLookup, "accept-lookup", false, "apply unique lookup suggestions to missing fields")
+	fs.BoolVar(&stripPrivacy, "strip-privacy", false, "remove MP4 buyer-PII atoms (apID, ownr, purd, xid ) from staged copies (H-109)")
 	fs.StringVar(&orphanPolicy, "orphan-policy", "", "how to handle orphan .lrc/unknown files: booklet|skip")
 	fs.StringVar(&allowWarnCSV, "allow-warn", "", "comma-separated warning rule IDs explicitly exempted (e.g. H-108)")
 	fs.BoolVar(&claim, "claim", false, "explicitly create new CollectionItem on apply (K1)")
@@ -258,6 +259,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 				sug.ReleaseYear = res.Best.ReleaseYear
 				sug.TrackCount = res.Best.TrackCount
 				sug.CollectionID = res.Best.CollectionID
+				sug.MBID = res.Best.MBID
 				sug.Country = res.Best.Country
 			}
 			albumInputs[i].Lookup = sug
@@ -336,6 +338,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 			AlbumArtist:  albumArtist,
 			Album:        albumTitle,
 			AcceptLookup: acceptLookup,
+			StripPrivacy: stripPrivacy,
 			OrphanPolicy: orphanPolicy,
 			AllowWarn:    allowWarn,
 		},
@@ -845,16 +848,18 @@ func stageAndCleanAlbum(
 			}
 		}
 		patch := tagger.TagPatch{
-			Title:       tr.TagPatch.Title,
-			Artist:      tr.TagPatch.Artist,
-			AlbumArtist: tr.TagPatch.AlbumArtist,
-			Album:       tr.TagPatch.Album,
-			Date:        tr.TagPatch.Date,
-			TrackNumber: tr.TagPatch.TrackNumber,
-			TrackTotal:  tr.TagPatch.TrackTotal,
-			DiscNumber:  tr.TagPatch.DiscNumber,
-			DiscTotal:   tr.TagPatch.DiscTotal,
-			Compilation: tr.TagPatch.Compilation,
+			Title:              tr.TagPatch.Title,
+			Artist:             tr.TagPatch.Artist,
+			AlbumArtist:        tr.TagPatch.AlbumArtist,
+			Album:              tr.TagPatch.Album,
+			Date:               tr.TagPatch.Date,
+			TrackNumber:        tr.TagPatch.TrackNumber,
+			TrackTotal:         tr.TagPatch.TrackTotal,
+			DiscNumber:         tr.TagPatch.DiscNumber,
+			DiscTotal:          tr.TagPatch.DiscTotal,
+			Compilation:        tr.TagPatch.Compilation,
+			DeleteKeys:         tr.TagPatch.DeleteKeys,
+			DeletePrivacyAtoms: tr.TagPatch.DeletePrivacyAtoms,
 		}
 		switch ext {
 		case ".flac":

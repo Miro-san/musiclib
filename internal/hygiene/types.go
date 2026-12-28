@@ -36,6 +36,7 @@ const (
 	RuleSidecarLRC       = "H-008"
 	RuleBookletAttach    = "H-009"
 	RuleFLACTrailingData = "H-010"
+	RuleMetadataJunk     = "H-011"
 
 	RuleAudioCorrupt     = "H-101"
 	RuleTrackSequenceGap = "H-102"
@@ -45,7 +46,15 @@ const (
 	RuleUnknownFile      = "H-106"
 	RuleUnsafeOrCollide  = "H-107"
 	RuleSuspectQuality   = "H-108"
+	RulePrivacyMetadata  = "H-109"
 )
+
+// JunkTagMatch records one deterministic Tier-2 metadata junk match (H-011).
+type JunkTagMatch struct {
+	RawKey   string `json:"raw_key"`
+	Category string `json:"category"`
+	Reason   string `json:"reason"`
+}
 
 // LogicalRef identifies a path relative to a configured logical storage root.
 type LogicalRef struct {
@@ -100,6 +109,7 @@ type TrackInput struct {
 	SizeBytes           int64
 	SHA256              string
 	Tags                core.Tags
+	RawTags             map[string]string
 	HasRawTrack         bool
 	RawTrackNum         int
 	RawTrackTotal       int
@@ -110,12 +120,14 @@ type TrackInput struct {
 	StreamInfoMD5       string
 	RawDetail           string
 	EmbeddedCovers      []CoverInfo
+	PrivacyAtoms        []string
 	ProbeError          string
 	FormatMismatchError string
 	DecodeError         string
 	FLACCheckError      string
-	// FLACTrailingData is set ONLY after decoded raw PCM MD5 has been verified
-	// bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
+	// FLACLeadingTag / FLACTrailingData are set ONLY after decoded raw PCM MD5
+	// has been verified bit-for-bit equal to a non-zero FLAC STREAMINFO MD5.
+	FLACLeadingTag     string
 	FLACTrailingData   string
 	FLACTrailingDetail string
 	// Quality* fields record lossless authenticity anomalies (H-108).
@@ -154,6 +166,7 @@ type LookupSuggestion struct {
 	ReleaseYear    int    `json:"release_year,omitempty"`
 	TrackCount     int    `json:"track_count,omitempty"`
 	CollectionID   int64  `json:"collection_id,omitempty"`
+	MBID           string `json:"mbid,omitempty"`
 	Country        string `json:"country,omitempty"`
 	FromCache      bool   `json:"from_cache,omitempty"`
 	CandidateCount int    `json:"candidate_count,omitempty"`

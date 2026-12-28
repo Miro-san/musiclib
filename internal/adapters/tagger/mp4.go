@@ -89,6 +89,37 @@ func WriteMP4(ctx context.Context, copyPath string, patch TagPatch, embeddedCove
 		}
 		args = append(args, "--compilation", val)
 	}
+	seenDel := map[string]bool{}
+	for _, k := range patch.DeleteKeys {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || seenDel[lk] {
+			continue
+		}
+		seenDel[lk] = true
+		switch lk {
+		case "comment":
+			args = append(args, "--comment", "")
+		case "description":
+			args = append(args, "--description", "")
+		case "copyright":
+			args = append(args, "--copyright", "")
+		case "encodedby", "encoded_by", "tool":
+			args = append(args, "--encodingTool", "")
+		default:
+			if strings.HasPrefix(k, "----:") {
+				parts := strings.SplitN(k, ":", 3)
+				if len(parts) == 3 && parts[1] != "" && parts[2] != "" {
+					args = append(args, "--rDNSatom", "", "name="+parts[2], "domain="+parts[1])
+				}
+			}
+		}
+	}
+	for _, atom := range patch.DeletePrivacyAtoms {
+		switch atom {
+		case "apID", "ownr", "purd", "xid ":
+			args = append(args, "--manualAtomRemove", "moov.udta.meta.ilst."+atom)
+		}
+	}
 
 	if len(embeddedCoverJPEG) > 0 {
 		f, err := os.CreateTemp(filepath.Dir(absPath), ".musiclib-cover-*.jpg")
