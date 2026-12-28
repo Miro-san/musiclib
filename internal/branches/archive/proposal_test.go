@@ -1196,3 +1196,15 @@ func hasQuestionContaining(qs []PendingQuestion, substr string) bool {
 	}
 	return false
 }
+
+func TestDiscNumberCannotExceedTotalEvenForPartialBatch(t *testing.T) {
+	for _, note := range []string{"", "partial"} {
+		tr := core.TrackCandidate{}
+		tr.Tags.Disc = "3"
+		tr.Tags.DiscTotal = "2"
+		_, qs := checkDiscAndTrackCompleteness([]core.TrackCandidate{tr}, "{disc}/{track}", note)
+		if !strings.Contains(strings.Join(qs, " "), "碟号 3 超出标签标明总数 2") {
+			t.Fatalf("%q: %v", note, qs)
+		}
+	}
+}

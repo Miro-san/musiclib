@@ -1126,6 +1126,9 @@ func checkDiscAndTrackCompleteness(tracks []core.TrackCandidate, tmpl, partialNo
 		questions = append(questions, fmt.Sprintf("碟片总数标签不一致（%s）；请确认实际总碟数", formatIntList(vals)))
 	}
 
+	if maxDiscTotal > 0 && discs[len(discs)-1] > maxDiscTotal {
+		questions = append(questions, fmt.Sprintf("碟号 %d 超出标签标明总数 %d，请核对碟号与总碟数", discs[len(discs)-1], maxDiscTotal))
+	}
 	if maxDiscTotal > 1 {
 		var missingDiscs []int
 		for d := 1; d <= maxDiscTotal; d++ {
