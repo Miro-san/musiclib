@@ -428,3 +428,151 @@ func TestTidyPerAlbumRedLightSkip(t *testing.T) {
 		t.Fatalf("expected GoodAlbum published: %v", err)
 	}
 }
+
+func TestTidyPlanJSONAndYesConfirmHashRoundTrip(t *testing.T) {
+	ff, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	base := t.TempDir()
+	albDir := filepath.Join(base, "inbox", "PlanAlbum")
+	lib := filepath.Join(base, "library")
+	stage := filepath.Join(base, "staging")
+	_ = os.MkdirAll(albDir, 0o755)
+	_ = os.MkdirAll(lib, 0o755)
+	genSyntheticAudio(t, ff.Binary(), filepath.Join(albDir, "01.flac"), map[string]string{
+		"title": "PlanSong", "artist": "PlanArtist", "album": "PlanAlbum",
+		"album_artist": "PlanArtist", "date": "2024", "track": "1", "TRACKTOTAL": "1",
+	})
+
+	// 1. --plan --json writes zero files and emits valid request_hash.
+	var stdout, stderr bytes.Buffer
+	code := RunTidy([]string{
+		"--dir", albDir, "--library-root", lib, "--staging-root", stage,
+		"--plan", "--json", "--claim", "pending",
+	}, strings.NewReader(""), &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("tidy --plan exit=%d stderr=%s", code, stderr.String())
+	}
+	var plan TidyJobPlan
+	if err := json.Unmarshal(stdout.Bytes(), &plan); err != nil {
+		t.Fatalf("invalid plan json: %v\n%s", err, stdout.String())
+	}
+	if len(plan.RequestHash) != 64 || len(plan.Albums) != 1 {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	entries, _ := os.ReadDir(lib)
+	if len(entries) != 0 {
+		t.Fatalf("dry-run --plan must not write to library, got %v", entries)
+	}
+
+	// 2. --yes with wrong --confirm-hash is rejected (ExitNeedsReview = 3).
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunTidy([]string{
+		"--dir", albDir, "--library-root", lib, "--staging-root", stage,
+		"--yes", "--confirm-hash", "wrong", "--claim", "pending",
+	}, strings.NewReader(""), &stdout, &stderr); code != ExitNeedsReview {
+		t.Fatalf("wrong confirm-hash exit=%d, want %d", code, ExitNeedsReview)
+	}
+
+	// 3. --yes with exact --confirm-hash executes cleanly.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunTidy([]string{
+		"--dir", albDir, "--library-root", lib, "--staging-root", stage,
+		"--yes", "--confirm-hash", plan.RequestHash, "--claim", "pending",
+	}, strings.NewReader(""), &stdout, &stderr); code != ExitOK {
+		t.Fatalf("--yes with exact hash exit=%d stderr=%s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(lib, "PlanArtist", "2024 - PlanAlbum", "01 - PlanSong.flac")); err != nil {
+		t.Fatalf("expected published album: %v", err)
+	}
+}
+
+func TestTidyMultiDiscAndDoctorGreenOnTidiedLibrary(t *testing.T) {
+	ff, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	base := t.TempDir()
+	albDir := filepath.Join(base, "inbox", "MultiAlbum")
+	d1 := filepath.Join(albDir, "Disc 01")
+	d2 := filepath.Join(albDir, "Disc 02")
+	lib := filepath.Join(base, "library")
+	stage := filepath.Join(base, "staging")
+	for _, d := range []string{d1, d2, lib} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	// Intentionally reuse "01.flac" + "01.lrc" across BOTH discs to verify zero collision!
+	genSyntheticAudio(t, ff.Binary(), filepath.Join(d1, "01.flac"), map[string]string{
+		"title": "Opening", "artist": "Duo", "album": "Double",
+		"album_artist": "Duo", "date": "2023", "track": "1", "disc": "1",
+	})
+	_ = os.WriteFile(filepath.Join(d1, "01.lrc"), []byte("[00:00.00]D1"), 0o644)
+	genSyntheticAudio(t, ff.Binary(), filepath.Join(d2, "01.flac"), map[string]string{
+		"title": "Finale", "artist": "Duo", "album": "Double",
+		"album_artist": "Duo", "date": "2023", "track": "1", "disc": "2",
+	})
+	_ = os.WriteFile(filepath.Join(d2, "01.lrc"), []byte("[00:00.00]D2"), 0o644)
+	_ = os.WriteFile(filepath.Join(albDir, "lyrics.zip"), []byte("PK"), 0o644)
+
+	var stdout, stderr bytes.Buffer
+	if code := RunTidy([]string{
+		"--dir", albDir, "--library-root", lib, "--staging-root", stage,
+	}, strings.NewReader("3\n\n"), &stdout, &stderr); code != ExitOK {
+		t.Fatalf("multi-disc tidy exit=%d stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+	}
+	outAlb := filepath.Join(lib, "Duo", "2023 - Double")
+	for _, rel := range []string{
+		"Disc 01/01 - Opening.flac", "Disc 01/01 - Opening.lrc",
+		"Disc 02/01 - Finale.flac", "Disc 02/01 - Finale.lrc",
+		"Booklet/lyrics.zip", "tidy-manifest.json",
+	} {
+		if _, err := os.Stat(filepath.Join(outAlb, rel)); err != nil {
+			t.Fatalf("missing multi-disc output %s: %v", rel, err)
+		}
+	}
+
+	// Re-run doctor --strict on the 2-level library root -> MUST be 100% green (exit 0)!
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--strict", lib}, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("doctor --strict on tidied multi-disc library exit=%d\nstdout=%s\nstderr=%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "全部健康") {
+		t.Fatalf("expected all-green doctor output:\n%s", stdout.String())
+	}
+}
+
+func TestTidyInteractiveEOFAbortsSafely(t *testing.T) {
+	ff, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	base := t.TempDir()
+	albDir := filepath.Join(base, "inbox", "EOFAlbum")
+	lib := filepath.Join(base, "library")
+	stage := filepath.Join(base, "staging")
+	_ = os.MkdirAll(albDir, 0o755)
+	_ = os.MkdirAll(lib, 0o755)
+	genSyntheticAudio(t, ff.Binary(), filepath.Join(albDir, "01.flac"), map[string]string{
+		"title": "Song", "artist": "Art", "album": "EOFAlbum",
+		"album_artist": "Art", "date": "2024", "track": "1", "TRACKTOTAL": "1",
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := RunTidy([]string{
+		"--dir", albDir, "--library-root", lib, "--staging-root", stage,
+	}, strings.NewReader(""), &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("EOF tidy exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "已安全取消") {
+		t.Fatalf("expected safe EOF abort message, got:\n%s", stdout.String())
+	}
+	entries, _ := os.ReadDir(lib)
+	if len(entries) != 0 {
+		t.Fatalf("EOF abort must not write anything to library, got %v", entries)
+	}
+}

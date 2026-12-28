@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -207,19 +208,49 @@ func RunDoctor(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
+var reStandardDiscDir = regexp.MustCompile(`(?i)^(disc|cd)[ _-]?\d{1,2}$`)
+
+func isStandardDiscDir(name string) bool {
+	return reStandardDiscDir.MatchString(strings.TrimSpace(name))
+}
+
+func dirHasAlbumAudio(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if e.Type().IsRegular() && doctorAudioExts[strings.ToLower(filepath.Ext(name))] {
+			return true
+		}
+		if e.IsDir() && isStandardDiscDir(name) {
+			subEntries, serr := os.ReadDir(filepath.Join(dir, name))
+			if serr != nil {
+				continue
+			}
+			for _, se := range subEntries {
+				if se.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				if se.Type().IsRegular() && doctorAudioExts[strings.ToLower(filepath.Ext(se.Name()))] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.Prober, runner *ffmpeg.Runner) (rootJunk []string, rootErrors []hygiene.Finding, albums []hygiene.AlbumInput, queries []lookup.Query, err error) {
 	entries, err := os.ReadDir(opts.Dir)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("read directory %q: %w", opts.Dir, err)
 	}
-	hasDirectAudio := false
-	for _, e := range entries {
-		if e.Type().IsRegular() && doctorAudioExts[strings.ToLower(filepath.Ext(e.Name()))] {
-			hasDirectAudio = true
-			break
-		}
-	}
-	if hasDirectAudio {
+	if dirHasAlbumAudio(opts.Dir) {
 		alb, q, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
 			return nil, nil, nil, nil, aerr
@@ -251,12 +282,66 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 	}
 	sort.Strings(subDirs)
 	for _, sub := range subDirs {
-		alb, q, aerr := scanDoctorAlbum(ctx, filepath.Join(opts.Dir, sub), opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
-		if aerr != nil {
-			return nil, nil, nil, nil, aerr
+		subFull := filepath.Join(opts.Dir, sub)
+		if dirHasAlbumAudio(subFull) {
+			alb, q, aerr := scanDoctorAlbum(ctx, subFull, opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
+			if aerr != nil {
+				return nil, nil, nil, nil, aerr
+			}
+			albums = append(albums, alb)
+			queries = append(queries, q)
+			continue
 		}
-		albums = append(albums, alb)
-		queries = append(queries, q)
+		// Inspect level-2 directories to support standard Artist/Year - Album libraries.
+		grandEntries, gerr := os.ReadDir(subFull)
+		if gerr != nil {
+			alb, q, aerr := scanDoctorAlbum(ctx, subFull, opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
+			if aerr != nil {
+				return nil, nil, nil, nil, aerr
+			}
+			albums = append(albums, alb)
+			queries = append(queries, q)
+			continue
+		}
+		var grandAlbums []string
+		for _, ge := range grandEntries {
+			gName := ge.Name()
+			if hygiene.IsSystemJunk(gName) {
+				continue
+			}
+			if ge.Type()&os.ModeSymlink != 0 {
+				rootErrors = append(rootErrors, hygiene.Finding{
+					RuleID:      hygiene.RuleUnsafeOrCollide,
+					Severity:    hygiene.SeverityError,
+					AutoFix:     false,
+					FileRelPath: path.Join(sub, gName),
+					MessageUser: fmt.Sprintf("检测到符号链接（安全阻断，不跟随）: %s", path.Join(sub, gName)),
+					DetailTech:  "nested symlink rejected",
+				})
+				continue
+			}
+			if ge.IsDir() && dirHasAlbumAudio(filepath.Join(subFull, gName)) {
+				grandAlbums = append(grandAlbums, gName)
+			}
+		}
+		if len(grandAlbums) == 0 {
+			alb, q, aerr := scanDoctorAlbum(ctx, subFull, opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
+			if aerr != nil {
+				return nil, nil, nil, nil, aerr
+			}
+			albums = append(albums, alb)
+			queries = append(queries, q)
+			continue
+		}
+		sort.Strings(grandAlbums)
+		for _, gName := range grandAlbums {
+			alb, q, aerr := scanDoctorAlbum(ctx, filepath.Join(subFull, gName), opts.RootID, path.Join(sub, gName), prober, runner, opts.SkipDecode, opts.SkipQuality)
+			if aerr != nil {
+				return nil, nil, nil, nil, aerr
+			}
+			albums = append(albums, alb)
+			queries = append(queries, q)
+		}
 	}
 	return rootJunk, rootErrors, albums, queries, nil
 }
@@ -274,60 +359,16 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 	albumArtistCounts := map[string]int{}
 	artistCounts := map[string]int{}
 
-	for _, e := range entries {
-		name := e.Name()
-		full := filepath.Join(dir, name)
-		li, lerr := os.Lstat(full)
-		if lerr != nil {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name})
-			continue
-		}
-		if li.Mode()&os.ModeSymlink != 0 {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsSymlink: true})
-			continue
-		}
-		if li.IsDir() {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsDir: true})
-			continue
-		}
-		if !li.Mode().IsRegular() {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name})
-			continue
-		}
-		if hygiene.IsSystemJunk(name) {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
-			continue
-		}
-		if doctorCoverNames[strings.ToLower(name)] {
-			cov, _ := rawmeta.InspectImageFile(full)
-			alb.Covers = append(alb.Covers, hygiene.CoverFileInput{
-				FileName: name,
-				RelPath:  name,
-				Info: hygiene.CoverInfo{
-					MIMEType:    cov.MIMEType,
-					Width:       cov.Width,
-					Height:      cov.Height,
-					SizeBytes:   li.Size(),
-					Progressive: cov.Progressive,
-					PixelFormat: cov.PixelFormat,
-				},
-			})
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(name))
-		if !doctorAudioExts[ext] {
-			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
-			continue
-		}
-
+	scanAudioFile := func(full, fileName, relPath string, li os.FileInfo) error {
+		ext := strings.ToLower(filepath.Ext(fileName))
 		// Audio track: read-only hash + ffprobe + rawmeta + optional decode/flac check.
 		sha, herr := localfs.HashFile(full)
 		if herr != nil {
-			return hygiene.AlbumInput{}, lookup.Query{}, fmt.Errorf("hash %q: %w", full, herr)
+			return fmt.Errorf("hash %q: %w", full, herr)
 		}
 		tr := hygiene.TrackInput{
-			FileName:  name,
-			RelPath:   name,
+			FileName:  fileName,
+			RelPath:   relPath,
 			Ext:       ext,
 			SizeBytes: li.Size(),
 			SHA256:    sha,
@@ -431,6 +472,113 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			}
 		}
 		alb.Tracks = append(alb.Tracks, tr)
+		return nil
+	}
+
+	for _, e := range entries {
+		name := e.Name()
+		full := filepath.Join(dir, name)
+		li, lerr := os.Lstat(full)
+		if lerr != nil {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name})
+			continue
+		}
+		if li.Mode()&os.ModeSymlink != 0 {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsSymlink: true})
+			continue
+		}
+		if li.IsDir() {
+			if strings.EqualFold(name, "Booklet") {
+				// Standard attachment directory; inspect only for symlink safety (H-107).
+				bEntries, berr := os.ReadDir(full)
+				if berr == nil {
+					for _, be := range bEntries {
+						bName := be.Name()
+						if be.Type()&os.ModeSymlink != 0 {
+							bRel := path.Join(name, bName)
+							alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: bRel, RelPath: bRel, IsSymlink: true})
+						}
+					}
+				}
+				continue
+			}
+			if isStandardDiscDir(name) {
+				dEntries, derr := os.ReadDir(full)
+				if derr == nil {
+					for _, de := range dEntries {
+						dName := de.Name()
+						dFull := filepath.Join(full, dName)
+						dRel := path.Join(name, dName)
+						dli, dlerr := os.Lstat(dFull)
+						if dlerr != nil {
+							alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: dName, RelPath: dRel})
+							continue
+						}
+						if dli.Mode()&os.ModeSymlink != 0 {
+							alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: dRel, RelPath: dRel, IsSymlink: true})
+							continue
+						}
+						if dli.IsDir() {
+							alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: dRel, RelPath: dRel, IsDir: true})
+							continue
+						}
+						if !dli.Mode().IsRegular() || hygiene.IsSystemJunk(dName) {
+							if hygiene.IsSystemJunk(dName) {
+								alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: dName, RelPath: dRel, IsRegular: true, SizeBytes: dli.Size()})
+							}
+							continue
+						}
+						ext := strings.ToLower(filepath.Ext(dName))
+						if doctorAudioExts[ext] {
+							if err := scanAudioFile(dFull, dName, dRel, dli); err != nil {
+								return hygiene.AlbumInput{}, lookup.Query{}, err
+							}
+						} else {
+							alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: dName, RelPath: dRel, IsRegular: true, SizeBytes: dli.Size()})
+						}
+					}
+					continue
+				}
+			}
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsDir: true})
+			continue
+		}
+		if !li.Mode().IsRegular() {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name})
+			continue
+		}
+		if strings.EqualFold(name, "tidy-manifest.json") {
+			// Ignore MusicLib's own audit manifest so tidied libraries scan clean.
+			continue
+		}
+		if hygiene.IsSystemJunk(name) {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
+			continue
+		}
+		if doctorCoverNames[strings.ToLower(name)] {
+			cov, _ := rawmeta.InspectImageFile(full)
+			alb.Covers = append(alb.Covers, hygiene.CoverFileInput{
+				FileName: name,
+				RelPath:  name,
+				Info: hygiene.CoverInfo{
+					MIMEType:    cov.MIMEType,
+					Width:       cov.Width,
+					Height:      cov.Height,
+					SizeBytes:   li.Size(),
+					Progressive: cov.Progressive,
+					PixelFormat: cov.PixelFormat,
+				},
+			})
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if !doctorAudioExts[ext] {
+			alb.Entries = append(alb.Entries, hygiene.EntryInput{FileName: name, RelPath: name, IsRegular: true, SizeBytes: li.Size()})
+			continue
+		}
+		if err := scanAudioFile(full, name, name, li); err != nil {
+			return hygiene.AlbumInput{}, lookup.Query{}, err
+		}
 	}
 	artistQ := topCountKey(albumArtistCounts)
 	if artistQ == "" {

@@ -390,3 +390,77 @@ func TestRunDoctorLookupSuccessAndOfflineFailClosed(t *testing.T) {
 		t.Fatalf("expected JSON LOOKUP_OFFLINE, got stderr=%q", stderr.String())
 	}
 }
+
+func TestRunDoctorTidiedTwoLevelAndMultiDiscLibrary(t *testing.T) {
+	runner, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	lib := t.TempDir()
+	albDir := filepath.Join(lib, "Artist", "2020 - MultiDisc")
+	disc1 := filepath.Join(albDir, "Disc 01")
+	disc2 := filepath.Join(albDir, "Disc 02")
+	booklet := filepath.Join(albDir, "Booklet")
+	for _, d := range []string{disc1, disc2, booklet} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	genSyntheticAudio(t, runner.Binary(), filepath.Join(disc1, "01 - A.flac"), map[string]string{
+		"title": "A", "artist": "Artist", "album": "MultiDisc", "album_artist": "Artist",
+		"date": "2020", "track": "1", "TRACKTOTAL": "1", "disc": "1", "DISCTOTAL": "2",
+	})
+	_ = os.WriteFile(filepath.Join(disc1, "01 - A.lrc"), []byte("[00:00.00]A"), 0o644)
+	genSyntheticAudio(t, runner.Binary(), filepath.Join(disc2, "01 - B.flac"), map[string]string{
+		"title": "B", "artist": "Artist", "album": "MultiDisc", "album_artist": "Artist",
+		"date": "2020", "track": "1", "TRACKTOTAL": "1", "disc": "2", "DISCTOTAL": "2",
+	})
+	_ = os.WriteFile(filepath.Join(albDir, "cover.jpg"), []byte{0xFF, 0xD8, 0xFF, 0xD9}, 0o644)
+	_ = os.WriteFile(filepath.Join(booklet, "scan.pdf"), []byte("%PDF-1.4"), 0o644)
+	_ = os.WriteFile(filepath.Join(albDir, "tidy-manifest.json"), []byte(`{"schema_version":"tidy-manifest/v1"}`), 0o644)
+
+	var stdout, stderr bytes.Buffer
+	code := RunDoctor([]string{"--strict", lib}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("doctor --strict on tidied library exit=%d, want 0\nstdout=%s\nstderr=%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "1 张专辑，2 首音频") || !strings.Contains(stdout.String(), "全部健康") {
+		t.Fatalf("unexpected doctor summary:\n%s", stdout.String())
+	}
+
+	// Symlink inside Booklet/ must still fail closed with H-107 (ExitValidation).
+	if err := os.Symlink("/etc/hosts", filepath.Join(booklet, "escape.pdf")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{lib}, &stdout, &stderr); code != ExitValidation {
+		t.Fatalf("doctor with symlink in Booklet exit=%d, want %d\nout=%s\nerr=%s", code, ExitValidation, stdout.String(), stderr.String())
+	}
+}
+
+func TestRunDoctorRealFixtureEnv(t *testing.T) {
+	dir := os.Getenv("MUSICLIB_TEST_ALBUM")
+	if dir == "" {
+		t.Skip("MUSICLIB_TEST_ALBUM not set; skipping real-fixture doctor test")
+	}
+	hashesBefore, mtimesBefore := snapshotDirState(t, dir)
+	var stdout, stderr bytes.Buffer
+	code := RunDoctor([]string{"--json", dir}, &stdout, &stderr)
+	if code != ExitOK {
+		t.Fatalf("doctor on real fixture exit=%d stderr=%s", code, stderr.String())
+	}
+	var rep hygiene.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if rep.Summary.Errors != 0 || rep.Summary.Albums != 1 || rep.Summary.Tracks == 0 {
+		t.Fatalf("unexpected real fixture doctor summary: %+v", rep.Summary)
+	}
+	hashesAfter, mtimesAfter := snapshotDirState(t, dir)
+	for p, before := range hashesBefore {
+		if hashesAfter[p] != before || !mtimesAfter[p].Equal(mtimesBefore[p]) {
+			t.Fatalf("K9 violation: real fixture %s changed during doctor", p)
+		}
+	}
+}

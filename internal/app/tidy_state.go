@@ -97,6 +97,7 @@ type TidyManifest struct {
 	DroppedCovers    []string           `json:"dropped_covers,omitempty"`
 	CleanedTags      []TidyCleanedTag   `json:"cleaned_tags,omitempty"`
 	ConfirmApple     bool               `json:"confirm_apple,omitempty"`
+	StripPrivacy     bool               `json:"strip_privacy,omitempty"`
 	Provider         string             `json:"provider,omitempty"`
 	AppleEvidence    string             `json:"apple_evidence,omitempty"`
 	ArtistName       string             `json:"artist_name"`
@@ -134,6 +135,7 @@ type TidyAlbumPlan struct {
 	ClaimStatus      string             `json:"claim_status"`
 	RipOfItemID      string             `json:"rip_of,omitempty"`
 	ConfirmApple     bool               `json:"confirm_apple,omitempty"`
+	StripPrivacy     bool               `json:"strip_privacy,omitempty"`
 	Provider         string             `json:"provider,omitempty"`
 	AppleEvidence    string             `json:"apple_evidence,omitempty"`
 	ApprovedWarnings []string           `json:"approved_warnings,omitempty"`

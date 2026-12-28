@@ -44,6 +44,8 @@ type TidyOptions struct {
 	MaxCoverPx      int
 	Lookup          bool
 	LookupCacheDir  string
+	Plan            bool
+	StripPrivacy    bool
 	Yes             bool
 	ConfirmHash     string
 	DefaultClaim    string // digital | pending (for non-interactive mode)
@@ -67,6 +69,8 @@ func parseTidyFlags(args []string, stderr io.Writer) (TidyOptions, error) {
 	fs.IntVar(&o.MaxCoverPx, "max-cover-px", 800, "embedded cover resize ceiling in pixels")
 	fs.BoolVar(&o.Lookup, "lookup", false, "query Apple Music/iTunes read-only (fails closed if offline)")
 	fs.StringVar(&o.LookupCacheDir, "lookup-cache-dir", "", "standalone lookup cache directory")
+	fs.BoolVar(&o.Plan, "plan", false, "dry-run read-only plan mode: print request_hash and plan without writing")
+	fs.BoolVar(&o.StripPrivacy, "strip-privacy", false, "strip H-109 MP4 buyer-PII atoms (apID/ownr/purd/xid ) in staged copies")
 	fs.BoolVar(&o.Yes, "yes", false, "non-interactive mode (requires --confirm-hash)")
 	fs.StringVar(&o.ConfirmHash, "confirm-hash", "", "explicit request_hash approval required for --yes mode")
 	fs.StringVar(&o.DefaultClaim, "claim", "", "default claim mode for --yes: digital | pending")
@@ -106,7 +110,7 @@ func parseTidyFlags(args []string, stderr io.Writer) (TidyOptions, error) {
 	if strings.TrimSpace(o.StateDir) == "" {
 		o.StateDir = filepath.Join(o.StagingRoot, ".state")
 	}
-	if o.Yes && strings.TrimSpace(o.ConfirmHash) == "" {
+	if o.Yes && !o.Plan && strings.TrimSpace(o.ConfirmHash) == "" {
 		return o, errors.New("non-interactive --yes mode requires --confirm-hash {hash}")
 	}
 	return o, nil
@@ -131,6 +135,7 @@ type tidyAlbumContext struct {
 	claimStatus   string
 	ripOfItemID   string
 	confirmApple  bool
+	stripPrivacy  bool
 	appleEligible bool
 	approvedWarns []string
 	fileHashes    map[string]string
@@ -203,15 +208,15 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, opts.JSON, "STATE_READ_FAILED", err.Error(), "", ExitRuntime)
 	}
 
-	// Startup crash-recovery auto-resume: reconcile any incomplete prior job
-	// before scanning new work so interrupted FILE_COMMITTING/FILE_COMMITTED
-	// albums finish idempotently without re-publishing files.
-	if resumedMsgs, rerr := reconcileInterruptedJob(ctx, opts, walPath, regPath, &reg); rerr != nil {
-		return writeCLIError(stderr, opts.JSON, "RESUME_FAILED", rerr.Error(),
-			"检查暂存区与状态目录下的 WAL 日志后重试", ExitRuntime)
-	} else if !opts.JSON {
-		for _, m := range resumedMsgs {
-			fmt.Fprintln(stdout, m)
+	// Startup crash-recovery auto-resume (skip during read-only --plan dry-run).
+	if !opts.Plan {
+		if resumedMsgs, rerr := reconcileInterruptedJob(ctx, opts, walPath, regPath, &reg); rerr != nil {
+			return writeCLIError(stderr, opts.JSON, "RESUME_FAILED", rerr.Error(),
+				"检查暂存区与状态目录下的 WAL 日志后重试", ExitRuntime)
+		} else if !opts.JSON {
+			for _, m := range resumedMsgs {
+				fmt.Fprintln(stdout, m)
+			}
 		}
 	}
 
@@ -317,19 +322,20 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// Determine source metadata defaults & original raw tags/atoms for Verify gate #3.
 		dateCounts := map[string]int{}
 		for _, tr := range alb.Tracks {
-			tc.fileHashes[tr.FileName] = tr.SHA256
-			tc.sourceTracks[tr.FileName] = tr
+			srcKey := trackSourceKey(tr)
+			tc.fileHashes[srcKey] = tr.SHA256
+			tc.sourceTracks[srcKey] = tr
 			if d := strings.TrimSpace(tr.Tags.Date); d != "" {
 				dateCounts[core.ExtractYear(d)]++
 			}
-			full := filepath.Join(srcDir, tr.FileName)
+			full := filepath.Join(srcDir, filepath.FromSlash(srcKey))
 			if len(tr.RawTags) > 0 {
-				tc.origTags[tr.FileName] = tr.RawTags
+				tc.origTags[srcKey] = tr.RawTags
 			} else if pr, perr := prober.Probe(ctx, full); perr == nil {
-				tc.origTags[tr.FileName] = pr.RawTags
+				tc.origTags[srcKey] = pr.RawTags
 			}
 			if rm, rerr := rawmeta.ReadFile(full); rerr == nil {
-				tc.origAtoms[tr.FileName] = rm.CustomAtoms
+				tc.origAtoms[srcKey] = rm.CustomAtoms
 				if rm.BitsPerSample > tc.trailingBPS {
 					tc.trailingBPS = rm.BitsPerSample
 				}
@@ -404,9 +410,13 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return ExitOK
 	}
 
-	// Interactive review card (or non-interactive --yes --confirm-hash check).
+	// Interactive review card (or non-interactive --plan / --yes --confirm-hash check).
 	reader := bufio.NewReader(stdin)
-	if !opts.Yes {
+	abortEOF := func() int {
+		fmt.Fprintln(stdout, "\n输入已结束，已安全取消，未做任何写入。")
+		return ExitOK
+	}
+	if !opts.Yes && !opts.Plan {
 		if !opts.JSON {
 			fmt.Fprintln(stdout, "━━━ tidy 整理预览卡 ━━━━━━━━━━━━━━━━━━━━━━━━━━")
 			fmt.Fprintf(stdout, "准备整理 %d 张专辑（跳过 %d 张已处理），原件全程只读：\n", activeCount, len(contexts)-activeCount)
@@ -448,7 +458,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 					fmt.Fprintf(stdout, "\n  [%s] 缺专辑信息，建议值：专辑艺人=%s  年份=%s（来源：%s，待确认版次）\n",
 						CleanText(tc.albumInput.AlbumRef.RelPath), orDash(sugArt), orDash(sugYear), pLabel)
 					fmt.Fprint(stdout, "  → 采纳建议值？[回车=是 / s=留空跳过] ")
-					ans := readLineTrim(reader)
+					ans, eof := readLineTrim(reader)
+					if eof {
+						return abortEOF()
+					}
 					if ans == "" || strings.EqualFold(ans, "y") {
 						if tc.artistName == "" {
 							tc.artistName = sugArt
@@ -462,16 +475,51 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 						CleanText(tc.albumInput.AlbumRef.RelPath))
 					if tc.artistName == "" {
 						fmt.Fprint(stdout, "  → 专辑艺人 [回车跳过] ")
-						if v := readLineTrim(reader); v != "" {
+						v, eof := readLineTrim(reader)
+						if eof {
+							return abortEOF()
+						}
+						if v != "" {
 							tc.artistName = v
 						}
 					}
 					if tc.year == "" {
 						fmt.Fprint(stdout, "  → 发行年份 [回车留空] ")
-						if v := readLineTrim(reader); v != "" {
+						v, eof := readLineTrim(reader)
+						if eof {
+							return abortEOF()
+						}
+						if v != "" {
 							tc.year = v
 						}
 					}
+				}
+			}
+		}
+
+		// Optional batch opt-in to strip H-109 buyer privacy PII atoms.
+		var privacyIdxs []int
+		for i, tc := range contexts {
+			if tc.skip {
+				continue
+			}
+			for _, f := range tc.albumReport.Findings {
+				if f.RuleID == hygiene.RulePrivacyMetadata {
+					privacyIdxs = append(privacyIdxs, i)
+					break
+				}
+			}
+		}
+		if len(privacyIdxs) > 0 {
+			fmt.Fprint(stdout, "\n检测到购买账号隐私标签（如 apID/ownr，未展示内容），是否在副本中一并清理？[回车=清理 / n=保留] ")
+			ans, eof := readLineTrim(reader)
+			if eof {
+				return abortEOF()
+			}
+			if ans == "" || strings.EqualFold(ans, "y") {
+				for _, idx := range privacyIdxs {
+					contexts[idx].stripPrivacy = true
+					contexts[idx].approvedWarns = removeString(contexts[idx].approvedWarns, hygiene.RulePrivacyMetadata)
 				}
 			}
 		}
@@ -482,7 +530,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "  [2] 实体 CD / 黑胶抓轨（按名关联已有 CD，不增收藏件数）")
 		fmt.Fprintln(stdout, "  [3] 仅整理，归属待定（适用于借阅、试听或稍后认领）")
 		fmt.Fprint(stdout, "选择 [1/2/3，默认 3] ")
-		choice := readLineTrim(reader)
+		choice, eof := readLineTrim(reader)
+		if eof {
+			return abortEOF()
+		}
 		claimMode := ClaimPending
 		switch choice {
 		case "1":
@@ -516,7 +567,11 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 			tc.claimStatus = claimMode
 			if claimMode == ClaimRipOf && ledgerSvc != nil {
-				tc.ripOfItemID = promptMatchPhysicalCD(ctx, ledgerSvc, reader, stdout, tc)
+				ripID, reof := promptMatchPhysicalCD(ctx, ledgerSvc, reader, stdout, tc)
+				if reof {
+					return abortEOF()
+				}
+				tc.ripOfItemID = ripID
 				if tc.ripOfItemID == "" {
 					tc.claimStatus = ClaimPending
 				}
@@ -544,7 +599,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			sort.Strings(pNames)
 			fmt.Fprintf(stdout, "\n版次确认（可选）：这 %d 张的版次信息采用 %s 的匹配结果作为确认依据？\n", len(eligibleIdxs), strings.Join(pNames, " / "))
 			fmt.Fprint(stdout, "  [回车=确认 / n=先不确认] ")
-			ans := readLineTrim(reader)
+			ans, eof := readLineTrim(reader)
+			if eof {
+				return abortEOF()
+			}
 			if ans == "" || strings.EqualFold(ans, "y") {
 				for _, idx := range eligibleIdxs {
 					contexts[idx].confirmApple = true
@@ -561,7 +619,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		for {
 			fmt.Fprintf(stdout, "\n确认开始整理 %d 张专辑？（整张专辑原子落位、五道无损验真）\n", activeCount)
 			fmt.Fprint(stdout, "  [回车=开始 / p=预览最终目录树 / q=取消] ")
-			ans := readLineTrim(reader)
+			ans, eof := readLineTrim(reader)
+			if eof {
+				return abortEOF()
+			}
 			if strings.EqualFold(ans, "p") {
 				printFinalTreePreview(stdout, opts.LibraryRootID, contexts)
 				continue
@@ -575,7 +636,7 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			}
 		}
 	} else {
-		// Non-interactive mode: apply explicit flags and require exact --confirm-hash.
+		// Non-interactive mode (--plan or --yes): apply explicit flags.
 		claimMode := ClaimPending
 		if strings.EqualFold(opts.DefaultClaim, "digital") {
 			claimMode = ClaimCollectedDigital
@@ -588,6 +649,10 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if opts.ConfirmAppleAll && contexts[i].appleEligible && claimMode == ClaimCollectedDigital {
 				contexts[i].confirmApple = true
 			}
+			if opts.StripPrivacy {
+				contexts[i].stripPrivacy = true
+				contexts[i].approvedWarns = removeString(contexts[i].approvedWarns, hygiene.RulePrivacyMetadata)
+			}
 		}
 		if err := buildAllTidyLayouts(opts.Profile, contexts); err != nil {
 			return writeCLIError(stderr, opts.JSON, "LAYOUT_ERROR", err.Error(), "", ExitValidation)
@@ -596,6 +661,23 @@ func RunTidy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// Build immutable job plan and compute request_hash binding config_hash + tool_versions.
 	plan := buildTidyJobPlan(opts, hygCfg, toolVersions, contexts)
+	if opts.Plan {
+		if opts.JSON {
+			b, err := json.MarshalIndent(plan, "", "  ")
+			if err != nil {
+				return writeCLIError(stderr, true, "JSON_ENCODE_ERROR", err.Error(), "", ExitRuntime)
+			}
+			_, _ = stdout.Write(append(b, '\n'))
+		} else {
+			fmt.Fprintln(stdout, "━━━ tidy 演练计划（只读，未写入任何文件或账本）━━━")
+			fmt.Fprintf(stdout, "job_id: %s\nrequest_hash: %s\nconfig_hash: %s\n", plan.JobID, plan.RequestHash, plan.ConfigHash)
+			for _, ap := range plan.Albums {
+				fmt.Fprintf(stdout, "  · %s -> %s（%d 首，claim=%s）\n", CleanText(ap.SourceRef.RelPath), CleanText(ap.DestDirRel), ap.TrackCount, ap.ClaimStatus)
+			}
+			fmt.Fprintf(stdout, "若要非交互执行，请使用: --yes --confirm-hash %s\n", plan.RequestHash)
+		}
+		return ExitOK
+	}
 	if opts.Yes && opts.ConfirmHash != plan.RequestHash {
 		return writeCLIError(stderr, opts.JSON, "CONFIRM_HASH_MISMATCH",
 			"非交互模式 --confirm-hash 与当前计划不一致（拒绝执行）",
@@ -822,7 +904,7 @@ func stageAndVerifyAlbum(
 			case "extract_embedded":
 				for _, tr := range tc.albumInput.Tracks {
 					if len(tr.EmbeddedCovers) > 0 {
-						src := filepath.Join(tc.sourceDir, tr.FileName)
+						src := filepath.Join(tc.sourceDir, filepath.FromSlash(trackSourceKey(tr)))
 						if err := metaedit.ExtractCoverToJPEG(ctx, ffRunner.Binary(), src, dst); err != nil {
 							return TidyManifest{}, err
 						}
@@ -831,12 +913,12 @@ func stageAndVerifyAlbum(
 				}
 			}
 		case "lrc", "booklet":
-			src := filepath.Join(tc.sourceDir, fp.SourceName)
+			src := filepath.Join(tc.sourceDir, filepath.FromSlash(fp.SourceName))
 			if err := metaedit.CopyFileExclusive(src, dst); err != nil {
 				return TidyManifest{}, err
 			}
 		case "audio":
-			src := filepath.Join(tc.sourceDir, fp.SourceName)
+			src := filepath.Join(tc.sourceDir, filepath.FromSlash(fp.SourceName))
 			tr := tc.sourceTracks[fp.SourceName]
 			ext := strings.ToLower(tr.Ext)
 
@@ -881,10 +963,21 @@ func stageAndVerifyAlbum(
 				}
 			}
 
-			// Compute minimal tag edits (only fill missing totals / approved album-level fields / planned H-011 deletions).
+			// Compute minimal tag edits (only fill missing totals / approved album-level fields / planned H-011 deletions / opted-in H-109 PII).
 			edits := metaedit.TagEdits{}
 			if !cleanedContainer && len(plannedDeleteKeys) > 0 {
 				edits.DeleteTags = plannedDeleteKeys
+			}
+			if tc.stripPrivacy && len(tr.PrivacyAtoms) > 0 {
+				edits.DeletePrivacyAtoms = tr.PrivacyAtoms
+				for _, atom := range tr.PrivacyAtoms {
+					cleanedTags = append(cleanedTags, TidyCleanedTag{
+						File:          fp.SourceName,
+						Key:           atom,
+						Category:      "privacy_pii",
+						OriginalValue: "[redacted]",
+					})
+				}
 			}
 			if tr.Tags.AlbumArtist == "" && tc.artistName != "" {
 				edits.AlbumArtist = tc.artistName
@@ -1353,29 +1446,34 @@ func buildAllTidyLayouts(profile string, contexts []tidyAlbumContext) error {
 			if dnum == 0 {
 				dnum = 1
 			}
+			srcKey := trackSourceKey(tr)
 			tracks = append(tracks, archive.TidyTrackInput{
-				SourceName: tr.FileName,
+				SourceName: srcKey,
 				Ext:        tr.Ext,
 				Title:      tr.Tags.Title,
 				Artist:     tr.Tags.Artist,
 				TrackNum:   tnum,
 				DiscNum:    dnum,
 			})
-			trackStems[strings.ToLower(stemName(tr.FileName))] = true
+			trackStems[strings.ToLower(stemName(srcKey))] = true
 		}
 		var lrcs, booklets []string
 		for _, e := range tc.albumInput.Entries {
 			if e.IsDir || e.IsSymlink || hygiene.IsSystemJunk(e.FileName) {
 				continue
 			}
-			ext := strings.ToLower(path.Ext(e.FileName))
+			entryKey := e.RelPath
+			if entryKey == "" {
+				entryKey = e.FileName
+			}
+			ext := strings.ToLower(path.Ext(entryKey))
 			switch ext {
 			case ".lrc":
-				if trackStems[strings.ToLower(stemName(e.FileName))] {
-					lrcs = append(lrcs, e.FileName)
+				if trackStems[strings.ToLower(stemName(entryKey))] {
+					lrcs = append(lrcs, entryKey)
 				}
 			case ".pdf", ".log", ".zip", ".jpg", ".jpeg", ".png", ".webp", ".tiff", ".bmp", ".cue":
-				booklets = append(booklets, e.FileName)
+				booklets = append(booklets, entryKey)
 			}
 		}
 		meta := archive.TidyAlbumMeta{
@@ -1425,6 +1523,7 @@ func buildTidyJobPlan(opts TidyOptions, cfg hygiene.Config, toolVersions map[str
 			ClaimStatus:      tc.claimStatus,
 			RipOfItemID:      tc.ripOfItemID,
 			ConfirmApple:     tc.confirmApple,
+			StripPrivacy:     tc.stripPrivacy,
 			Provider:         provider,
 			AppleEvidence:    appleEv,
 			ApprovedWarnings: tc.approvedWarns,
@@ -1452,10 +1551,10 @@ func printFinalTreePreview(w io.Writer, libRootID string, contexts []tidyAlbumCo
 	}
 }
 
-func promptMatchPhysicalCD(ctx context.Context, svc *LedgerService, reader *bufio.Reader, stdout io.Writer, tc *tidyAlbumContext) string {
+func promptMatchPhysicalCD(ctx context.Context, svc *LedgerService, reader *bufio.Reader, stdout io.Writer, tc *tidyAlbumContext) (string, bool) {
 	res, err := svc.ListItems(ctx, storage.ItemFilter{Query: tc.albumTitle, Limit: 5})
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var physical []core.CollectionItem
 	for _, it := range res.Items {
@@ -1477,12 +1576,15 @@ func promptMatchPhysicalCD(ctx context.Context, svc *LedgerService, reader *bufi
 			fmt.Fprintf(stdout, "    [%d] %s（实体%s）\n", idx+1, CleanText(title), shelf)
 		}
 		fmt.Fprint(stdout, "  选择编号 [默认跳过记为归属待定] ")
-		ans := readLineTrim(reader)
+		ans, eof := readLineTrim(reader)
+		if eof {
+			return "", true
+		}
 		if n, err := strconv.Atoi(ans); err == nil && n >= 1 && n <= len(physical) {
-			return physical[n-1].ID
+			return physical[n-1].ID, false
 		}
 	}
-	return ""
+	return "", false
 }
 
 func openTidyLedgerService(ctx context.Context, dbPath string) (*LedgerService, func(), error) {
@@ -1514,9 +1616,29 @@ func anyEmbeddedCover(tracks []hygiene.TrackInput) bool {
 	return false
 }
 
-func readLineTrim(r *bufio.Reader) string {
-	line, _ := r.ReadString('\n')
-	return strings.TrimSpace(line)
+func readLineTrim(r *bufio.Reader) (string, bool) {
+	line, err := r.ReadString('\n')
+	if line == "" && errors.Is(err, io.EOF) {
+		return "", true
+	}
+	return strings.TrimSpace(line), false
+}
+
+func trackSourceKey(tr hygiene.TrackInput) string {
+	if tr.RelPath != "" {
+		return tr.RelPath
+	}
+	return tr.FileName
+}
+
+func removeString(slice []string, target string) []string {
+	out := make([]string, 0, len(slice))
+	for _, s := range slice {
+		if s != target {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func orDash(s string) string {

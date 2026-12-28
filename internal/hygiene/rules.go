@@ -133,8 +133,11 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 
 	// Per-track checks: H-101, H-002, H-006/H-007 collection.
 	for _, tr := range tracks {
-		stem := stemOf(tr.FileName)
-		trackStems[strings.ToLower(stem)] = tr.FileName
+		stemKey := stemOf(tr.FileName)
+		if tr.RelPath != "" {
+			stemKey = stemOf(tr.RelPath)
+		}
+		trackStems[strings.ToLower(stemKey)] = tr.FileName
 
 		// H-101: audio corrupt / probe error / magic mismatch / decode failure.
 		switch {
@@ -232,9 +235,16 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 		}
 
 		// H-002: filename sanitization via injected archive.SanitizeFileName.
+		// Scope collision detection per directory so multi-disc tracks (e.g.
+		// Disc 01/01.flac and Disc 02/01.flac) do not falsely collide.
 		if cfg.SanitizeFileName != nil {
 			san, changed, reasons := cfg.SanitizeFileName(tr.FileName, cfg.MaxSegmentBytes)
 			key := strings.ToLower(san)
+			if tr.RelPath != "" {
+				if dir := path.Dir(tr.RelPath); dir != "." && dir != "" {
+					key = strings.ToLower(path.Join(dir, san))
+				}
+			}
 			sanitizedNames[key] = append(sanitizedNames[key], tr.FileName)
 			if changed {
 				findings = append(findings, Finding{
@@ -580,12 +590,16 @@ func evaluateTrackSequence(tracks []TrackInput) []Finding {
 					if tech == "" {
 						tech = fmt.Sprintf("track=%d/%d disc=%d/%d", dt.track, dt.trackTot, dt.disc, dt.discTot)
 					}
+					relKey := dt.tr.FileName
+					if dt.tr.RelPath != "" {
+						relKey = dt.tr.RelPath
+					}
 					findings = append(findings, Finding{
 						RuleID:       RuleFillTotals,
 						Severity:     SeverityWarn,
 						AutoFix:      true,
-						FileRelPath:  dt.tr.FileName,
-						MessageUser:  fmt.Sprintf("%s 缺少总数标签，将自动补齐（%s）", dt.tr.FileName, strings.Join(msgs, "，")),
+						FileRelPath:  relKey,
+						MessageUser:  fmt.Sprintf("%s 缺少总数标签，将自动补齐（%s）", relKey, strings.Join(msgs, "，")),
 						DetailTech:   tech,
 						SuggestedFix: fix,
 					})
@@ -835,7 +849,11 @@ func evaluateEntries(entries []EntryInput, tracks []TrackInput, trackStems map[s
 		ext := strings.ToLower(path.Ext(e.FileName))
 		switch ext {
 		case ".lrc":
-			if match, ok := trackStems[strings.ToLower(stemOf(e.FileName))]; ok {
+			lrcKey := stemOf(e.FileName)
+			if e.RelPath != "" {
+				lrcKey = stemOf(e.RelPath)
+			}
+			if match, ok := trackStems[strings.ToLower(lrcKey)]; ok {
 				findings = append(findings, Finding{
 					RuleID:       RuleSidecarLRC,
 					Severity:     SeverityInfo,

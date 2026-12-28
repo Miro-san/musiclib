@@ -108,5 +108,6 @@
   4. 清洗后副本复跑 `doctor`：零红灯，仅允许已批准豁免的黄灯与 `info`；
   5. 全部产物 SHA-256 写入 `tidy-manifest.json`。
 - **双阶段 WAL JSONL 崩溃恢复**：每步先写 `phase: "intent"` + `fsync`，完成后写 `phase: "done"`/`"failed"` + `fsync`；文件已落位但账本未写入时凭固定幂等键 `tidy:{request_hash}:{album_idx}:...` 补写账本。
-- **`request_hash` 绑定**：必须纳入 `config_hash` 与全部 `tool_versions`。
+- **`request_hash` 绑定**：必须纳入 `config_hash` 与全部 `tool_versions`。支持 `musiclib tidy --plan [--json]` 纯只读演练生成计划与 `request_hash`，供脚本搭配 `--yes --confirm-hash` 安全执行；交互模式下遇到 EOF 立即安全取消且零写入。
+- **已整理曲库复检**：`musiclib doctor` 识别两级 `Artist/Year - Album` 目录、`Disc NN/` 多碟子目录、`Booklet/`（仍校验内部符号链接安全 `H-107`）与 `tidy-manifest.json`，因此对整理完成的曲库运行 `doctor --strict` 可全绿通过（exit 0）。
 - **收件箱已处理判断（`album_fingerprint`）**：v1 删除 `--move-processed`（严守 K9）。仅在专辑 `COMPLETED` 后对所有音频文件按 NFC 相对路径升序对 `[{rel_path, size_bytes, sha256}]` 做 canonical JSON 再取 SHA-256；任一文件增删改名或字节变化即重新处理。
