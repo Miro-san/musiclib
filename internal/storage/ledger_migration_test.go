@@ -314,3 +314,66 @@ func TestOpenForBackupAllowsV1AndRejectsV0AndNewer(t *testing.T) {
 	// Suppress unused sql import if refactored later.
 	var _ *sql.DB = raw
 }
+
+func TestMigration004UpgradeFromV3WithBackup(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v3.db")
+	v3FS := fstest.MapFS{}
+	for _, name := range []string{"001_initial.sql", "002_ledger_decisions.sql", "003_core_k6.sql"} {
+		data, err := fs.ReadFile(EmbeddedMigrations(), name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		v3FS[name] = &fstest.MapFile{Data: data}
+	}
+
+	raw, err := openRaw(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openRaw v3: %v", err)
+	}
+	if err := Migrate(ctx, raw, v3FS); err != nil {
+		_ = raw.Close()
+		t.Fatalf("migrate v3: %v", err)
+	}
+	insertArtist(t, raw, fixtureArtistID, "David Tao")
+	insertRelease(t, raw, fixtureRelease1ID, "David Tao", 1997)
+	insertCollectionItem(t, raw, fixtureItem1ID, fixtureRelease1ID, "physical")
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close v3: %v", err)
+	}
+
+	backupDir := makeBackupDir(t, dbPath)
+	upgraded, err := OpenWithBackup(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenWithBackup v3->v4: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 4 {
+		t.Fatalf("SchemaVersion = (%d, %v), want 4", sv, err)
+	}
+	entries := readDirNames(t, backupDir)
+	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v3-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
+		t.Fatalf("expected one pre-migration v3 backup, got %v", entries)
+	}
+
+	// Verify asset_verify_logs is append-only and FK protections hold.
+	mustExec(t, upgraded,
+		`INSERT INTO asset_storage_locations (id, root_id, name, kind, created_at, updated_at)
+		 VALUES ('loc-1', 'nas', 'NAS', 'primary_library', ?, ?)`, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, upgraded,
+		`INSERT INTO asset_digital_copies (id, collection_item_id, provenance, created_at, updated_at)
+		 VALUES ('copy-1', ?, 'cd_rip', ?, ?)`, fixtureItem1ID, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, upgraded,
+		`INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, verify_status, created_at, updated_at)
+		 VALUES ('set-1', 'copy-1', 'loc-1', 'David Tao/1997 - David Tao', 'primary', 'verified', ?, ?)`, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, upgraded,
+		`INSERT INTO asset_verify_logs (id, file_set_id, result, checked_files, failed_files, detail_json, verified_at)
+		 VALUES ('log-1', 'set-1', 'passed', 1, 0, '{}', ?)`, fixtureTimestamp)
+	mustFailExec(t, upgraded, "asset_verify_logs is append-only",
+		`UPDATE asset_verify_logs SET result = 'failed' WHERE id = 'log-1'`)
+	mustFailExec(t, upgraded, "asset_verify_logs is append-only",
+		`DELETE FROM asset_verify_logs WHERE id = 'log-1'`)
+	mustFailExec(t, upgraded, "FOREIGN KEY constraint failed",
+		`DELETE FROM collection_items WHERE id = ?`, fixtureItem1ID)
+}

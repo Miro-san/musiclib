@@ -91,19 +91,43 @@ func scanImports(root, dir, label string, exact map[string]bool, prefixes []stri
 	return checked, violations, nil
 }
 
+var forbiddenHygieneExactImports = map[string]bool{
+	"io/fs":         true,
+	"io/ioutil":     true,
+	"path/filepath": true,
+	"C":             true,
+}
+
 func scanCoreImports(root, modulePath, coreDir string) (int, []boundaryViolation, error) {
 	prefixes := []string{
 		modulePath + "/internal/storage",
 		modulePath + "/internal/adapters",
 		modulePath + "/internal/branches",
 		modulePath + "/internal/app",
+		modulePath + "/internal/hygiene",
 		"database/sql",
 	}
 	return scanImports(root, coreDir, "internal/core", forbiddenCoreExactImports, prefixes)
 }
 
+func scanHygieneImports(root, modulePath, hygieneDir string) (int, []boundaryViolation, error) {
+	prefixes := []string{
+		modulePath + "/internal/storage",
+		modulePath + "/internal/adapters",
+		modulePath + "/internal/branches",
+		modulePath + "/internal/app",
+		"database/sql",
+		"modernc.org/sqlite",
+		"os",
+		"net",
+		"syscall",
+	}
+	return scanImports(root, hygieneDir, "internal/hygiene", forbiddenHygieneExactImports, prefixes)
+}
+
 func scanBranchImports(root, modulePath, branchesDir string) (int, []boundaryViolation, error) {
 	prefixes := []string{
+		modulePath + "/internal/app",
 		modulePath + "/internal/storage",
 		"database/sql",
 		"modernc.org/sqlite",
@@ -116,6 +140,7 @@ func scanAdapterImports(root, modulePath, adaptersDir string) (int, []boundaryVi
 		modulePath + "/internal/branches",
 		modulePath + "/internal/storage",
 		modulePath + "/internal/app",
+		modulePath + "/internal/hygiene",
 		"database/sql",
 		"modernc.org/sqlite",
 	}
@@ -240,6 +265,65 @@ func TestCoreNoChineseText(t *testing.T) {
 		t.Errorf("%s: %s (presentation text belongs in app/branches; see ARCHITECTURE.md)", v.File, v.Detail)
 	}
 	t.Logf("checked %d non-test Go files under internal/core for Chinese text", checked)
+}
+
+// TestHygieneImportBoundaries enforces ARCHITECTURE.md (group 5):
+// internal/hygiene must stay pure rule evaluation with zero IO, zero external
+// processes, zero network, zero database and zero adapters/branches/app/storage
+// dependencies.
+func TestHygieneImportBoundaries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	modulePath := readModulePath(t, filepath.Join(root, "go.mod"))
+	checked, violations, err := scanHygieneImports(root, modulePath, filepath.Join(root, "internal", "hygiene"))
+	if err != nil {
+		t.Fatalf("scan internal/hygiene: %v", err)
+	}
+	for _, v := range violations {
+		t.Errorf("%s imports forbidden package %q (hygiene must remain pure with zero IO/DB/adapters; see ARCHITECTURE.md)", v.File, v.Detail)
+	}
+	t.Logf("checked %d non-test Go files under internal/hygiene recursively", checked)
+}
+
+func TestScanHygieneImportsFailClosed(t *testing.T) {
+	const modulePath = "github.com/Miro-san/musiclib"
+	t.Run("clean tree allows core and stdlib", func(t *testing.T) {
+		root := newTestTree(t, map[string]string{
+			"internal/hygiene/h.go":      "package hygiene\n\nimport _ \"github.com/Miro-san/musiclib/internal/core\"\n",
+			"internal/hygiene/h_test.go": "package hygiene\n\nimport _ \"os\"\n",
+		})
+		checked, violations, err := scanHygieneImports(root, modulePath, filepath.Join(root, "internal", "hygiene"))
+		if err != nil || checked != 1 || len(violations) != 0 {
+			t.Fatalf("got checked=%d violations=%+v err=%v", checked, violations, err)
+		}
+	})
+	for _, pkg := range []string{
+		"os",
+		"os/exec",
+		"os/user",
+		"io/fs",
+		"path/filepath",
+		"syscall",
+		"net",
+		"net/http",
+		"net/url",
+		"C",
+		"database/sql",
+		"modernc.org/sqlite",
+		modulePath + "/internal/adapters/localfs",
+		modulePath + "/internal/storage",
+		modulePath + "/internal/app",
+		modulePath + "/internal/branches/archive",
+	} {
+		t.Run("forbids "+pkg, func(t *testing.T) {
+			root := newTestTree(t, map[string]string{
+				"internal/hygiene/bad.go": "package hygiene\n\nimport _ \"" + pkg + "\"\n",
+			})
+			_, violations, err := scanHygieneImports(root, modulePath, filepath.Join(root, "internal", "hygiene"))
+			if err != nil || len(violations) != 1 || violations[0].Detail != pkg {
+				t.Fatalf("pkg=%s: violations=%+v err=%v", pkg, violations, err)
+			}
+		})
+	}
 }
 
 func newTestTree(t *testing.T, files map[string]string) string {
@@ -416,6 +500,16 @@ func TestScanBranchImportsFailClosed(t *testing.T) {
 		want  []boundaryViolation
 	}{
 		{
+			name:  "app import forbidden",
+			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
+			name:  "app import forbidden",
+			files: map[string]string{"internal/branches/b/s.go": "package b\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
+			want:  []boundaryViolation{{File: "internal/branches/b/s.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
 			name:  "storage import forbidden",
 			files: map[string]string{"internal/branches/archive/a.go": "package archive\n\nimport st \"github.com/Miro-san/musiclib/internal/storage\"\n\nvar _ = st.X\n"},
 			want:  []boundaryViolation{{File: "internal/branches/archive/a.go", Detail: "github.com/Miro-san/musiclib/internal/storage"}},
@@ -500,6 +594,11 @@ func TestScanAdapterImportsFailClosed(t *testing.T) {
 			name:  "app import forbidden",
 			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/app\"\n"},
 			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/app"}},
+		},
+		{
+			name:  "hygiene import forbidden",
+			files: map[string]string{"internal/adapters/localfs/a.go": "package localfs\n\nimport _ \"github.com/Miro-san/musiclib/internal/hygiene\"\n"},
+			want:  []boundaryViolation{{File: "internal/adapters/localfs/a.go", Detail: "github.com/Miro-san/musiclib/internal/hygiene"}},
 		},
 		{
 			name:  "database/sql import forbidden",

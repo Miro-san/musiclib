@@ -148,3 +148,27 @@ func TestCatalogLookupsAreReadOnly(t *testing.T) {
 	// Also verify the catalog satisfies the core.CatalogReader interface.
 	var _ core.CatalogReader = cat
 }
+
+func TestCatalogLookupReleaseMetadataFields(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	insertArtist(t, db, fixtureArtistID, "David Tao")
+	mustExec(t, db, `INSERT INTO releases (id, title, catalog_number, label, country, format, release_year, status, version, created_at, updated_at)
+		VALUES (?, 'I''m OK', 'TEST-JP', 'Shock', 'JP', 'CD', 1999, 'confirmed', 1, ?, ?)`,
+		fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, db, `INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES (?, ?, 1, 'main', 'David Tao')`,
+		fixtureRelease1ID, fixtureArtistID)
+
+	got, err := NewCatalog(db).LookupRelease(ctx, "I'm OK", fixtureArtistID)
+	if err != nil {
+		t.Fatalf("LookupRelease: %v", err)
+	}
+	if len(got.Matches) != 1 {
+		t.Fatalf("matches len = %d, want 1", len(got.Matches))
+	}
+	m := got.Matches[0]
+	if m.CatalogNumber != "TEST-JP" || m.Label != "Shock" || m.Country != "JP" || m.Format != "CD" {
+		t.Fatalf("unexpected release metadata fields: %+v", m)
+	}
+}

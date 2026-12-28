@@ -11,9 +11,11 @@
 | S2 识别 | 仅用本地标签（不用文件夹名）匹配内核中的 Artist / Release，产出候选与依据 | ✅ 已实现（原 R-002） |
 | S3 提案 | 确定性 JSON 提案 `proposal/v1`：目标路径、拟写标签、冲突、待确认、跳过文件；`request_hash` 绑定全部审阅内容 | ✅ 已实现（原 R-002） |
 | S4 审阅与批准 | 中文摘要、`--choose-release` 人工选版、`apply` dry-run / `--approve --confirm-hash` / `--reject` / `--cancel`；复核源文件哈希与目标冲突 | ✅ 已实现，零写入（原 R-003a） |
-| S5 登记收藏 | 批准后调用内核 `AddItem`（及必要的 `CreateArtist` / `CreateRelease`） | ⏳ 依赖内核 v1 |
-| S6 安全复制 | 按提案复制到归档根；`O_EXCL` 不覆盖；复制后 SHA-256 校验；失败可诊断、可重试 | ⏳ 未开始（原 R-004） |
-| S7 副本写标签 | 只写副本、白名单字段、保留其他标签；写前 diff、写后复核 | ⏳ 未开始（原 R-005） |
+| S5 登记收藏 | 批准后调用内核 `AddItem`（及必要的 `CreateArtist` / `CreateRelease`）；唯一精确同名音乐人自动复用 | ✅ 已由 `tidy apply --claim` / `--attach-item` 实现，待评审 |
+| S6 安全复制 | 同卷暂存区清洗 + 五道 Verify 硬门槛 + 整张专辑 `renameat2`/`renamex_np` 原子不覆盖落位 + 双阶段 WAL 崩溃恢复 | ✅ 已由 `tidy` 实现，待评审 |
+| S7 副本写标签 | 只写暂存副本、白名单字段、`metaflac` / `AtomicParsley` / 纯 Go ID3v2 保留非白名单标签与自定义原子、回读零丢失校验 | ✅ 已由 `internal/adapters/tagger` + `tidy` 实现，待评审 |
+
+> 分工说明：旧 `musiclib plan` / `musiclib apply` 保持只读兼容性不变；面向 [FILE-STANDARD.md](../FILE-STANDARD.md) 的完整体检与写入闭环由 `musiclib doctor` 与 `musiclib tidy <plan|apply|resume>` 承接。
 
 ## 2. 用法（当前）
 
@@ -47,7 +49,7 @@ musiclib apply --plan <提案.json> --reject | --cancel
 | --- | --- | --- |
 | D1 | 配置入口 | `~/.config/musiclib/config.json`（标准库 JSON），CLI 参数覆盖 |
 | D5 | 多碟 / 缺曲目号 | 首版不支持多碟时标 `needs_review` |
-| D6 | 写标签实现 | 倾向用 ffmpeg CLI 对副本 `-c copy -metadata`（无新 Go 依赖），先做实验 |
+| D6 | 写标签实现 | **已否决 `ffmpeg -c copy`**（2026-12-27 实测会丢失 M4A 的 `isrc`/`releasetime`/`sort_*`/`upc` 等自定义原子，见 [FILE-STANDARD.md](../FILE-STANDARD.md) §4）；改由 `internal/adapters/tagger` 按容器原地改暂存副本（FLAC 用 `metaflac`，M4A/ALAC 用 `AtomicParsley`，MP3 用纯 Go ID3v2.4）。 |
 | D7 | 白名单字段精确格式 | `Track` 保留 `N/Total`；空值不删原值、不造值 |
 | D10 | 歌词 | 当前全部不处理（zip / .lrc 进 Skipped，内嵌歌词原样保留） |
 | — | 配置变更 | 不得自动重排历史已归档文件 |

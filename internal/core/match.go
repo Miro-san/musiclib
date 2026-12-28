@@ -32,10 +32,14 @@ type ArtistLookup struct {
 
 // ReleaseMatch is one existing release that matches the album tag.
 type ReleaseMatch struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	ReleaseYear int    `json:"release_year,omitempty"`
-	Status      string `json:"status,omitempty"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	ReleaseYear   int    `json:"release_year,omitempty"`
+	Status        string `json:"status,omitempty"`
+	CatalogNumber string `json:"catalog_number,omitempty"`
+	Label         string `json:"label,omitempty"`
+	Country       string `json:"country,omitempty"`
+	Format        string `json:"format,omitempty"`
 }
 
 // ReleaseLookup is the result of looking up an album title for an artist.
@@ -75,11 +79,14 @@ func WorstIdentityStatus(statuses ...IdentityStatus) IdentityStatus {
 
 // Sentinel errors for manual release selection validation.
 var (
-	ErrReleaseChoiceMissingTitle     = errors.New("release choice requires an album title")
-	ErrReleaseChoiceArtistUnresolved = errors.New("release choice requires a uniquely matched artist")
-	ErrReleaseChoiceNoCandidates     = errors.New("no existing release candidates available")
-	ErrReleaseChoiceNotFound         = errors.New("chosen release id is not in candidate list")
-	ErrReleaseChoicePending          = errors.New("pending_confirmation release cannot be selected as confirmed")
+	ErrReleaseChoiceMissingTitle            = errors.New("release choice requires an album title")
+	ErrReleaseChoiceArtistUnresolved        = errors.New("release choice requires a uniquely matched artist")
+	ErrReleaseChoiceNoCandidates            = errors.New("no existing release candidates available")
+	ErrReleaseChoiceNotFound                = errors.New("chosen release id is not in candidate list")
+	ErrReleaseChoicePending                 = errors.New("pending_confirmation release cannot be selected as confirmed")
+	ErrReleaseYearOverrideReasonRequired    = errors.New("choosing a release with a different year requires an explicit reason")
+	ErrReleaseCatalogOverrideReasonRequired = errors.New("core: choose-reason is required when local catalog number differs from chosen release")
+	ErrReleaseChoiceConflict                = errors.New("cannot specify both choose_release and new_release_edition")
 )
 
 // ArtistResolution is the structured, locale-free result of matching a local
@@ -143,44 +150,67 @@ const (
 	ReleaseOutcomeArtistUnresolved     ReleaseOutcome = "artist_unresolved"
 	ReleaseOutcomeNoMatches            ReleaseOutcome = "no_matches"
 	ReleaseOutcomeSingleConsistent     ReleaseOutcome = "single_consistent"
+	ReleaseOutcomeEditionUnverified    ReleaseOutcome = "edition_unverified"
+	ReleaseOutcomeCatalogMismatch      ReleaseOutcome = "catalog_mismatch"
 	ReleaseOutcomeEvidenceInsufficient ReleaseOutcome = "evidence_insufficient"
 	ReleaseOutcomeAmbiguous            ReleaseOutcome = "ambiguous"
 	ReleaseOutcomeManualSelected       ReleaseOutcome = "manual_selected"
+	ReleaseOutcomeNewEditionSelected   ReleaseOutcome = "new_edition_selected"
 )
+
+// ReleaseResolveInput describes the read-only local clues and optional human
+// selection passed into ResolveRelease.
+type ReleaseResolveInput struct {
+	Title             string
+	Year              string
+	CatalogNumber     string
+	Artist            ArtistResolution
+	ChooseReleaseID   string
+	ChooseReason      string
+	NewReleaseEdition bool
+}
 
 // ReleaseResolution is the structured, locale-free result of matching a local
 // release title against a read-only CatalogReader.
 type ReleaseResolution struct {
-	Status       IdentityStatus
-	Outcome      ReleaseOutcome
-	Title        string
-	MatchedID    string
-	Matches      []ReleaseMatch
-	Chosen       *ReleaseMatch
-	YearMismatch bool
+	Status          IdentityStatus
+	Outcome         ReleaseOutcome
+	Title           string
+	MatchedID       string
+	Matches         []ReleaseMatch
+	Chosen          *ReleaseMatch
+	YearMismatch    bool
+	CatalogMismatch bool
+	CatalogMatched  bool
+	ChooseReason    string
 }
 
-// ResolveRelease enforces R-02 edition identity boundaries:
-//   - title+artist alone never confirms a specific release version;
-//   - a single match is confirmed only when year matches and status is not
-//     pending_confirmation;
-//   - an explicit chooseReleaseID selects among album-level candidates and
-//     rejects pending_confirmation rows.
-func ResolveRelease(ctx context.Context, title, year string, artist ArtistResolution, chooseReleaseID string, catalog CatalogReader) (ReleaseResolution, error) {
+// ResolveRelease enforces R-02 and Issue #30 edition identity boundaries:
+//   - title+artist+year alone never proves local files belong to an existing
+//     confirmed release edition (returns edition_unverified for human review);
+//   - conflicting catalog numbers are always surfaced as catalog_mismatch;
+//   - an explicit chooseReleaseID selects among confirmed candidates, and
+//     requires a non-empty ChooseReason whenever the local year differs;
+//   - NewReleaseEdition explicitly requests creating a new pending edition even
+//     when matching candidates already exist.
+func ResolveRelease(ctx context.Context, in ReleaseResolveInput, catalog CatalogReader) (ReleaseResolution, error) {
 	if catalog == nil {
 		return ReleaseResolution{}, errors.New("core: catalog reader is nil")
 	}
-	res := ReleaseResolution{Title: title}
+	res := ReleaseResolution{Title: in.Title}
+	if in.ChooseReleaseID != "" && in.NewReleaseEdition {
+		return res, ErrReleaseChoiceConflict
+	}
 	switch {
-	case title == "":
-		if chooseReleaseID != "" {
+	case in.Title == "":
+		if in.ChooseReleaseID != "" || in.NewReleaseEdition {
 			return res, ErrReleaseChoiceMissingTitle
 		}
 		res.Status = IdentityNeedsReview
 		res.Outcome = ReleaseOutcomeEmptyTitle
 		return res, nil
-	case artist.Status != IdentityConfirmed:
-		if chooseReleaseID != "" {
+	case in.Artist.Status != IdentityConfirmed:
+		if in.ChooseReleaseID != "" || in.NewReleaseEdition {
 			return res, ErrReleaseChoiceArtistUnresolved
 		}
 		res.Status = IdentityNewCandidate
@@ -188,20 +218,27 @@ func ResolveRelease(ctx context.Context, title, year string, artist ArtistResolu
 		return res, nil
 	}
 
-	lookup, err := catalog.LookupRelease(ctx, title, artist.MatchedID)
+	lookup, err := catalog.LookupRelease(ctx, in.Title, in.Artist.MatchedID)
 	if err != nil {
-		return ReleaseResolution{}, fmt.Errorf("lookup release %q: %w", title, err)
+		return ReleaseResolution{}, fmt.Errorf("lookup release %q: %w", in.Title, err)
 	}
 	matches := dedupeAndSortReleaseMatches(lookup.Matches)
 	res.Matches = matches
 
-	if chooseReleaseID != "" {
+	if in.NewReleaseEdition {
+		res.Status = IdentityNewCandidate
+		res.Outcome = ReleaseOutcomeNewEditionSelected
+		res.ChooseReason = strings.TrimSpace(in.ChooseReason)
+		return res, nil
+	}
+
+	if in.ChooseReleaseID != "" {
 		if len(matches) == 0 {
 			return res, ErrReleaseChoiceNoCandidates
 		}
 		var chosen *ReleaseMatch
 		for i := range matches {
-			if matches[i].ID == chooseReleaseID {
+			if matches[i].ID == in.ChooseReleaseID {
 				cp := matches[i]
 				chosen = &cp
 				break
@@ -214,10 +251,24 @@ func ResolveRelease(ctx context.Context, title, year string, artist ArtistResolu
 		if chosen.Status == "pending_confirmation" {
 			return res, ErrReleaseChoicePending
 		}
+		yearMismatch := in.Year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != in.Year
+		localCat := normalizeCatalogNumber(in.CatalogNumber)
+		candCat := normalizeCatalogNumber(chosen.CatalogNumber)
+		catalogMismatch := localCat != "" && candCat != "" && localCat != candCat
+		reason := strings.TrimSpace(in.ChooseReason)
+		if yearMismatch && reason == "" {
+			return res, ErrReleaseYearOverrideReasonRequired
+		}
+		if catalogMismatch && reason == "" {
+			return res, ErrReleaseCatalogOverrideReasonRequired
+		}
 		res.Status = IdentityConfirmed
 		res.Outcome = ReleaseOutcomeManualSelected
 		res.MatchedID = chosen.ID
-		res.YearMismatch = year != "" && chosen.ReleaseYear > 0 && strconv.Itoa(chosen.ReleaseYear) != year
+		res.YearMismatch = yearMismatch
+		res.CatalogMismatch = catalogMismatch
+		res.CatalogMatched = localCat != "" && localCat == candCat
+		res.ChooseReason = reason
 		return res, nil
 	}
 
@@ -227,19 +278,31 @@ func ResolveRelease(ctx context.Context, title, year string, artist ArtistResolu
 		res.Outcome = ReleaseOutcomeNoMatches
 	case 1:
 		m := matches[0]
-		if year != "" && m.ReleaseYear > 0 && strconv.Itoa(m.ReleaseYear) == year && m.Status != "pending_confirmation" {
-			res.Status = IdentityConfirmed
-			res.Outcome = ReleaseOutcomeSingleConsistent
-			res.MatchedID = m.ID
-		} else {
+		localCat := normalizeCatalogNumber(in.CatalogNumber)
+		candCat := normalizeCatalogNumber(m.CatalogNumber)
+		if localCat != "" && candCat != "" && localCat != candCat {
 			res.Status = IdentityNeedsReview
-			res.Outcome = ReleaseOutcomeEvidenceInsufficient
+			res.Outcome = ReleaseOutcomeCatalogMismatch
+			res.CatalogMismatch = true
+			return res, nil
 		}
+		if in.Year != "" && m.ReleaseYear > 0 && strconv.Itoa(m.ReleaseYear) == in.Year && m.Status != "pending_confirmation" {
+			res.Status = IdentityNeedsReview
+			res.Outcome = ReleaseOutcomeEditionUnverified
+			res.CatalogMatched = localCat != "" && localCat == candCat
+			return res, nil
+		}
+		res.Status = IdentityNeedsReview
+		res.Outcome = ReleaseOutcomeEvidenceInsufficient
 	default:
 		res.Status = IdentityNeedsReview
 		res.Outcome = ReleaseOutcomeAmbiguous
 	}
 	return res, nil
+}
+
+func normalizeCatalogNumber(cat string) string {
+	return strings.ToUpper(strings.TrimSpace(cat))
 }
 
 // ExtractYear returns the leading 4-digit year from date, or "" when absent.

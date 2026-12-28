@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --paper: #F5F2EB;
+  --surface: #ECE8DF;
+  --surface-raised: #FAF8F3;
+  --cover-empty: #E4DFD4;
+  --hairline: #D8D2C5;
+  --hairline-strong: #B9B1A1;
+  --ink: #1C1B19;
+  --ink-secondary: #534F48;
+  --ink-muted: #706B61;
+  --accent-ink: #2A2723;
+  --focus-ring: #1C1B19;
+
+  /* 古典代表材质：现代录音档案（冷灰、墨黑、清晰目录感） */
+  --classical-bg: #EFF1F2;
+  --classical-header: #E5E8EB;
+  --classical-border: #C4CBD1;
+  --classical-ink: #161A1E;
+  --classical-secondary: #48525B;
+  --classical-muted: #626E79;
+
+  /* 流行/爵士代表材质：夜间唱片店橱窗（深调暖炭底，让真实封面发光） */
+  --popular-bg: #1E1C1A;
+  --popular-header: #262320;
+  --popular-border: #3B3630;
+  --popular-ink: #F2EEE6;
+  --popular-secondary: #C2B9AC;
+  --popular-muted: #988F82;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #161614;
+  --surface: #1F1F1C;
+  --surface-raised: #242320;
+  --cover-empty: #282724;
+  --hairline: #302E2A;
+  --hairline-strong: #4A4740;
+  --ink: #EDEAE2;
+  --ink-secondary: #B1ABA0;
+  --ink-muted: #8C867B;
+  --accent-ink: #EDEAE2;
+  --focus-ring: #EDEAE2;
+
+  /* 古典代表材质（暗色下维持冷灰档案秩序） */
+  --classical-bg: #1D2125;
+  --classical-header: #24292E;
+  --classical-border: #384048;
+  --classical-ink: #E8ECEF;
+  --classical-secondary: #B1BAC2;
+  --classical-muted: #8B96A0;
+
+  /* 流行/爵士代表材质（暗色下维持暖调橱窗边界） */
+  --popular-bg: #1A1816;
+  --popular-header: #23201C;
+  --popular-border: #3E3830;
+  --popular-ink: #F3EFE7;
+  --popular-secondary: #C5BCB0;
+  --popular-muted: #9B9284;
+}
+
+html {
+  background-color: var(--paper);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: var(--ink);
+  color: var(--paper);
+}
+
+.font-serif {
+  font-family: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+}
+
+.font-sans {
+  font-family: "IBM Plex Sans", "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+
+.font-mono {
+  font-family: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+button,
+a {
+  touch-action: manipulation;
+}

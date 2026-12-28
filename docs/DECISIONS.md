@@ -24,11 +24,23 @@
 | 15 | 2026-12-27 | 内部主键方案定为随机 **UUID v4 `TEXT`**（Go 标准库 `crypto/rand`，零新依赖，多设备同步不撞号）。 |
 | 16 | 2026-12-27 | 新增与分支无关的追加式裁决审计表 `ledger_decisions`（迁移 `002_ledger_decisions.sql`），记录 `claim_collection` 与 `confirm_release`，不耦合任何分支提案字段。 |
 | 17 | 2026-12-27 | 正式前端（B3 Web / PWA）采用 **React + TypeScript + Vite**，视觉遵循 Material 3 动态色彩体系（配合 `@material/material-color-utilities` 封面取色）；前端构建的静态产物通过 Go `embed` 打入单个二进制部署至 Linux NAS，NAS 端不依赖 Node.js。数字收藏首版视觉与交互设计基线见 [branches/ui-digital.md](branches/ui-digital.md)。 |
+| 18 | 2026-12-27 | 采纳 `tidy` 体检/清洗引擎与文件标准（[FILE-STANDARD.md](FILE-STANDARD.md)）：`internal/hygiene` 纯规则包（第 5 组架构门禁禁止 IO/DB/网络/外部进程/`adapters`）、只读 `doctor` 编排在 `internal/app`、纯 Go `internal/adapters/rawmeta` 只读容器解析、`.lrc` 与对应曲目同目录同基名、`Booklet/` 仅收纳附件、v1 移除 `--move-processed`（严守 K9）。 |
+| 19 | 2026-12-27 | 批准两项纯 Go 零 CGo 依赖供 `tidy` 写入阶段使用：`golang.org/x/text`（仅用于 `unicode/norm` NFC 规范化）及将已有间接依赖 `golang.org/x/sys` 升为直接依赖（用于 Linux `renameat2` / macOS `renamex_np` 整张专辑原子不覆盖落位）。 |
+| 20 | 2026-12-28 | 取消 `tidy` / `doctor --lookup` 的离线手填降级模式：启用外部查库时，如缓存未命中且网络离线、超时或查库服务不可用，直接 fail-closed 拦住报错（退出码 `5`，错误码 `LOOKUP_OFFLINE`），不静默降级；纯本地文件体检使用不带 `--lookup` 的 `doctor`。 |
+| 21 | 2026-12-28 | **分支整合路线（Owner 批准）**：`#33` 优先合入；选 `#34` 为唯一写入主线；停用 `#32` 写入引擎，仅移植其独有能力（Apple → MusicBrainz 降级、`H-011` 三级垃圾标签清理、`H-109` 隐私原子处理、FLAC 前置 ID3v2 / 64 KiB 尾部扫描）；B3 仅摘取前端提交 `527569c` + 评审补丁；旧 PR `#22`～`#26`、`#32` 关闭归档。 |
+| 22 | 2026-12-28 | `File` 与 `FileSet` 基数（原 Q4）定为 **N:1 单一归属**（文件记录属于具体位置的文件集；未来按内容去重时再独立建模）。 |
+| 23 | 2026-12-28 | 保留一层 `Disc NN` 多碟目录与 `Booklet/` 附件目录；附件建立清单并记录大小与 SHA-256，不解析 PDF 正文。 |
+| 24 | 2026-12-28 | `tidy` 默认只整理文件、不自动建藏品；仅显式 `--claim` 或单专辑 `--attach-item` 才入账，有入账意图时 `apply` 和 `resume` 都必须传 `--db`。 |
+| 25 | 2026-12-28 | 同名艺人仅在唯一命中时自动建议复用，同名候选不自动取第一条；`Various Artists` 作为受控合辑实体。 |
+| 26 | 2026-12-28 | `H-010` FLAC 前置/尾部非标准数据清洗仅作用于暂存副本，校验解码 PCM、`STREAMINFO` MD5、图片与特殊元数据块。 |
+| 27 | 2026-12-28 | 封面策略：原图（含 PNG）作为档案保留，JPEG 95 作为展示或设备兼容副本；已有 JPEG 保持原始字节。 |
 
 ## 待决
 
 | 问题 | 当前倾向 | 何时决定 |
 | --- | --- | --- |
 | 误合并身份的处理时机（原 Q7） | merge/split 只改映射 + 审计，不删证据 | 首次需要 merge 时 |
-| `File` 归属基数（原 Q4） | N:1 单一归属 | B2 开工前 |
+| NAS 存储池物理独立性确认交互 | 当前已拒绝同路径、软链别名、硬链接，并区分 `same_filesystem_device` / `distinct_device_unconfirmed` / `unknown`；NAS 同存储池双共享名需人工确认并记录依据 | NAS 实机验收时 |
+| 多张内嵌图片无损改写 | 当前遇到多图且需缩图时在提案/暂存阶段阻断；目标为仅改被选中的图片，其余图片用途/顺序/描述/内容原样保留 | 真实曲库批量写入前 |
+| B3 视觉与信息架构细化 | 交 Gemini App 基于 [branches/design.md](branches/design.md) 审定；后端只读 HTTP API 以 `#27` 撤销过滤为门槛，`#29` 唱片店查版延后一轮 | 下一轮设计评审后 |
 | 归档分支细节 D1～D12（配置文件、模板语法、多碟、写标签实现、歌词等） | 见 [branches/archive.md](branches/archive.md) | 对应功能开工前 |

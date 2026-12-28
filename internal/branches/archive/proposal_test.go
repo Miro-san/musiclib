@@ -68,8 +68,8 @@ func fakeHash(ch byte) string { return strings.Repeat(string(ch), 64) }
 func baseAlbum() core.AlbumCandidate {
 	dir := "/albums/zaixiangxiang"
 	tracks := []core.TrackCandidate{
-		mkTrack(dir, "01. 雨 (Intro).m4a", ".m4a", "雨 (Intro)", "宋冬野", "再想想", "2026-06-29", "1", "11"),
-		mkTrack(dir, "02. 與我交談.m4a", ".m4a", "與我交談", "宋冬野", "再想想", "2026-06-29", "2", "11"),
+		mkTrack(dir, "01. 雨 (Intro).m4a", ".m4a", "雨 (Intro)", "宋冬野", "再想想", "2026-06-29", "1", "2"),
+		mkTrack(dir, "02. 與我交談.m4a", ".m4a", "與我交談", "宋冬野", "再想想", "2026-06-29", "2", "2"),
 	}
 	return core.AlbumCandidate{
 		Dir:        dir,
@@ -140,7 +140,7 @@ func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
 		{Field: "Title", PlannedValue: "雨 (Intro)", Present: true},
 		{Field: "Artist", PlannedValue: "宋冬野", Present: true},
 		{Field: "Album", PlannedValue: "再想想", Present: true},
-		{Field: "Track", PlannedValue: "1/11", Present: true},
+		{Field: "Track", PlannedValue: "1/2", Present: true},
 		{Field: "Date", PlannedValue: "2026-06-29", Present: true},
 	}
 	if !reflect.DeepEqual(tr0.TagWrites, wantWrites) {
@@ -187,6 +187,7 @@ func TestBuildProposalNewCandidatesDeterministic(t *testing.T) {
 
 func TestBuildProposalExistingMatchAndDisplayPreference(t *testing.T) {
 	in := baseInput(baseAlbum())
+	in.ChooseReleaseID = "rel-1" // Issue #30: explicit choice confirms file edition membership.
 	cat := &fakeCatalog{
 		artists: map[string]core.ArtistLookup{
 			"宋冬野": {Matches: []core.ArtistMatch{{ID: "artist-1", CanonicalName: "宋冬野", DisplayName: "宋冬野（民谣）", MatchedVia: "canonical_name"}}},
@@ -461,6 +462,7 @@ func TestBuildProposalTrackMismatchNeedsReview(t *testing.T) {
 	c := mkTrack(dir, "03.m4a", ".m4a", "C", "别人", "再想想", "2026-06-29", "3", "3")
 	album := core.AlbumCandidate{Dir: dir, Covers: []string{"cover.jpg"}, CoverSizes: map[string]int64{"cover.jpg": 3}, Tracks: []core.TrackCandidate{a, b, c}}
 	in := baseInput(album)
+	in.ChooseReleaseID = "r1" // Issue #30: explicit choice confirms file edition membership.
 	cat := &fakeCatalog{
 		artists: map[string]core.ArtistLookup{
 			"宋冬野": {Matches: []core.ArtistMatch{{ID: "a1", CanonicalName: "宋冬野", DisplayName: "宋冬野（民谣）", MatchedVia: "canonical_name"}}},
@@ -606,7 +608,7 @@ func TestBuildProposalReleaseVersionEvidenceRequired(t *testing.T) {
 		match      core.ReleaseMatch
 		wantStatus ProposalStatus
 	}{
-		{"year matches and confirmed", core.ReleaseMatch{ID: "r1", Title: "再想想", ReleaseYear: 2026, Status: "confirmed"}, StatusConfirmed},
+		{"year matches and confirmed (still edition_unverified under #30)", core.ReleaseMatch{ID: "r1", Title: "再想想", ReleaseYear: 2026, Status: "confirmed"}, StatusNeedsReview},
 		{"missing release year", core.ReleaseMatch{ID: "r1", Title: "再想想", ReleaseYear: 0, Status: "confirmed"}, StatusNeedsReview},
 		{"year mismatch", core.ReleaseMatch{ID: "r1", Title: "再想想", ReleaseYear: 1999, Status: "confirmed"}, StatusNeedsReview},
 		{"pending confirmation row", core.ReleaseMatch{ID: "r1", Title: "再想想", ReleaseYear: 2026, Status: "pending_confirmation"}, StatusNeedsReview},
@@ -638,12 +640,12 @@ func TestBuildProposalReleaseVersionEvidenceRequired(t *testing.T) {
 			}
 			found := false
 			for _, q := range p.PendingQuestions {
-				if strings.Contains(q.Question, "版本证据") || strings.Contains(q.Question, "发行版本") {
+				if strings.Contains(q.Question, "版本证据") || strings.Contains(q.Question, "发行版本") || strings.Contains(q.Question, "文件版次待核对") {
 					found = true
 				}
 			}
 			if !found {
-				t.Fatalf("%s: missing version-evidence question: %+v", c.name, p.PendingQuestions)
+				t.Fatalf("%s: missing version-evidence/edition question: %+v", c.name, p.PendingQuestions)
 			}
 		} else if p.Identity.Release.MatchedID != "r1" || p.Status != ProposalReady {
 			t.Fatalf("%s: confirmed release should set MatchedID/ready, got %q/%q", c.name, p.Identity.Release.MatchedID, p.Status)
@@ -866,15 +868,28 @@ func TestBuildProposalChooseReleaseResolvesAmbiguity(t *testing.T) {
 	if err := VerifyProposalHash(p); err != nil {
 		t.Fatalf("VerifyProposalHash chosen: %v", err)
 	}
-	// Choosing a different candidate changes the hash too (forces re-approval).
+	// Choosing a different candidate (year mismatch 2026 vs 2020) requires ChooseReason (#30).
 	inOther := in
 	inOther.ChooseReleaseID = "r1"
+	if _, err := BuildProposal(context.Background(), inOther, twoVersionCatalog()); err == nil || !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "--choose-reason") {
+		t.Fatalf("expected --choose-reason required error, got %v", err)
+	}
+	inOther.ChooseReason = "reissue tag matches"
 	pOther, err := BuildProposal(context.Background(), inOther, twoVersionCatalog())
 	if err != nil {
 		t.Fatalf("BuildProposal other: %v", err)
 	}
 	if pOther.RequestHash == p.RequestHash {
 		t.Fatal("different release choices must yield different request_hash values")
+	}
+	inOther2 := inOther
+	inOther2.ChooseReason = "updated reason"
+	pOther2, err := BuildProposal(context.Background(), inOther2, twoVersionCatalog())
+	if err != nil {
+		t.Fatalf("BuildProposal other2: %v", err)
+	}
+	if pOther2.RequestHash == pOther.RequestHash {
+		t.Fatal("changing choose-reason must change request_hash")
 	}
 }
 
@@ -979,4 +994,247 @@ func TestProposalStatusFromIdentity(t *testing.T) {
 		}
 	}()
 	_ = proposalStatusFromIdentity(core.IdentityStatus("unexpected"))
+}
+
+// TestBuildProposalCatalogNumberMismatchAndEditionUnverified covers Issue #30.
+func TestBuildProposalCatalogNumberMismatchAndEditionUnverified(t *testing.T) {
+	cat := &fakeCatalog{
+		artists: map[string]core.ArtistLookup{
+			"ArtistX": {Matches: []core.ArtistMatch{{ID: "ax", CanonicalName: "ArtistX", MatchedVia: "canonical_name"}}},
+		},
+		releases: map[string]core.ReleaseLookup{
+			"AlbumX\x00ax": {Matches: []core.ReleaseMatch{{
+				ID: "TEST-JP", Title: "AlbumX", ReleaseYear: 1991, Status: "confirmed",
+				CatalogNumber: "TEST-JP", Label: "Sony JP", Country: "JP", Format: "CD",
+			}}},
+		},
+	}
+	makeCatInput := func(catNo, date string) ProposalInput {
+		dir := "/albums/cat"
+		raw := map[string]string{
+			"title": "T1", "artist": "ArtistX", "album": "AlbumX",
+			"date": date, "track": "1/1", "disc": "1/1", "CATALOGNUMBER": catNo,
+		}
+		tags := core.NormalizeTags(raw)
+		tr := core.TrackCandidate{
+			FileName: "01.flac", Path: filepath.Join(dir, "01.flac"), Ext: ".flac",
+			SizeBytes: 100, Tags: tags, RawTags: raw, MissingFields: core.MissingFirstBatch(tags),
+		}
+		return baseInput(core.AlbumCandidate{Dir: dir, Tracks: []core.TrackCandidate{tr}})
+	}
+
+	// 1. Same catalog number TEST-JP: still needs_review (edition_unverified).
+	pSame, err := BuildProposal(context.Background(), makeCatInput("TEST-JP", "1991"), cat)
+	if err != nil {
+		t.Fatalf("same cat: %v", err)
+	}
+	if pSame.Identity.Release.Status != StatusNeedsReview || pSame.Status != ProposalNeedsReview || pSame.Identity.Release.MatchedID != "" {
+		t.Fatalf("same cat should stay edition_unverified/needs_review: %+v", pSame.Identity.Release)
+	}
+	if !strings.Contains(strings.Join(pSame.Identity.Release.Basis, " "), "文件版次待核对") {
+		t.Fatalf("expected 文件版次待核对 basis: %+v", pSame.Identity.Release.Basis)
+	}
+
+	// 2. Conflicting catalog number TEST-DE: needs_review with side-by-side label/country/format.
+	pDiff, err := BuildProposal(context.Background(), makeCatInput("TEST-DE", "1991"), cat)
+	if err != nil {
+		t.Fatalf("diff cat: %v", err)
+	}
+	if pDiff.Identity.Release.Status != StatusNeedsReview || pDiff.Status != ProposalNeedsReview {
+		t.Fatalf("diff cat should be needs_review: %+v", pDiff.Identity.Release)
+	}
+	diffText := strings.Join(pDiff.Identity.Release.Basis, " ")
+	for _, want := range []string{"TEST-DE", "TEST-JP", "Sony JP", "JP", "CD"} {
+		if !strings.Contains(diffText, want) {
+			t.Fatalf("catalog mismatch basis missing %q: %s", want, diffText)
+		}
+	}
+
+	// 3. Explicit --new-release creates pending new edition cleanly.
+	inNew := makeCatInput("TEST-DE", "1991")
+	inNew.NewReleaseEdition = true
+	inNew.ChooseReason = "German pressing differs from JP"
+	pNew, err := BuildProposal(context.Background(), inNew, cat)
+	if err != nil {
+		t.Fatalf("new edition: %v", err)
+	}
+	if pNew.Identity.Release.Status != StatusNewCandidate || pNew.Status != ProposalReady ||
+		pNew.Identity.Release.Selection == nil || pNew.Identity.Release.Selection.Mode != "new_edition" {
+		t.Fatalf("unexpected new edition result: %+v (status=%s)", pNew.Identity.Release, pNew.Status)
+	}
+
+	// 4. Year mismatch 2013 vs 1991: ChooseReleaseID without ChooseReason rejected; with reason succeeds.
+	inYr := makeCatInput("TEST-JP", "2013")
+	inYr.ChooseReleaseID = "TEST-JP"
+	if _, err := BuildProposal(context.Background(), inYr, cat); !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "--choose-reason") {
+		t.Fatalf("expected --choose-reason error, got %v", err)
+	}
+	inYr.ChooseReason = "2013 remaster filed under 1991 entry"
+	pYr, err := BuildProposal(context.Background(), inYr, cat)
+	if err != nil {
+		t.Fatalf("year override with reason: %v", err)
+	}
+	if pYr.Status != ProposalReady || pYr.Identity.Release.Selection == nil || pYr.Identity.Release.Selection.Reason != inYr.ChooseReason {
+		t.Fatalf("unexpected year override result: %+v", pYr.Identity.Release)
+	}
+}
+
+// TestBuildProposalMultiDiscAndTrackCompleteness covers all 4 table rows + edge cases of Issue #31.
+func TestBuildProposalMultiDiscAndTrackCompleteness(t *testing.T) {
+	mkDT := func(dir, file, title, disc, track string) core.TrackCandidate {
+		raw := map[string]string{
+			"title": title, "artist": "Band", "album": "Live",
+			"date": "2020", "disc": disc, "track": track,
+		}
+		tags := core.NormalizeTags(raw)
+		return core.TrackCandidate{
+			FileName: file, Path: filepath.Join(dir, file), Ext: ".flac",
+			SizeBytes: 100, Tags: tags, RawTags: raw, MissingFields: core.MissingFirstBatch(tags),
+		}
+	}
+	dir := "/albums/live"
+	cat := &fakeCatalog{}
+
+	// Row 1: Only Disc=1/2, Track=1/1 -> needs_review "本次未见 Disc 2".
+	p1, err := BuildProposal(context.Background(), baseInput(core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{mkDT(dir, "01.flac", "Intro", "1/2", "1/1")},
+	}), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Status != ProposalNeedsReview || !hasQuestionContaining(p1.PendingQuestions, "本次未见 Disc 2") {
+		t.Fatalf("row 1 expected missing Disc 2 question, got status=%s qs=%+v", p1.Status, p1.PendingQuestions)
+	}
+
+	// Row 1b: With --partial-note, intentional single-disc batch passes.
+	in1b := baseInput(core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{mkDT(dir, "01.flac", "Intro", "1/2", "1/1")},
+	})
+	in1b.PartialBatchNote = "CD1 ripped today, CD2 next week"
+	p1b, err := BuildProposal(context.Background(), in1b, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1b.Status != ProposalReady || !strings.Contains(p1b.Identity.CompletenessNote, "CD1 ripped today") {
+		t.Fatalf("row 1b partial note failed: status=%s note=%q qs=%+v", p1b.Status, p1b.Identity.CompletenessNote, p1b.PendingQuestions)
+	}
+
+	// Row 2: Disc=1/1, Track=1/3 and 3/3 -> needs_review "本次未见第 2 轨".
+	p2, err := BuildProposal(context.Background(), baseInput(core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{
+			mkDT(dir, "01.flac", "One", "1/1", "1/3"),
+			mkDT(dir, "03.flac", "Three", "1/1", "3/3"),
+		},
+	}), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Status != ProposalNeedsReview || !hasQuestionContaining(p2.PendingQuestions, "本次未见第 2 轨") {
+		t.Fatalf("row 2 expected missing track 2 question, got status=%s qs=%+v", p2.Status, p2.PendingQuestions)
+	}
+
+	// Row 3: Two discs each track 1 (Intro / Encore), default template -> needs_review recommending CD{disc:02}.
+	twoDisc := core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{
+			mkDT(dir, "d1_01.flac", "Intro", "1/2", "1/1"),
+			mkDT(dir, "d2_01.flac", "Encore", "2/2", "1/1"),
+		},
+	}
+	p3, err := BuildProposal(context.Background(), baseInput(twoDisc), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p3.Status != ProposalNeedsReview || !hasQuestionContaining(p3.PendingQuestions, "CD{disc:02}") {
+		t.Fatalf("row 3 expected disc-template recommendation, got status=%s qs=%+v", p3.Status, p3.PendingQuestions)
+	}
+
+	// Complete two discs with {disc} template -> ready_for_approval!
+	in3OK := baseInput(twoDisc)
+	in3OK.Options.Template = "{artist}/{year} - {album}/CD{disc:02}/{track:02} - {title}.{ext}"
+	p3OK, err := BuildProposal(context.Background(), in3OK, cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p3OK.Status != ProposalReady {
+		t.Fatalf("complete 2-disc with {disc} template should be ready, got %s qs=%+v", p3OK.Status, p3OK.PendingQuestions)
+	}
+
+	// Row 4: Two discs each track 1 both named "Intro" -> conflict preserved.
+	p4, err := BuildProposal(context.Background(), baseInput(core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{
+			mkDT(dir, "d1_01.flac", "Intro", "1/2", "1/1"),
+			mkDT(dir, "d2_01.flac", "Intro", "2/2", "1/1"),
+		},
+	}), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p4.Status != ProposalNeedsReview || len(p4.Conflicts) == 0 {
+		t.Fatalf("row 4 expected collision conflict, got status=%s conflicts=%+v", p4.Status, p4.Conflicts)
+	}
+
+	// No totals anywhere -> informational "完整性未知", still ready_for_approval.
+	pNoTot, err := BuildProposal(context.Background(), baseInput(core.AlbumCandidate{
+		Dir: dir, Tracks: []core.TrackCandidate{
+			mkDT(dir, "01.flac", "A", "", "1"),
+			mkDT(dir, "02.flac", "B", "", "2"),
+		},
+	}), cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pNoTot.Status != ProposalReady || !strings.Contains(pNoTot.Identity.CompletenessNote, "完整性未知") {
+		t.Fatalf("no totals should be ready with 完整性未知 note: status=%s note=%q qs=%+v", pNoTot.Status, pNoTot.Identity.CompletenessNote, pNoTot.PendingQuestions)
+	}
+}
+
+func hasQuestionContaining(qs []PendingQuestion, substr string) bool {
+	for _, q := range qs {
+		if strings.Contains(q.Question, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDiscNumberCannotExceedTotalEvenForPartialBatch(t *testing.T) {
+	for _, note := range []string{"", "partial"} {
+		tr := core.TrackCandidate{}
+		tr.Tags.Disc = "3"
+		tr.Tags.DiscTotal = "2"
+		_, qs := checkDiscAndTrackCompleteness([]core.TrackCandidate{tr}, "{disc}/{track}", note)
+		if !strings.Contains(strings.Join(qs, " "), "碟号 3 超出标签标明总数 2") {
+			t.Fatalf("%q: %v", note, qs)
+		}
+	}
+}
+
+func TestChooseReleaseWithConflictingCatalogRequiresReason(t *testing.T) {
+	dir := t.TempDir()
+	tr := core.TrackCandidate{Path: filepath.Join(dir, "01.flac"), FileName: "01.flac", Ext: ".flac", SizeBytes: 10}
+	tr.Tags = core.Tags{Artist: "Artist", Album: "Album", Title: "Song", Track: "1/1", Date: "2020", CatalogNumber: "CL-9999"}
+	cat := &fakeCatalog{
+		artists:  map[string]core.ArtistLookup{"Artist": {Matches: []core.ArtistMatch{{ID: "a1", CanonicalName: "Artist", MatchedVia: "canonical_name"}}}},
+		releases: map[string]core.ReleaseLookup{"Album\x00a1": {Matches: []core.ReleaseMatch{{ID: "r1", Title: "Album", ReleaseYear: 2020, Status: "confirmed", CatalogNumber: "CL-1355"}}}},
+	}
+	in := ProposalInput{
+		Album:           core.AlbumCandidate{Dir: dir, Tracks: []core.TrackCandidate{tr}},
+		FileHashes:      map[string]string{tr.Path: strings.Repeat("a", 64)},
+		Options:         NamingOptions{Template: DefaultNamingTemplate, UnknownText: "Unknown", UnknownNumber: "00"},
+		ChooseReleaseID: "r1",
+	}
+	if _, err := BuildProposal(context.Background(), in, cat); !errors.Is(err, ErrInvalidChooseRelease) || !strings.Contains(err.Error(), "目录号") {
+		t.Fatalf("expected catalog conflict ErrInvalidChooseRelease, got %v", err)
+	}
+	in.ChooseReason = "核对盘面确认为同一母版"
+	p, err := BuildProposal(context.Background(), in, cat)
+	if err != nil {
+		t.Fatalf("unexpected error with choose reason: %v", err)
+	}
+	if p.Identity.Release.Selection == nil || p.Identity.Release.Selection.Reason != in.ChooseReason {
+		t.Fatalf("expected selection reason recorded, got %+v", p.Identity.Release.Selection)
+	}
+	if !strings.Contains(strings.Join(p.Identity.Release.Selection.Basis, " "), "目录号") {
+		t.Fatalf("expected catalog override recorded in basis: %+v", p.Identity.Release.Selection.Basis)
+	}
 }

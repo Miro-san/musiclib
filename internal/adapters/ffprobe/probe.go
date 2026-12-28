@@ -58,6 +58,115 @@ func NewDefault() (*Prober, error) { return New("") }
 // Binary reports the resolved ffprobe path (useful for diagnostics).
 func (p *Prober) Binary() string { return p.bin }
 
+// Version executes "ffprobe -version" read-only and returns the parsed version
+// token from the first line (e.g. "9.0.1").
+func (p *Prober) Version(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, p.bin, "-version")
+	cmd.WaitDelay = 500 * time.Millisecond
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ffprobe -version failed: %w", err)
+	}
+	return parseVersionLine(string(out)), nil
+}
+
+func parseVersionLine(out string) string {
+	line := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
+	fields := strings.Fields(line)
+	for i := 0; i < len(fields)-1; i++ {
+		if fields[i] == "version" {
+			return fields[i+1]
+		}
+	}
+	if line == "" {
+		return "unknown"
+	}
+	return line
+}
+
+// AudioStreamInfo holds basic properties of the first audio stream.
+type AudioStreamInfo struct {
+	CodecName       string
+	SampleRate      int
+	Channels        int
+	BitsPerSample   int
+	DurationSeconds float64
+}
+
+// ProbeAudioStream inspects the first audio stream read-only to retrieve codec,
+// sample rate, bit depth (preferring bits_per_raw_sample over bits_per_sample)
+// and duration.
+func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStreamInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return AudioStreamInfo{}, fmt.Errorf("ffprobe stream canceled for %q: %w", path, err)
+	}
+	arg := path
+	if strings.HasPrefix(arg, "-") {
+		arg = "./" + arg
+	}
+	cmd := exec.CommandContext(ctx, p.bin,
+		"-v", "error",
+		"-select_streams", "a:0",
+		"-print_format", "json",
+		"-show_entries", "stream=codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample:format=duration",
+		arg,
+	)
+	var stdout bytes.Buffer
+	stderr := &cappedBuffer{limit: 4096}
+	cmd.Stdout = &stdout
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return AudioStreamInfo{}, fmt.Errorf("ffprobe stream canceled for %q: %w", path, ctxErr)
+		}
+		msg := truncateRunes(strings.ToValidUTF8(strings.TrimSpace(stderr.buf.String()), "\uFFFD"), 300)
+		if msg != "" {
+			return AudioStreamInfo{}, fmt.Errorf("ffprobe stream failed for %q: %w: %s", path, err, msg)
+		}
+		return AudioStreamInfo{}, fmt.Errorf("ffprobe stream failed for %q: %w", path, err)
+	}
+	var out struct {
+		Streams []struct {
+			CodecName        string `json:"codec_name"`
+			SampleRate       string `json:"sample_rate"`
+			Channels         int    `json:"channels"`
+			BitsPerRawSample string `json:"bits_per_raw_sample"`
+			BitsPerSample    int    `json:"bits_per_sample"`
+		} `json:"streams"`
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		return AudioStreamInfo{}, fmt.Errorf("parse ffprobe stream JSON: %w", err)
+	}
+	var info AudioStreamInfo
+	if len(out.Streams) > 0 {
+		s := out.Streams[0]
+		info.CodecName = strings.ToLower(strings.TrimSpace(s.CodecName))
+		if sr, err := strconv.Atoi(strings.TrimSpace(s.SampleRate)); err == nil && sr > 0 {
+			info.SampleRate = sr
+		}
+		if s.Channels > 0 {
+			info.Channels = s.Channels
+		} else {
+			info.Channels = 1
+		}
+		if rawBps, err := strconv.Atoi(strings.TrimSpace(s.BitsPerRawSample)); err == nil && rawBps > 0 {
+			info.BitsPerSample = rawBps
+		} else if s.BitsPerSample > 0 {
+			info.BitsPerSample = s.BitsPerSample
+		}
+	}
+	if d := strings.TrimSpace(out.Format.Duration); d != "" {
+		if v, err := strconv.ParseFloat(d, 64); err == nil && v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			info.DurationSeconds = v
+		}
+	}
+	return info, nil
+}
+
 // Probe runs ffprobe read-only on path and returns its format tags and
 // duration. Errors include a short, UTF-8-safe stderr excerpt to stay
 // diagnosable; a cancelled context is reported as ctx.Err().
