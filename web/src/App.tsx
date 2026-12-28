@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
+import { collectionApi } from "./api/collectionApi";
 import { DeskPage } from "./pages/DeskPage";
 import { WallPage } from "./pages/WallPage";
 import { ExhibitPage } from "./pages/ExhibitPage";
 import { CopyDetailPage } from "./pages/CopyDetailPage";
-import { DatasetMode } from "./types/collection";
+import type { ApiMeta, DatasetMode, DataSourceMode } from "./types/collection";
 
 /**
  * R10 防线：一级导航仅保留案头与封面墙；
@@ -19,8 +20,40 @@ export default function App() {
   const location = useLocation();
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [mode, setMode] = useState<DatasetMode>("standard");
+  const [dataSource, setDataSource] = useState<DataSourceMode>("synthetic");
+  const [backendMeta, setBackendMeta] = useState<ApiMeta | null>(null);
+  const [probeReady, setProbeReady] = useState(false);
   const [trayIds, setTrayIds] = useState<string[]>([]);
   const scrollPositionsRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    collectionApi.probeBackend().then((meta) => {
+      if (cancelled) return;
+      if (meta && meta.mode === "live") {
+        setBackendMeta(meta);
+        collectionApi.setDataSource("live");
+        setDataSource("live");
+        setMode("standard");
+      } else {
+        setBackendMeta(null);
+        collectionApi.setDataSource("synthetic");
+        setDataSource("synthetic");
+      }
+      setProbeReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleToggleDataSource = () => {
+    const next: DataSourceMode = dataSource === "live" ? "synthetic" : "live";
+    collectionApi.setDataSource(next);
+    setDataSource(next);
+    setMode("standard");
+    setTrayIds([]);
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -48,6 +81,7 @@ export default function App() {
   }, [location.pathname]);
 
   const isExhibit = location.pathname === "/exhibit";
+  const isSynthetic = dataSource === "synthetic";
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] font-sans antialiased">
@@ -104,20 +138,32 @@ export default function App() {
               P0 展卡
             </Link>
 
-            <button
-              type="button"
-              onClick={() =>
-                setMode((m) => (m === "standard" ? "stress" : "standard"))
-              }
-              aria-pressed={mode === "stress"}
-              className={`border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
-                mode === "stress"
-                  ? "border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]"
-                  : "border-[var(--hairline)] text-[var(--ink-secondary)] hover:border-[var(--ink)] hover:text-[var(--ink)]"
-              }`}
-            >
-              {mode === "stress" ? "压测中" : "压测"}
-            </button>
+            {probeReady && backendMeta && (
+              <button
+                type="button"
+                onClick={handleToggleDataSource}
+                className="border border-[var(--hairline-strong)] px-2 py-1 text-[var(--ink-secondary)] hover:border-[var(--ink)] hover:text-[var(--ink)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                {dataSource === "live" ? "切回合成样本" : "切回真实账本"}
+              </button>
+            )}
+
+            {probeReady && isSynthetic && (
+              <button
+                type="button"
+                onClick={() =>
+                  setMode((m) => (m === "standard" ? "stress" : "standard"))
+                }
+                aria-pressed={mode === "stress"}
+                className={`border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                  mode === "stress"
+                    ? "border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]"
+                    : "border-[var(--hairline)] text-[var(--ink-secondary)] hover:border-[var(--ink)] hover:text-[var(--ink)]"
+                }`}
+              >
+                {mode === "stress" ? "压测中" : "压测"}
+              </button>
+            )}
 
             <button
               type="button"
@@ -130,22 +176,43 @@ export default function App() {
           </div>
         </div>
 
-        {/* R8 防线：紧凑单行合成数据提示，390px 手机端不折行不挤占首屏 */}
-        <div className="border-t border-[var(--hairline)] bg-[var(--surface)] px-4 py-1 text-center text-[11px] text-[var(--ink-secondary)] truncate">
-          合成收藏样本（P0 静态对照 · 仅只读验证，不写入真实账本）
-        </div>
+        {/* R8 防线：仅在合成样本模式下显示合成数据提示，真实账本模式绝不展示 */}
+        {probeReady && isSynthetic && (
+          <div className="border-t border-[var(--hairline)] bg-[var(--surface)] px-4 py-1 text-center text-[11px] text-[var(--ink-secondary)] truncate">
+            合成收藏样本（P0 静态对照 · 仅只读验证，不写入真实账本）
+          </div>
+        )}
       </header>
 
       <main
         id="main-content"
         className="mx-auto max-w-5xl px-4 py-7 sm:px-6 sm:py-8 overflow-x-clip"
       >
-        <Routes>
-          <Route path="/" element={<DeskPage mode={mode} />} />
-          <Route path="/wall" element={<WallPage mode={mode} />} />
-          <Route path="/exhibit" element={<ExhibitPage mode={mode} trayIds={trayIds} setTrayIds={setTrayIds} />} />
-          <Route path="/copy/:id" element={<CopyDetailPage mode={mode} />} />
-        </Routes>
+        {!probeReady ? (
+          <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+            正在连接收藏账本…
+          </div>
+        ) : (
+          <Routes>
+            <Route path="/" element={<DeskPage mode={mode} dataSource={dataSource} />} />
+            <Route path="/wall" element={<WallPage mode={mode} dataSource={dataSource} />} />
+            <Route
+              path="/exhibit"
+              element={
+                <ExhibitPage
+                  mode={mode}
+                  dataSource={dataSource}
+                  trayIds={trayIds}
+                  setTrayIds={setTrayIds}
+                />
+              }
+            />
+            <Route
+              path="/copy/:id"
+              element={<CopyDetailPage mode={mode} dataSource={dataSource} />}
+            />
+          </Routes>
+        )}
       </main>
     </div>
   );

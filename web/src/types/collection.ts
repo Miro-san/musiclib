@@ -1,8 +1,58 @@
-export type Format = "LP" | "2LP" | "CD" | "SACD" | "Cassette" | "Digital";
+export type Format =
+  | "LP"
+  | "2LP"
+  | "CD"
+  | "SACD"
+  | "Cassette"
+  | "Digital"
+  | (string & {});
 export type CollectionKind = "physical" | "digital";
 export type ReleaseStatus = "confirmed" | "pending_confirmation";
 export type RepertoireMode = "classical" | "popular";
 export type TraceSource = "user_note" | "system_fact" | "pending_import";
+export type DataSourceMode = "live" | "synthetic";
+
+export type DigitizationStatus = "not_recorded" | "digitized" | "archived";
+export type BackupStatus =
+  | "no_files"
+  | "single_copy_only"
+  | "backed_up_unverified"
+  | "verified_backed_up"
+  | "attention_required";
+export type StorageIndependence =
+  | "unknown"
+  | "same_physical_alias"
+  | "same_filesystem_device"
+  | "distinct_device_unconfirmed";
+
+export type AssetFileSetSummary = {
+  fileSetId: string;
+  copyId: string;
+  rootId: string;
+  locationName: string;
+  locationKind: string;
+  role: string;
+  relDir: string;
+  verifyStatus: string;
+  lastVerifiedAt?: string;
+  audioFiles: number;
+  totalFiles: number;
+  totalBytes: number;
+};
+
+export type AssetStatus = {
+  digitizationStatus: DigitizationStatus;
+  backupStatus: BackupStatus;
+  consistencyVerified: boolean;
+  storageIndependence: StorageIndependence;
+  lastVerifiedAt: string | null;
+  playable: boolean;
+  copyCount: number;
+  fileSetCount: number;
+  distinctLocations: number;
+  verifiedLocations: number;
+  fileSets: AssetFileSetSummary[];
+};
 
 export type Track = {
   no: number;
@@ -25,7 +75,7 @@ export type Work = {
   repertoire: RepertoireMode;
   title: string;
   artist: string;
-  year: number;
+  year?: number;
   classical?: ClassicalMeta;
   tracks?: Track[];
 };
@@ -36,8 +86,9 @@ export type Release = {
   format: Format;
   label: string;
   catalogNo: string;
+  barcode?: string;
   country: string;
-  releaseYear: number;
+  releaseYear?: number;
   status: ReleaseStatus;
   /** 单条已确认的辨版线索（用于 63:88 收藏卡骨架；pending_confirmation 时不伪造） */
   editionCue?: string;
@@ -53,23 +104,26 @@ export type Copy = {
   kind: CollectionKind;
   inventoryNo: string;
   /** 仅实体藏品有物理柜位；独立数字版绝不造假柜位或虚拟书脊 */
-  location?: { shelf: string; slot: number };
-  /** 实体藏品品相（仅在册页档案区展示，绝不放上收藏卡正面主角） */
+  location?: { shelf: string; slot?: number };
+  /** 实体藏品品相（合成样本拆盘面/封套；真实账本单字符串保留在 conditionText） */
   condition?: { media: Grade; sleeve: Grade };
+  conditionText?: string;
   /** 同版复本的简短区分线索（如「首购常用张」「封存备份张」） */
   copyCue?: string;
-  acquiredAt: string;
-  source: string;
+  acquiredAt?: string;
+  source?: string;
   /** 可选本人题签（收藏卡署名；未写则留白） */
   inscription?: string;
   note?: string;
-  /** 实体抓轨衍生状态或独立数字规格（不新增藏品） */
+  /** 实体抓轨衍生状态或独立数字规格（合成样本使用） */
   digital?: {
     ripped: boolean;
     codec?: string;
     backedUp: boolean;
     backupTarget?: string;
   };
+  /** B2 真实资产与备份状态（来自 Go 只读 API，原样诚实透出） */
+  assetStatus?: AssetStatus;
 };
 
 export type TraceRecord = {
@@ -101,7 +155,7 @@ export type CopyDetail = {
 };
 
 export type DeskSnapshot = {
-  isSynthetic: true;
+  isSynthetic: boolean;
   featured: CopyView | null;
   rediscover: CopyView | null;
   rediscoverDismissed: boolean;
@@ -109,6 +163,128 @@ export type DeskSnapshot = {
   totalCopies: number;
   physicalCount: number;
   digitalCount: number;
+  pendingReleasesCount?: number;
 };
 
 export type DatasetMode = "standard" | "stress";
+
+// --- Go read-only HTTP API DTOs (/api/v1/*) ---
+
+export type ApiMeta = {
+  mode: "live";
+  readonly: boolean;
+  app: string;
+  version: string;
+  schema_version: number;
+};
+
+export type ApiItem = {
+  id: string;
+  release_id: string;
+  kind: CollectionKind;
+  status: "active" | "revoked";
+  revoked_at?: string;
+  acquisition_channel?: string;
+  acquired_on?: string;
+  price_cents?: number | null;
+  currency?: string;
+  condition?: string;
+  shelf_location?: string;
+  notes?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ApiReleaseArtist = {
+  artist_id: string;
+  position: number;
+  role: string;
+  credited_name: string;
+  canonical_name?: string;
+  display_name?: string;
+};
+
+export type ApiRelease = {
+  id: string;
+  title: string;
+  label: string;
+  catalog_number: string;
+  barcode: string;
+  release_year: number | null;
+  year_precision: string;
+  release_date_text: string;
+  country: string;
+  format: string;
+  status: ReleaseStatus;
+  notes: string;
+  artist_display: string;
+  artists: ApiReleaseArtist[];
+  version: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ApiAssetFileSetSummary = {
+  file_set_id: string;
+  digital_copy_id: string;
+  root_id: string;
+  location_name: string;
+  location_kind: string;
+  role: string;
+  rel_dir: string;
+  verify_status: string;
+  last_verified_at?: string;
+  audio_files: number;
+  total_files: number;
+  total_bytes: number;
+};
+
+export type ApiAssetStatus = {
+  digitization_status: DigitizationStatus;
+  backup_status: BackupStatus;
+  consistency_verified: boolean;
+  storage_independence: StorageIndependence;
+  last_verified_at: string | null;
+  playable: boolean;
+  copy_count: number;
+  file_set_count: number;
+  distinct_locations: number;
+  verified_locations: number;
+  file_sets: ApiAssetFileSetSummary[];
+};
+
+export type ApiCopySummary = {
+  item: ApiItem;
+  release: ApiRelease;
+  duplicate_count: number;
+  duplicate_index: number;
+  asset_status: ApiAssetStatus;
+};
+
+export type ApiCopyListResponse = {
+  copies: ApiCopySummary[];
+  total: number;
+};
+
+export type ApiCopyDetailResponse = {
+  item: ApiItem;
+  release: ApiRelease;
+  duplicate_count: number;
+  duplicate_index: number;
+  sibling_copies: ApiItem[];
+  related_releases: Array<{
+    release: ApiRelease;
+    owned_copies: ApiItem[];
+  }>;
+  asset_status: ApiAssetStatus;
+};
+
+export type ApiStatsResponse = {
+  total_items: number;
+  physical_items: number;
+  digital_items: number;
+  total_distinct_releases: number;
+  confirmed_releases: number;
+  pending_confirmation_releases: number;
+};

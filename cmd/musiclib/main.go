@@ -27,7 +27,7 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-const usageLine = "usage: musiclib version [--json] | doctor [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> ... | asset <location|register|backup-register|verify|status> ... | init --db <db> [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | stats --db <db> [--json] | backup --db <db> [--out <file>] [--json] | restore --backup <file> --out <new-db> [--json] | plan ... | apply ..."
+const usageLine = "usage: musiclib version [--json] | serve --db <db> [--addr 127.0.0.1:8080] [--static-dir <dir>] | doctor [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> ... | asset <location|register|backup-register|verify|status> ... | init --db <db> [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | stats --db <db> [--json] | backup --db <db> [--out <file>] [--json] | restore --backup <file> --out <new-db> [--json] | plan ... | apply ..."
 
 // runWithIO executes the command line with args (without the program name)
 // and writes stdout/stderr. It returns the process exit code.
@@ -55,12 +55,14 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 					GOOS:          runtime.GOOS,
 					GOARCH:        runtime.GOARCH,
 					SchemaVersion: storage.LatestSchemaVersion,
-					Capabilities:  []string{"core_ledger_v1", "core_ledger_k6", "backup_restore", "archive_plan_dryrun", "hygiene_doctor_v1", "external_lookup_apple_v1", "tidy_write_v1", "asset_tracking_v1"},
+					Capabilities:  []string{"core_ledger_v1", "core_ledger_k6", "backup_restore", "archive_plan_dryrun", "hygiene_doctor_v1", "external_lookup_apple_v1", "tidy_write_v1", "asset_tracking_v1", "readonly_http_api_v1"},
 				}
 				b, _ := json.MarshalIndent(payload, "", "  ")
 				_, _ = stdout.Write(append(b, '\n'))
 				return 0
 			}
+		case "serve":
+			return app.RunServe(args[1:], stdout, stderr)
 		case "doctor":
 			return app.RunDoctor(args[1:], stdout, stderr)
 		case "tidy":

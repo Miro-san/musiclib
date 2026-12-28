@@ -3,12 +3,14 @@ package storage
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func dirListing(t *testing.T, dir string) []string {
@@ -273,4 +275,101 @@ func TestOpenReadOnlyLeavesDirectoryUntouchedAndWorksInReadOnlyDir(t *testing.T)
 		t.Fatalf("database metadata changed by read-only open/query: size %d->%d mod %v->%v",
 			before.Size(), after.Size(), before.ModTime(), after.ModTime())
 	}
+}
+
+func TestOpenQueryOnlyBehavior(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing empty and dir rejected without creating", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "missing.db")
+		if _, err := OpenQueryOnly(ctx, p); err == nil {
+			t.Fatal("OpenQueryOnly succeeded for missing db")
+		}
+		if _, statErr := os.Stat(p); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("missing db created: %v", statErr)
+		}
+		if _, err := OpenQueryOnly(ctx, ""); err == nil {
+			t.Fatal("empty path accepted")
+		}
+		if _, err := OpenQueryOnly(ctx, t.TempDir()); err == nil {
+			t.Fatal("directory accepted")
+		}
+	})
+
+	t.Run("reads v4, rejects writes, and sees live WAL commits", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "live.db")
+		rw, err := Open(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer rw.Close()
+		insertArtist(t, rw, fixtureArtistID, "Initial Artist")
+
+		qo, err := OpenQueryOnly(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("OpenQueryOnly: %v", err)
+		}
+		defer qo.Close()
+
+		ver, err := SchemaVersion(ctx, qo)
+		if err != nil || ver != LatestSchemaVersion {
+			t.Fatalf("schema version = %d err=%v, want %d", ver, err, LatestSchemaVersion)
+		}
+		if _, err := qo.ExecContext(ctx, `INSERT INTO artists (id, canonical_name, version, created_at, updated_at) VALUES ('w','w',1,'t','t')`); err == nil {
+			t.Fatal("write succeeded through OpenQueryOnly, want failure")
+		}
+
+		// Write through the concurrent writer connection and verify qo sees it.
+		const secondArtistID = "00000000-0000-4000-8000-000000000099"
+		insertArtist(t, rw, secondArtistID, "Concurrent Artist")
+
+		var gotName string
+		if err := qo.QueryRowContext(ctx, `SELECT canonical_name FROM artists WHERE id = ?`, secondArtistID).Scan(&gotName); err != nil {
+			t.Fatalf("query newly committed row via OpenQueryOnly: %v", err)
+		}
+		if gotName != "Concurrent Artist" {
+			t.Fatalf("got %q, want Concurrent Artist", gotName)
+		}
+	})
+
+	t.Run("outdated schema returns ErrSchemaUpgradeRequired", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "old.db")
+		raw, err := openRaw(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("openRaw: %v", err)
+		}
+		all := EmbeddedMigrations()
+		sqlV1, err := fs.ReadFile(all, "001_initial.sql")
+		if err != nil {
+			t.Fatalf("read 001_initial.sql: %v", err)
+		}
+		v1FS := fstest.MapFS{
+			"001_initial.sql": &fstest.MapFile{Data: sqlV1},
+		}
+		if err := Migrate(ctx, raw, v1FS); err != nil {
+			t.Fatalf("Migrate v1: %v", err)
+		}
+		if err := raw.Close(); err != nil {
+			t.Fatalf("close old db: %v", err)
+		}
+		_, qoErr := OpenQueryOnly(ctx, dbPath)
+		if !errors.Is(qoErr, ErrSchemaUpgradeRequired) {
+			t.Fatalf("OpenQueryOnly(v1) err = %v, want ErrSchemaUpgradeRequired", qoErr)
+		}
+	})
+
+	t.Run("uninitialized db returns ErrSchemaUpgradeRequired", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "empty.db")
+		raw, err := openRaw(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("openRaw: %v", err)
+		}
+		if err := raw.Close(); err != nil {
+			t.Fatalf("close empty db: %v", err)
+		}
+		_, qoErr := OpenQueryOnly(ctx, dbPath)
+		if !errors.Is(qoErr, ErrSchemaUpgradeRequired) {
+			t.Fatalf("OpenQueryOnly(empty) err = %v, want ErrSchemaUpgradeRequired", qoErr)
+		}
+	})
 }

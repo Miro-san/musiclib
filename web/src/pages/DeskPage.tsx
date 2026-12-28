@@ -3,9 +3,10 @@ import { Link } from "react-router-dom";
 import { ArrowRight, RefreshCw, X } from "lucide-react";
 import { collectionApi } from "../api/collectionApi";
 import { CoverImage } from "../components/CoverImage";
-import {
+import type {
   CopyView,
   DatasetMode,
+  DataSourceMode,
   DeskSnapshot,
   TraceSource,
 } from "../types/collection";
@@ -15,6 +16,15 @@ const TRACE_SOURCE_LABEL: Record<TraceSource, string> = {
   system_fact: "系统事实",
   pending_import: "待确认",
 };
+
+function formatLocation(view: CopyView): string {
+  if (view.copy.location) {
+    return view.copy.location.slot !== undefined
+      ? `${view.copy.location.shelf} #${view.copy.location.slot}`
+      : view.copy.location.shelf;
+  }
+  return view.copy.kind === "digital" ? "独立数字藏品" : "未分配柜位";
+}
 
 function formatHeading(view: CopyView): { primary: string; secondary: string } {
   if (view.work.repertoire === "classical" && view.work.classical) {
@@ -26,19 +36,36 @@ function formatHeading(view: CopyView): { primary: string; secondary: string } {
       secondary: `${c.composer} · ${c.performer}`,
     };
   }
+  const secondaryParts = [
+    view.work.artist,
+    view.work.year !== undefined ? String(view.work.year) : "",
+  ].filter(Boolean);
   return {
     primary: view.work.title,
-    secondary: `${view.work.artist} · ${view.work.year}`,
+    secondary: secondaryParts.join(" · ") || "艺人未记录",
   };
 }
 
-export function DeskPage({ mode }: { mode: DatasetMode }) {
+export function DeskPage({
+  mode,
+  dataSource,
+}: {
+  mode: DatasetMode;
+  dataSource: DataSourceMode;
+}) {
   const [snapshot, setSnapshot] = useState<DeskSnapshot | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [statusMessage, setStatusMessage] = useState("");
 
   const load = useCallback(() => {
-    collectionApi.getDeskSnapshot(mode).then(setSnapshot);
-  }, [mode]);
+    setLoadError("");
+    collectionApi
+      .getDeskSnapshot(mode)
+      .then(setSnapshot)
+      .catch((err: unknown) => {
+        setLoadError(err instanceof Error ? err.message : "读取案头失败");
+      });
+  }, [mode, dataSource]);
 
   useEffect(() => {
     load();
@@ -68,6 +95,21 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
     load();
   };
 
+  if (loadError) {
+    return (
+      <div className="py-12 space-y-2">
+        <p className="font-serif text-sm text-[var(--ink)]">{loadError}</p>
+        <button
+          type="button"
+          onClick={load}
+          className="text-xs text-[var(--ink)] underline underline-offset-4"
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
   if (!snapshot) {
     return (
       <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
@@ -96,8 +138,21 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
             案头
           </h1>
           <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">
-            共 {snapshot.totalCopies} 份合成藏品（实体 {snapshot.physicalCount} ·
-            独立数字 {snapshot.digitalCount}）
+            {snapshot.isSynthetic ? (
+              <>
+                共 {snapshot.totalCopies} 份合成藏品（实体 {snapshot.physicalCount} ·
+                独立数字 {snapshot.digitalCount}）
+              </>
+            ) : (
+              <>
+                共 {snapshot.totalCopies} 份在藏藏品（实体 {snapshot.physicalCount} ·
+                独立数字 {snapshot.digitalCount}
+                {snapshot.pendingReleasesCount
+                  ? ` · 待确认版次 ${snapshot.pendingReleasesCount}`
+                  : ""}
+                ）
+              </>
+            )}
           </p>
         </div>
 
@@ -159,11 +214,7 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
                 <div className="font-mono text-xs text-[var(--ink-muted)]">
                   <span translate="no">{snapshot.featured.copy.inventoryNo}</span>
                   <span className="mx-1.5">·</span>
-                  <span>
-                    {snapshot.featured.copy.location
-                      ? `${snapshot.featured.copy.location.shelf} #${snapshot.featured.copy.location.slot}`
-                      : "独立数字藏品"}
-                  </span>
+                  <span>{formatLocation(snapshot.featured)}</span>
                 </div>
 
                 <div>
@@ -179,7 +230,12 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
                   {snapshot.featured.release.status === "pending_confirmation"
                     ? "待确认版次"
                     : snapshot.featured.release.editionCue ??
-                      `${snapshot.featured.release.label} · ${snapshot.featured.release.catalogNo}`}
+                      ([
+                        snapshot.featured.release.label,
+                        snapshot.featured.release.catalogNo,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "已确认版次")}
                 </p>
 
                 {snapshot.featured.copy.inscription && (
@@ -205,7 +261,9 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
                 案头现在空着。
               </p>
               <p className="mt-1.5 text-xs text-[var(--ink-secondary)]">
-                可以从封面墙或展卡里挑一张放到眼前，也可以什么都不放。
+                {snapshot.totalCopies === 0
+                  ? "当前账本暂无在藏藏品。"
+                  : "可以从封面墙或展卡里挑一张放到眼前，也可以什么都不放。"}
               </p>
               <div className="mt-4 flex flex-wrap gap-4 text-xs">
                 <Link
@@ -282,10 +340,14 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
                     {rediscoverHeading.secondary}
                   </p>
                   <p className="font-mono text-[11px] text-[var(--ink-muted)] truncate">
-                    {snapshot.rediscover.copy.inventoryNo} ·{" "}
-                    {snapshot.rediscover.release.status === "pending_confirmation"
-                      ? "待确认版次"
-                      : snapshot.rediscover.release.editionCue}
+                    {[
+                      snapshot.rediscover.copy.inventoryNo,
+                      snapshot.rediscover.release.status === "pending_confirmation"
+                        ? "待确认版次"
+                        : snapshot.rediscover.release.editionCue ?? "已确认版次",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
                   <div className="pt-1">
                     <button
@@ -305,7 +367,9 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
               </div>
             ) : (
               <div className="border border-[var(--hairline)] p-4 text-xs text-[var(--ink-muted)]">
-                已暂时收起。需要时可点右上角「换一张」重新翻出。
+                {snapshot.totalCopies <= 1
+                  ? "暂无其他可翻出的在藏唱片。"
+                  : "已暂时收起。需要时可点右上角「换一张」重新翻出。"}
               </div>
             )}
           </section>
@@ -318,35 +382,41 @@ export function DeskPage({ mode }: { mode: DatasetMode }) {
             >
               最近留下的痕迹
             </h2>
-            <ul className="divide-y divide-[var(--hairline)] border-y border-[var(--hairline)]">
-              {snapshot.recentTraces.map((trace) => {
-                const h = formatHeading(trace.copyView);
-                return (
-                  <li key={trace.id} className="py-3">
-                    <Link
-                      to={`/copy/${trace.copyId}`}
-                      className="block group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                    >
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-serif text-sm text-[var(--ink)] group-hover:underline underline-offset-4 truncate">
-                          {h.primary}
-                        </span>
-                        <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
-                          {trace.date}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)] break-words">
-                        {trace.summary}
-                      </p>
-                      <div className="mt-1 font-mono text-[10px] text-[var(--ink-muted)]">
-                        来源：{TRACE_SOURCE_LABEL[trace.source]} ·{" "}
-                        {trace.copyView.copy.inventoryNo}
-                      </div>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
+            {snapshot.recentTraces.length === 0 ? (
+              <div className="border-y border-[var(--hairline)] py-4 text-xs text-[var(--ink-muted)]">
+                当前账本暂无时间痕迹记录。
+              </div>
+            ) : (
+              <ul className="divide-y divide-[var(--hairline)] border-y border-[var(--hairline)]">
+                {snapshot.recentTraces.map((trace) => {
+                  const h = formatHeading(trace.copyView);
+                  return (
+                    <li key={trace.id} className="py-3">
+                      <Link
+                        to={`/copy/${trace.copyId}`}
+                        className="block group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-serif text-sm text-[var(--ink)] group-hover:underline underline-offset-4 truncate">
+                            {h.primary}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+                            {trace.date}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)] break-words">
+                          {trace.summary}
+                        </p>
+                        <div className="mt-1 font-mono text-[10px] text-[var(--ink-muted)]">
+                          来源：{TRACE_SOURCE_LABEL[trace.source]} ·{" "}
+                          {trace.copyView.copy.inventoryNo}
+                        </div>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </section>
         </div>
       </div>

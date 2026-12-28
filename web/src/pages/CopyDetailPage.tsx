@@ -3,7 +3,15 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown, ChevronLeft, ChevronUp, Pin } from "lucide-react";
 import { collectionApi } from "../api/collectionApi";
 import { CoverImage } from "../components/CoverImage";
-import { CopyDetail, DatasetMode, TraceSource } from "../types/collection";
+import type {
+  BackupStatus,
+  CopyDetail,
+  DatasetMode,
+  DataSourceMode,
+  DigitizationStatus,
+  StorageIndependence,
+  TraceSource,
+} from "../types/collection";
 
 const TRACE_SOURCE_LABEL: Record<TraceSource, string> = {
   user_note: "用户记录",
@@ -11,17 +19,52 @@ const TRACE_SOURCE_LABEL: Record<TraceSource, string> = {
   pending_import: "待确认",
 };
 
+const DIGITIZATION_LABEL: Record<DigitizationStatus, string> = {
+  not_recorded: "未登记文件（≠ 未抓轨）",
+  digitized: "已登记数字化文件",
+  archived: "已归档",
+};
+
+const BACKUP_LABEL: Record<BackupStatus, string> = {
+  no_files: "无已登记文件",
+  single_copy_only: "仅单份拷贝（未备份）",
+  backed_up_unverified: "有备份待验证",
+  verified_backed_up: "已双位置验证备份",
+  attention_required: "校验失败需处理",
+};
+
+const INDEPENDENCE_LABEL: Record<StorageIndependence, string> = {
+  unknown: "未知",
+  same_physical_alias: "同一物理别名（不可信）",
+  same_filesystem_device: "同一文件系统设备（未物理隔离）",
+  distinct_device_unconfirmed: "不同设备号（存储池独立性待人工确认）",
+};
+
+function formatCopyLocation(loc?: { shelf: string; slot?: number }, isDigital?: boolean): string {
+  if (loc) {
+    return loc.slot !== undefined ? `${loc.shelf} #${loc.slot}` : loc.shelf;
+  }
+  return isDigital ? "独立数字藏品（无物理柜位）" : "未分配柜位";
+}
+
 /**
- * 藏品册页（P0 只读验证版）：
+ * 藏品册页（P0 只读验证版 / B3-P1 真实账本绑定）：
  * 完整方封面 + 古典/流行自适应标题 + 编号与存放位置 + 个人题签/手记
- * + 时间痕迹（带来源标注）+ 来历与版次证据 + 同版复本 + 数字化衍生状态 + 默认折叠曲目表
+ * + 来历与版次证据 + 同版复本 + B2 诚实数字衍生与备份状态 + 默认折叠曲目表
  */
-export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
+export function CopyDetailPage({
+  mode,
+  dataSource,
+}: {
+  mode: DatasetMode;
+  dataSource: DataSourceMode;
+}) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
   const [detail, setDetail] = useState<CopyDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [tracksOpen, setTracksOpen] = useState(false);
   const [pinnedNotice, setPinnedNotice] = useState("");
 
@@ -29,18 +72,27 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
     if (!id) return;
     let cancelled = false;
     setLoading(true);
+    setLoadError("");
     setTracksOpen(false);
     setPinnedNotice("");
-    collectionApi.getCopy(id, mode).then((res) => {
-      if (!cancelled) {
-        setDetail(res);
-        setLoading(false);
-      }
-    });
+    collectionApi
+      .getCopy(id, mode)
+      .then((res) => {
+        if (!cancelled) {
+          setDetail(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : "读取藏品详情失败");
+          setLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [id, mode]);
+  }, [id, mode, dataSource]);
 
   const handleGoBack = () => {
     if (window.history.length > 1) navigate(-1);
@@ -57,6 +109,21 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
     return (
       <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
         正在打开藏品册页…
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="py-12 space-y-3">
+        <p className="font-serif text-base text-[var(--ink)]">{loadError}</p>
+        <button
+          type="button"
+          onClick={handleGoBack}
+          className="text-xs text-[var(--ink)] underline underline-offset-4"
+        >
+          返回上一页
+        </button>
       </div>
     );
   }
@@ -82,6 +149,13 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
   const isClassical = work.repertoire === "classical" && Boolean(work.classical);
   const isPending = release.status === "pending_confirmation";
   const isDigital = copy.kind === "digital";
+  const assetStatus = copy.assetStatus;
+  const yearCountryText = [
+    release.releaseYear !== undefined ? String(release.releaseYear) : "",
+    release.country,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="space-y-8">
@@ -125,13 +199,7 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
           </div>
           <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-[var(--ink-muted)]">
             <span translate="no">{copy.inventoryNo}</span>
-            <span>
-              {isDigital
-                ? "独立数字藏品（无物理柜位）"
-                : copy.location
-                ? `${copy.location.shelf} #${copy.location.slot}`
-                : "未分配柜位"}
-            </span>
+            <span>{formatCopyLocation(copy.location, isDigital)}</span>
           </div>
         </div>
 
@@ -159,7 +227,12 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
                       ? ` · ${work.classical!.recordingYear} 年录音`
                       : ""
                   }`
-                : `${work.artist} · ${work.year}`}
+                : [
+                    work.artist,
+                    work.year !== undefined ? String(work.year) : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "艺人未记录"}
             </p>
           </header>
 
@@ -197,37 +270,45 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">形态</dt>
                 <dd className="mt-0.5 font-mono text-[var(--ink)]">
-                  {isDigital ? "独立数字" : release.format}
+                  {isDigital ? "独立数字" : release.format || "实体"}
                 </dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">厂牌</dt>
                 <dd className="mt-0.5 text-[var(--ink)] break-words">
-                  {release.label}
+                  {release.label || "—"}
                 </dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">目录号</dt>
                 <dd className="mt-0.5 font-mono text-[var(--ink)] break-all">
-                  {release.catalogNo}
+                  {release.catalogNo || "—"}
                 </dd>
               </div>
+              {release.barcode && (
+                <div className="min-w-0">
+                  <dt className="text-xs text-[var(--ink-muted)]">条码</dt>
+                  <dd className="mt-0.5 font-mono text-[var(--ink)] break-all">
+                    {release.barcode}
+                  </dd>
+                </div>
+              )}
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">发行年份</dt>
                 <dd className="mt-0.5 font-mono text-[var(--ink)]">
-                  {release.releaseYear} · {release.country}
+                  {yearCountryText || "—"}
                 </dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">入藏日期</dt>
                 <dd className="mt-0.5 font-mono text-[var(--ink)]">
-                  {copy.acquiredAt}
+                  {copy.acquiredAt || "—"}
                 </dd>
               </div>
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--ink-muted)]">来源</dt>
                 <dd className="mt-0.5 text-[var(--ink)] break-words">
-                  {copy.source}
+                  {copy.source || "—"}
                 </dd>
               </div>
               {!isDigital && copy.condition && (
@@ -237,6 +318,14 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
                   </dt>
                   <dd className="mt-0.5 font-mono text-[var(--ink)]">
                     {copy.condition.media} / {copy.condition.sleeve}
+                  </dd>
+                </div>
+              )}
+              {!isDigital && !copy.condition && copy.conditionText && (
+                <div className="min-w-0">
+                  <dt className="text-xs text-[var(--ink-muted)]">品相</dt>
+                  <dd className="mt-0.5 font-mono text-[var(--ink)] break-words">
+                    {copy.conditionText}
                   </dd>
                 </div>
               )}
@@ -266,10 +355,9 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
                         to={`/copy/${sib.id}`}
                         className="font-mono text-[var(--ink)] underline underline-offset-4 hover:opacity-75"
                       >
-                        {sib.inventoryNo}
-                        {sib.location
-                          ? `（${sib.location.shelf} #${sib.location.slot}）`
-                          : "（独立数字）"}
+                        {sib.inventoryNo}（
+                        {formatCopyLocation(sib.location, sib.kind === "digital")}
+                        ）
                       </Link>
                     ))}
                   </div>
@@ -286,8 +374,10 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
                         className="flex items-center justify-between gap-3 py-2"
                       >
                         <span className="min-w-0 break-words text-[var(--ink-secondary)]">
-                          <span className="font-mono">{rel.format}</span> ·{" "}
-                          {rel.editionCue ?? `${rel.label} ${rel.catalogNo}`}
+                          <span className="font-mono">{rel.format || "版本"}</span> ·{" "}
+                          {rel.editionCue ??
+                            ([rel.label, rel.catalogNo].filter(Boolean).join(" ") ||
+                              work.title)}
                         </span>
                         <div className="flex shrink-0 flex-col gap-2">
                           {ownedCopies.map((owned) => (
@@ -308,37 +398,139 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
             </section>
           )}
 
-          {/* 数字化衍生状态（语气平静，不用警告色） */}
+          {/* 数字化衍生状态（语气平静，不用警告色；真实账本诚实透出 B2 细分状态） */}
           <section className="space-y-3 border-t border-[var(--hairline)] pt-6">
             <h2 className="font-serif text-base font-medium text-[var(--ink)]">
-              数字衍生与备份
+              数字衍生与维护
             </h2>
-            <dl className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-3">
-              <div>
-                <dt className="text-[var(--ink-muted)]">
-                  {isDigital ? "资产规格" : "抓轨状态"}
-                </dt>
-                <dd className="mt-1 font-mono text-[var(--ink)]">
-                  {isDigital
-                    ? copy.digital?.codec ?? "已登记数字原档"
-                    : copy.digital?.ripped
-                    ? `已抓轨 · ${copy.digital.codec ?? "FLAC"}`
-                    : "待抓轨"}
-                </dd>
+            {assetStatus ? (
+              <div className="space-y-4">
+                <dl className="grid grid-cols-2 gap-x-6 gap-y-4 text-xs sm:grid-cols-3">
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      数字化状态（digitization_status）
+                    </dt>
+                    <dd className="mt-1 text-[var(--ink)] break-words">
+                      {DIGITIZATION_LABEL[assetStatus.digitizationStatus]}
+                      <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                        {assetStatus.digitizationStatus}
+                      </span>
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      备份状态（backup_status）
+                    </dt>
+                    <dd className="mt-1 text-[var(--ink)] break-words">
+                      {BACKUP_LABEL[assetStatus.backupStatus]}
+                      <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                        {assetStatus.backupStatus}
+                      </span>
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      文件一致性（consistency_verified）
+                    </dt>
+                    <dd className="mt-1 text-[var(--ink)]">
+                      {assetStatus.consistencyVerified ? "已核验" : "未完成"}
+                      <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                        {String(assetStatus.consistencyVerified)}
+                      </span>
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      存储独立性（storage_independence）
+                    </dt>
+                    <dd className="mt-1 text-[var(--ink)] break-words">
+                      {INDEPENDENCE_LABEL[assetStatus.storageIndependence]}
+                      <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                        {assetStatus.storageIndependence}
+                      </span>
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      上次验证时间（last_verified_at）
+                    </dt>
+                    <dd className="mt-1 font-mono text-[var(--ink)] break-all">
+                      {assetStatus.lastVerifiedAt ?? "未验证"}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="text-[var(--ink-muted)]">
+                      可播状态（playable）
+                    </dt>
+                    <dd className="mt-1 text-[var(--ink)]">
+                      {assetStatus.playable ? "存在未失败主拷贝音频" : "不可播"}
+                      <span className="block font-mono text-[10px] text-[var(--ink-muted)]">
+                        {String(assetStatus.playable)}
+                      </span>
+                    </dd>
+                  </div>
+                </dl>
+
+                {assetStatus.fileSets.length > 0 && (
+                  <div className="space-y-1.5 border-t border-[var(--hairline)] pt-3 text-xs">
+                    <p className="text-[var(--ink-muted)]">
+                      已登记文件集（{assetStatus.fileSets.length}）
+                    </p>
+                    <ul className="divide-y divide-[var(--hairline)]">
+                      {assetStatus.fileSets.map((fs) => (
+                        <li
+                          key={fs.fileSetId}
+                          className="py-2 flex flex-wrap items-baseline justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium text-[var(--ink)]">
+                              {fs.locationName}
+                            </span>
+                            <span className="mx-1.5 text-[var(--ink-muted)]">·</span>
+                            <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                              {fs.role}
+                            </span>
+                            <span className="block font-mono text-[11px] text-[var(--ink-muted)] break-all">
+                              {fs.relDir}
+                            </span>
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] text-[var(--ink-secondary)]">
+                            {fs.verifyStatus} · 音频 {fs.audioFiles}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
-              <div>
-                <dt className="text-[var(--ink-muted)]">备份状态</dt>
-                <dd className="mt-1 text-[var(--ink)]">
-                  {copy.digital?.backedUp ? "已备份" : "待备份"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[var(--ink-muted)]">备份位置</dt>
-                <dd className="mt-1 text-[var(--ink-secondary)]">
-                  {copy.digital?.backupTarget ?? "—"}
-                </dd>
-              </div>
-            </dl>
+            ) : (
+              <dl className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-3">
+                <div>
+                  <dt className="text-[var(--ink-muted)]">
+                    {isDigital ? "资产规格" : "抓轨状态"}
+                  </dt>
+                  <dd className="mt-1 font-mono text-[var(--ink)]">
+                    {isDigital
+                      ? copy.digital?.codec ?? "已登记数字原档"
+                      : copy.digital?.ripped
+                      ? `已抓轨 · ${copy.digital.codec ?? "FLAC"}`
+                      : "待抓轨"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--ink-muted)]">备份状态</dt>
+                  <dd className="mt-1 text-[var(--ink)]">
+                    {copy.digital?.backedUp ? "已备份" : "待备份"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[var(--ink-muted)]">备份位置</dt>
+                  <dd className="mt-1 text-[var(--ink-secondary)]">
+                    {copy.digital?.backupTarget ?? "—"}
+                  </dd>
+                </div>
+              </dl>
+            )}
           </section>
 
           {/* 时间痕迹（带明确来源标注） */}

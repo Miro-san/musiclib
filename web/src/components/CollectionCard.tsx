@@ -53,7 +53,13 @@ export function CollectionCard({
 
   const baseEdition = isPending
     ? "待确认版次"
-    : release.editionCue ?? `${release.label} · ${release.releaseYear}`;
+    : release.editionCue ??
+      ([
+        release.label,
+        release.releaseYear !== undefined ? String(release.releaseYear) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ") || "已确认版次");
 
   const editionLine =
     duplicateCount > 1 && copy.copyCue
@@ -62,6 +68,22 @@ export function CollectionCard({
 
   const primaryTitle = isClassical ? work.classical!.workTitle : work.title;
   const secondaryName = isClassical ? work.classical!.composer : work.artist;
+
+  const labelCatalogText =
+    [release.label, release.catalogNo].filter(Boolean).join(" · ") || "未记录";
+  const provenanceLocationText = [
+    copy.acquiredAt,
+    copy.source,
+    copy.location
+      ? copy.location.slot !== undefined
+        ? `${copy.location.shelf} #${copy.location.slot}`
+        : copy.location.shelf
+      : isDigital
+      ? "独立数字档案"
+      : "未分配柜位",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const content =
     side === "back" ? (
@@ -93,7 +115,7 @@ export function CollectionCard({
                 厂牌与目录号
               </dt>
               <dd className="mt-0.5 font-mono break-all">
-                {release.label} · {release.catalogNo}
+                {labelCatalogText}
               </dd>
             </div>
             <div className="min-w-0">
@@ -111,10 +133,7 @@ export function CollectionCard({
                 来历与存放
               </dt>
               <dd className="mt-0.5 break-words" style={{ color: secondaryColor }}>
-                {copy.acquiredAt} · {copy.source}
-                {copy.location
-                  ? ` · ${copy.location.shelf} #${copy.location.slot}`
-                  : " · 独立数字档案"}
+                {provenanceLocationText}
               </dd>
             </div>
           </dl>
@@ -152,7 +171,7 @@ export function CollectionCard({
               ? `复本 ${duplicateIndex}/${duplicateCount}`
               : isDigital
               ? "独立数字"
-              : release.format}
+              : release.format || "实体"}
           </span>
         </div>
 

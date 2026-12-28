@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { collectionApi } from "../api/collectionApi";
 import { CoverImage } from "../components/CoverImage";
-import { CopyView, DatasetMode } from "../types/collection";
+import { CopyView, DatasetMode, DataSourceMode } from "../types/collection";
 
 /**
  * 真实方封面墙（design.md §3 & §7.3 P0a）：
@@ -11,23 +11,39 @@ import { CopyView, DatasetMode } from "../types/collection";
  * - 只读完整方封面网格，无卡框、无筛选矩阵、无播放器
  * - 辨版行支持最多 2 行并采用高可读次级墨色，同版复本直接透出区分线索
  */
-export function WallPage({ mode }: { mode: DatasetMode }) {
+export function WallPage({
+  mode,
+  dataSource,
+}: {
+  mode: DatasetMode;
+  dataSource: DataSourceMode;
+}) {
   const [items, setItems] = useState<CopyView[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    collectionApi.listCopies(mode).then((res) => {
-      if (!cancelled) {
-        setItems(res);
-        setLoading(false);
-      }
-    });
+    setLoadError("");
+    collectionApi
+      .listCopies(mode)
+      .then((res) => {
+        if (!cancelled) {
+          setItems(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : "读取封面墙失败");
+          setLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, dataSource]);
 
   return (
     <div className="space-y-8">
@@ -53,6 +69,14 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
         <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
           正在陈列封面…
         </div>
+      ) : loadError ? (
+        <div className="py-12 font-serif text-sm text-[var(--ink)]">
+          {loadError}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+          当前账本暂无在藏藏品。
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 sm:gap-x-6">
           {items.map((view, idx) => {
@@ -69,12 +93,14 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
             const baseCue =
               view.release.status === "pending_confirmation"
                 ? "待确认版次"
-                : view.release.editionCue ?? view.release.format;
+                : view.release.editionCue ?? view.release.format ?? "";
             const copyDiff =
               view.duplicateCount > 1 && view.copy.copyCue
-                ? ` · ${view.copy.copyCue}`
+                ? view.copy.copyCue
                 : "";
-            const meta = `${view.copy.inventoryNo} · ${baseCue}${copyDiff}`;
+            const meta = [view.copy.inventoryNo, baseCue, copyDiff]
+              .filter(Boolean)
+              .join(" · ");
 
             return (
               <Link

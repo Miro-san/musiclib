@@ -15,7 +15,7 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-28，整合分支 `apply_patches_update_status`）
+## 1. 当前状态（2026-12-28，基线 `main` `2fd7475` + 分支 `feat/b3-p1-readonly-api`）
 
 | 能力 | 状态 |
 | --- | --- |
@@ -24,9 +24,9 @@ flowchart LR
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
 | **B1 数字归档整理**：旧 `plan`/`apply`（只读零写入，含 `#33` #31 碟号越界拦截）+ `#34` 主线 `tidy <plan\|apply\|resume>` 写入闭环 | ✅ 已整合三份评审补丁、修完剩余 P0/P1，并已移植 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签自动清理、`H-109` `--strip-privacy` 可选清理）；`#32` 写入引擎已停用 |
 | **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已修完 P0（逐份数字拷贝核验备份、拒绝同目录/符号链接别名/硬链接副本、拆开显示文件一致性/存储独立性/上次验证时间）并下推单件 SQL 筛选 |
-| **B3 前端原型（`web/`）**：React + TypeScript + Vite P0 原型（从 `527569c` 单独摘取，未带入 `#32` 后端）+ 评审补丁 | ✅ 已通过 `npm ci`、`npm run build`、`node --experimental-strip-types --test test/collection.test.mjs`；视觉与交互迭代交由 Gemini App 基于 [branches/design.md](branches/design.md) 继续审定 |
+| **B3-P1 只读 HTTP API 与 `web/` 真实账本绑定** | 🚧 已在 `feat/b3-p1-readonly-api` 实现 `musiclib serve` 只读 JSON API（`meta` / `copies` / `copies/{id}` / `stats`，强制 `#27` 撤销过滤、诚实透出 B2 六项状态、`embedweb` 构建标签可选嵌入 `web/dist`），并跑通 `web/` 探测回退与 R8 诚实字段绑定（视觉布局打磨留待下一轮） |
 | 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| 后续优先级：B3 只读 HTTP API（含 `#27` 撤销过滤，等 Gemini App 定稿 `design.md`）→ 多图无损改写与 H-010 大文件回归 → NAS 实机验收 | ⏳ 待推进 |
+| 后续优先级：B3 视觉与排版打磨 / `#29` 唱片店查版 → 多图无损改写与 H-010 大文件回归 → NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -57,11 +57,12 @@ flowchart LR
 | --- | --- | --- |
 | **B1 数字归档整理** | ✅ 已选 `#34` 为唯一写入主线，合入 `#33` 修复、评审补丁与 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签清理、`H-109` `--strip-privacy` 隐私原子清理、FLAC 前置 ID3v2 / 64 KiB 尾部扫描）。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
 | **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4，含 `physical_identity`）、逐份数字拷贝备份核验、同目录/符号链接/硬链接拒绝、一致性/独立性/验证时间分离输出、单件 SQL 下推查询及 `musiclib asset` CLI 已实现并验证。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
-| **B3 录入与唱片墙** | 🚧 P0 原型 + 评审补丁已从 `527569c` 单独摘取并构建通过（移除 `framer-motion`、关联古尔德两次录音、展开全部同版复本、会话比较表）。视觉与体验方案交 Gemini App 基于 [branches/design.md](branches/design.md) 继续打磨；后端只读 HTTP API 须以 #27 撤销过滤为接入前提，#29 唱片店查版延后至下一轮验证 | Slice 2 |
+| **B3 录入与唱片墙** | 🚧 P0 原型（`main` `2fd7475`）已接入 `musiclib serve` 只读 HTTP API（`feat/b3-p1-readonly-api`），落实 `#27` 撤销过滤、B2 状态诚实透出与 R8 字段映射，`embedweb` 构建标签可选嵌入 `web/dist`；视觉排版打磨与 `#29` 唱片店查版留待下一轮 | Slice 2 |
 | **B4 外部候选源** | MusicBrainz / Discogs，只提供候选与证据 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
 | **B6 AI 淘碟** | 条码/目录号 → 单张图片 → 整箱识别 | Slice 6–7 |
 | **B7 播放器适配** | Navidrome / Roon、功放链路 | 后续 |
+| **后续愿望：唱片故事与跨版本对读** | 类 Roon 唱片故事体验（例如古尔德 1955 vs 1981 哥德堡变奏曲对照）：基于 B4 MusicBrainz `Work`/`Recording` + Wikipedia 公开事实 + 按需 AI 导赏与本地独立分支缓存，严守事实档案与 AI 导赏 / 个人手记隔离（不写入内核事实表） | Owner 新愿望（待排期） |
 
 每个分支开工前写一份 `docs/branches/<name>.md`（目标、分支表、调用的内核接口、验收），遵守 [CORE.md](CORE.md) §5 分支契约。
 

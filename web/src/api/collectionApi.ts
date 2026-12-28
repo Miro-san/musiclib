@@ -1,8 +1,18 @@
 import type {
+  ApiAssetStatus,
+  ApiCopyDetailResponse,
+  ApiCopyListResponse,
+  ApiCopySummary,
+  ApiItem,
+  ApiMeta,
+  ApiRelease,
+  ApiStatsResponse,
+  AssetStatus,
   Copy,
   CopyDetail,
   CopyView,
   DatasetMode,
+  DataSourceMode,
   DeskSnapshot,
   Release,
   TraceRecord,
@@ -364,9 +374,137 @@ const _traces: TraceRecord[] = [
   },
 ];
 
+// --- Pure live API -> domain mapping (strictly obeys R8: no fabrication) ---
+
+export function mapApiAssetStatus(dto: ApiAssetStatus): AssetStatus {
+  return {
+    digitizationStatus: dto.digitization_status,
+    backupStatus: dto.backup_status,
+    consistencyVerified: Boolean(dto.consistency_verified),
+    storageIndependence: dto.storage_independence,
+    lastVerifiedAt: dto.last_verified_at ?? null,
+    playable: Boolean(dto.playable),
+    copyCount: dto.copy_count,
+    fileSetCount: dto.file_set_count,
+    distinctLocations: dto.distinct_locations,
+    verifiedLocations: dto.verified_locations,
+    fileSets: (dto.file_sets ?? []).map((fs) => ({
+      fileSetId: fs.file_set_id,
+      copyId: fs.digital_copy_id,
+      rootId: fs.root_id,
+      locationName: fs.location_name,
+      locationKind: fs.location_kind,
+      role: fs.role,
+      relDir: fs.rel_dir,
+      verifyStatus: fs.verify_status,
+      lastVerifiedAt: fs.last_verified_at || undefined,
+      audioFiles: fs.audio_files,
+      totalFiles: fs.total_files,
+      totalBytes: fs.total_bytes,
+    })),
+  };
+}
+
+function shortInventoryNo(id: string): string {
+  return id.slice(0, 8).toUpperCase();
+}
+
+function mapApiWork(release: ApiRelease): Work {
+  const artist =
+    release.artist_display ||
+    release.artists
+      .map((a) => a.display_name || a.credited_name || a.canonical_name || "")
+      .filter(Boolean)
+      .join(" / ");
+  return {
+    id: release.id,
+    // R8: never guess classical repertoire, BWV/Op., recordingYear, or tracks from title.
+    repertoire: "popular",
+    title: release.title,
+    artist,
+    year: release.release_year ?? undefined,
+  };
+}
+
+function mapApiRelease(release: ApiRelease): Release {
+  const cueParts = [
+    release.format,
+    release.label,
+    release.catalog_number,
+    release.release_year !== null ? String(release.release_year) : "",
+    release.country,
+  ].filter(Boolean);
+  return {
+    id: release.id,
+    workId: release.id,
+    format: release.format || "",
+    label: release.label || "",
+    catalogNo: release.catalog_number || "",
+    barcode: release.barcode || undefined,
+    country: release.country || "",
+    releaseYear: release.release_year ?? undefined,
+    status: release.status,
+    editionCue:
+      release.status === "confirmed" && cueParts.length > 0
+        ? cueParts.join(" · ")
+        : undefined,
+    editionDetail: release.notes || undefined,
+    // R8: v4 ledger has no cover URL; keep undefined for plain placeholder.
+    coverUrl: undefined,
+  };
+}
+
+function mapApiCopy(item: ApiItem, assetStatus?: AssetStatus): Copy {
+  const isPhysical = item.kind === "physical";
+  return {
+    id: item.id,
+    releaseId: item.release_id,
+    kind: item.kind,
+    inventoryNo: shortInventoryNo(item.id),
+    // R8: never fabricate shelf slot or give digital copies a physical shelf.
+    location:
+      isPhysical && item.shelf_location
+        ? { shelf: item.shelf_location }
+        : undefined,
+    // R8: keep single-string condition verbatim without splitting into fake media/sleeve grades.
+    conditionText: item.condition || undefined,
+    acquiredAt: item.acquired_on || undefined,
+    source: item.acquisition_channel || undefined,
+    note: item.notes || undefined,
+    assetStatus,
+  };
+}
+
+export function mapApiCopyToView(dto: ApiCopySummary): CopyView {
+  const assetStatus = mapApiAssetStatus(dto.asset_status);
+  return {
+    copy: mapApiCopy(dto.item, assetStatus),
+    release: mapApiRelease(dto.release),
+    work: mapApiWork(dto.release),
+    duplicateCount: dto.duplicate_count,
+    duplicateIndex: dto.duplicate_index,
+  };
+}
+
+export function mapApiCopyDetail(dto: ApiCopyDetailResponse): CopyDetail {
+  const assetStatus = mapApiAssetStatus(dto.asset_status);
+  return {
+    copy: mapApiCopy(dto.item, assetStatus),
+    release: mapApiRelease(dto.release),
+    work: mapApiWork(dto.release),
+    siblingCopies: (dto.sibling_copies ?? []).map((it) => mapApiCopy(it)),
+    otherReleases: (dto.related_releases ?? []).map((rel) => ({
+      release: mapApiRelease(rel.release),
+      ownedCopies: (rel.owned_copies ?? []).map((it) => mapApiCopy(it)),
+    })),
+    // R8: v4 ledger has no private trace events table; never fabricate traces.
+    traces: [],
+  };
+}
+
 /**
- * Break-UI 压测覆盖（仅在用户主动打开「极端数据压测」开关时注入）：
- * 检验超长古典作品名、不可断行目录号、超长题签、单字艺人名在 390px 与桌面端不溢出不抖动。
+ * Break-UI 压测覆盖（仅在合成样本模式下且用户主动打开开关时注入）。
+ * 真实账本模式下绝不触发。
  */
 function applyStressOverrides(view: CopyView): CopyView {
   if (view.copy.id === "c-cl-gould-55") {
@@ -411,14 +549,7 @@ function applyStressOverrides(view: CopyView): CopyView {
   return view;
 }
 
-const _session = {
-  featuredCopyId: "c-cl-gould-55" as string | null,
-  rediscoverOrder: ["c-jz-kob-1", "c-cl-beethoven5", "c-jz-undercurrent", "c-jz-pitinn"],
-  rediscoverIdx: 0,
-  rediscoverDismissed: false,
-};
-
-function _buildView(copy: Copy, mode: DatasetMode): CopyView {
+function _buildSyntheticView(copy: Copy, mode: DatasetMode): CopyView {
   const release = _releases.find((r) => r.id === copy.releaseId)!;
   const work = _works.find((w) => w.id === release.workId)!;
   const sameRelease = _copies
@@ -442,94 +573,262 @@ function _buildView(copy: Copy, mode: DatasetMode): CopyView {
   return mode === "stress" ? applyStressOverrides(base) : base;
 }
 
-export const collectionApi = {
-  async listCopies(mode: DatasetMode = "standard"): Promise<CopyView[]> {
-    return _copies.map((c) => _buildView(c, mode));
-  },
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-  async getCopy(
-    id: string,
-    mode: DatasetMode = "standard"
-  ): Promise<CopyDetail | null> {
-    const copy = _copies.find((c) => c.id === id);
-    if (!copy) return null;
-    const view = _buildView(copy, mode);
-    const siblingCopies = _copies
-      .filter((c) => c.releaseId === copy.releaseId && c.id !== copy.id)
-      .map((c) => ({ ...c }));
-    const composition = view.work.classical?.compositionId;
-    const relatedWorks = new Set([view.work.id]);
-    if (composition) {
-      for (const w of _works) {
-        if (w.classical?.compositionId === composition) relatedWorks.add(w.id);
-      }
-    }
-    const otherReleases = _releases
-      .filter((r) => relatedWorks.has(r.workId) && r.id !== view.release.id)
-      .map((r) => ({
-        release: { ...r },
-        ownedCopies: _copies
-          .filter((c) => c.releaseId === r.id)
-          .map((c) => ({ ...c })),
-      }));
-    const traces = _traces.filter((t) => t.copyId === copy.id);
-    return {
-      copy: view.copy,
-      release: view.release,
-      work: view.work,
-      siblingCopies,
-      otherReleases,
-      traces,
-    };
-  },
-
-  async getDeskSnapshot(mode: DatasetMode = "standard"): Promise<DeskSnapshot> {
-    const all = _copies.map((c) => _buildView(c, mode));
-    const featured = _session.featuredCopyId
-      ? all.find((v) => v.copy.id === _session.featuredCopyId) ?? null
-      : null;
-
-    let rediscover: CopyView | null = null;
-    if (!_session.rediscoverDismissed) {
-      const candidateId =
-        _session.rediscoverOrder[
-          _session.rediscoverIdx % _session.rediscoverOrder.length
-        ];
-      const found =
-        all.find(
-          (v) => v.copy.id === candidateId && v.copy.id !== featured?.copy.id
-        ) ?? all.find((v) => v.copy.id !== featured?.copy.id) ?? null;
-      rediscover = found;
-    }
-
-    const recentTraces = _traces.slice(0, 3).map((t) => ({
-      ...t,
-      copyView: all.find((v) => v.copy.id === t.copyId)!,
-    }));
-
-    return {
-      isSynthetic: true,
-      featured,
-      rediscover,
-      rediscoverDismissed: _session.rediscoverDismissed,
-      recentTraces,
-      totalCopies: all.length,
-      physicalCount: all.filter((v) => v.copy.kind === "physical").length,
-      digitalCount: all.filter((v) => v.copy.kind === "digital").length,
-    };
-  },
-
-  async pinDeskCopy(copyId: string | null): Promise<void> {
-    _session.featuredCopyId = copyId;
-  },
-
-  async cycleRediscover(): Promise<void> {
-    _session.rediscoverDismissed = false;
-    _session.rediscoverIdx =
-      (_session.rediscoverIdx + 1) % _session.rediscoverOrder.length;
-  },
-
-  async dismissRediscover(): Promise<void> {
-    _session.rediscoverDismissed = true;
-  },
+type DeskSessionState = {
+  featuredCopyId: string | null;
+  rediscoverIdx: number;
+  rediscoverDismissed: boolean;
 };
+
+export function createCollectionApi(deps?: {
+  fetchImpl?: FetchLike;
+  initialSource?: DataSourceMode;
+}) {
+  const getFetch = (): FetchLike | undefined => {
+    if (deps?.fetchImpl) return deps.fetchImpl;
+    if (typeof globalThis.fetch === "function") {
+      return (input, init) => globalThis.fetch(input, init);
+    }
+    return undefined;
+  };
+
+  let dataSource: DataSourceMode = deps?.initialSource ?? "synthetic";
+  let backendMeta: ApiMeta | null = null;
+
+  const syntheticSession: DeskSessionState = {
+    featuredCopyId: "c-cl-gould-55",
+    rediscoverIdx: 0,
+    rediscoverDismissed: false,
+  };
+  const syntheticRediscoverOrder = [
+    "c-jz-kob-1",
+    "c-cl-beethoven5",
+    "c-jz-undercurrent",
+    "c-jz-pitinn",
+  ];
+  const liveSession: DeskSessionState = {
+    featuredCopyId: null,
+    rediscoverIdx: 0,
+    rediscoverDismissed: false,
+  };
+
+  function currentSession(): DeskSessionState {
+    return dataSource === "live" ? liveSession : syntheticSession;
+  }
+
+  async function fetchJSON<T>(url: string): Promise<{ ok: true; data: T } | { ok: false; status: number }> {
+    const f = getFetch();
+    if (!f) {
+      return { ok: false, status: 0 };
+    }
+    const res = await f(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, data };
+  }
+
+  return {
+    getDataSource(): DataSourceMode {
+      return dataSource;
+    },
+
+    setDataSource(source: DataSourceMode): void {
+      dataSource = source;
+    },
+
+    getBackendMeta(): ApiMeta | null {
+      return backendMeta;
+    },
+
+    async probeBackend(overrideFetch?: FetchLike): Promise<ApiMeta | null> {
+      const f = overrideFetch ?? getFetch();
+      if (!f) {
+        backendMeta = null;
+        return null;
+      }
+      try {
+        const res = await f("/api/v1/meta", {
+          method: "GET",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) {
+          backendMeta = null;
+          return null;
+        }
+        const meta = (await res.json()) as Partial<ApiMeta>;
+        if (meta && meta.mode === "live" && typeof meta.schema_version === "number") {
+          backendMeta = {
+            mode: "live",
+            readonly: Boolean(meta.readonly),
+            app: meta.app ?? "MusicLib",
+            version: meta.version ?? "dev",
+            schema_version: meta.schema_version,
+          };
+          return backendMeta;
+        }
+        backendMeta = null;
+        return null;
+      } catch {
+        backendMeta = null;
+        return null;
+      }
+    },
+
+    async listCopies(mode: DatasetMode = "standard"): Promise<CopyView[]> {
+      if (dataSource === "live") {
+        const res = await fetchJSON<ApiCopyListResponse>("/api/v1/copies");
+        if (!res.ok) {
+          throw new Error(`无法读取在藏列表（HTTP ${res.status}）`);
+        }
+        // Never apply synthetic stress overrides in live mode.
+        return (res.data.copies ?? []).map(mapApiCopyToView);
+      }
+      return _copies.map((c) => _buildSyntheticView(c, mode));
+    },
+
+    async getCopy(
+      id: string,
+      mode: DatasetMode = "standard"
+    ): Promise<CopyDetail | null> {
+      if (dataSource === "live") {
+        const res = await fetchJSON<ApiCopyDetailResponse>(
+          `/api/v1/copies/${encodeURIComponent(id)}`
+        );
+        if (!res.ok) {
+          if (res.status === 404) return null;
+          throw new Error(`无法读取藏品详情（HTTP ${res.status}）`);
+        }
+        return mapApiCopyDetail(res.data);
+      }
+      const copy = _copies.find((c) => c.id === id);
+      if (!copy) return null;
+      const view = _buildSyntheticView(copy, mode);
+      const siblingCopies = _copies
+        .filter((c) => c.releaseId === copy.releaseId && c.id !== copy.id)
+        .map((c) => ({ ...c }));
+      const composition = view.work.classical?.compositionId;
+      const relatedWorks = new Set([view.work.id]);
+      if (composition) {
+        for (const w of _works) {
+          if (w.classical?.compositionId === composition) relatedWorks.add(w.id);
+        }
+      }
+      const otherReleases = _releases
+        .filter((r) => relatedWorks.has(r.workId) && r.id !== view.release.id)
+        .map((r) => ({
+          release: { ...r },
+          ownedCopies: _copies
+            .filter((c) => c.releaseId === r.id)
+            .map((c) => ({ ...c })),
+        }));
+      const traces = _traces.filter((t) => t.copyId === copy.id);
+      return {
+        copy: view.copy,
+        release: view.release,
+        work: view.work,
+        siblingCopies,
+        otherReleases,
+        traces,
+      };
+    },
+
+    async getDeskSnapshot(mode: DatasetMode = "standard"): Promise<DeskSnapshot> {
+      if (dataSource === "live") {
+        const [copiesRes, statsRes] = await Promise.all([
+          fetchJSON<ApiCopyListResponse>("/api/v1/copies"),
+          fetchJSON<ApiStatsResponse>("/api/v1/stats"),
+        ]);
+        if (!copiesRes.ok) {
+          throw new Error(`无法读取在藏列表（HTTP ${copiesRes.status}）`);
+        }
+        if (!statsRes.ok) {
+          throw new Error(`无法读取藏品统计（HTTP ${statsRes.status}）`);
+        }
+        const all = (copiesRes.data.copies ?? []).map(mapApiCopyToView);
+        const sess = liveSession;
+        let featured: CopyView | null = null;
+        if (sess.featuredCopyId) {
+          featured = all.find((v) => v.copy.id === sess.featuredCopyId) ?? null;
+        } else if (all.length > 0) {
+          featured = all[0];
+        }
+
+        let rediscover: CopyView | null = null;
+        if (!sess.rediscoverDismissed && all.length > 0) {
+          const candidates = all.filter((v) => v.copy.id !== featured?.copy.id);
+          if (candidates.length > 0) {
+            rediscover = candidates[sess.rediscoverIdx % candidates.length];
+          }
+        }
+
+        return {
+          isSynthetic: false,
+          featured,
+          rediscover,
+          rediscoverDismissed: sess.rediscoverDismissed,
+          recentTraces: [],
+          totalCopies: statsRes.data.total_items,
+          physicalCount: statsRes.data.physical_items,
+          digitalCount: statsRes.data.digital_items,
+          pendingReleasesCount: statsRes.data.pending_confirmation_releases,
+        };
+      }
+
+      const all = _copies.map((c) => _buildSyntheticView(c, mode));
+      const featured = syntheticSession.featuredCopyId
+        ? all.find((v) => v.copy.id === syntheticSession.featuredCopyId) ?? null
+        : null;
+
+      let rediscover: CopyView | null = null;
+      if (!syntheticSession.rediscoverDismissed) {
+        const candidateId =
+          syntheticRediscoverOrder[
+            syntheticSession.rediscoverIdx % syntheticRediscoverOrder.length
+          ];
+        const found =
+          all.find(
+            (v) => v.copy.id === candidateId && v.copy.id !== featured?.copy.id
+          ) ?? all.find((v) => v.copy.id !== featured?.copy.id) ?? null;
+        rediscover = found;
+      }
+
+      const recentTraces = _traces.slice(0, 3).map((t) => ({
+        ...t,
+        copyView: all.find((v) => v.copy.id === t.copyId)!,
+      }));
+
+      return {
+        isSynthetic: true,
+        featured,
+        rediscover,
+        rediscoverDismissed: syntheticSession.rediscoverDismissed,
+        recentTraces,
+        totalCopies: all.length,
+        physicalCount: all.filter((v) => v.copy.kind === "physical").length,
+        digitalCount: all.filter((v) => v.copy.kind === "digital").length,
+      };
+    },
+
+    async pinDeskCopy(copyId: string | null): Promise<void> {
+      currentSession().featuredCopyId = copyId;
+    },
+
+    async cycleRediscover(): Promise<void> {
+      const sess = currentSession();
+      sess.rediscoverDismissed = false;
+      sess.rediscoverIdx += 1;
+    },
+
+    async dismissRediscover(): Promise<void> {
+      currentSession().rediscoverDismissed = true;
+    },
+  };
+}
+
+export const collectionApi = createCollectionApi();

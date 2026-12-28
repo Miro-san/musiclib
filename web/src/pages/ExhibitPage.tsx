@@ -3,17 +3,24 @@ import { Link } from "react-router-dom";
 import { ArrowRight, Check, Plus, RotateCw, X } from "lucide-react";
 import { collectionApi } from "../api/collectionApi";
 import { CollectionCard } from "../components/CollectionCard";
-import { CopyView, DatasetMode } from "../types/collection";
+import { CopyView, DatasetMode, DataSourceMode } from "../types/collection";
 
 type ExhibitProps = {
   mode: DatasetMode;
+  dataSource: DataSourceMode;
   trayIds: string[];
   setTrayIds: (ids: string[]) => void;
 };
 
-export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
+export function ExhibitPage({
+  mode,
+  dataSource,
+  trayIds,
+  setTrayIds,
+}: ExhibitProps) {
   const [items, setItems] = useState<CopyView[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectSide, setInspectSide] = useState<"front" | "back">("front");
   const [liveMsg, setLiveMsg] = useState("");
@@ -24,16 +31,25 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    collectionApi.listCopies(mode).then((res) => {
-      if (!cancelled) {
-        setItems(res);
-        setLoading(false);
-      }
-    });
+    setLoadError("");
+    collectionApi
+      .listCopies(mode)
+      .then((res) => {
+        if (!cancelled) {
+          setItems(res);
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : "读取展卡失败");
+          setLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [mode, dataSource]);
 
   // 单卡弹窗打开时锁定底层滚动、移入焦点，关闭时还原焦点与滚动
   useEffect(() => {
@@ -89,7 +105,23 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
   if (loading) {
     return (
       <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
-        正在排布静态展卡…
+        正在排布展卡…
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="py-12 font-serif text-sm text-[var(--ink)]">
+        {loadError}
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+        当前账本暂无在藏藏品。
       </div>
     );
   }
@@ -177,10 +209,12 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
                     ? [v.work.classical.performer, v.work.classical.recordingYear].filter(Boolean).join(" · ")
                     : v.work.artist],
                   ["版本", (v: CopyView) => v.release.status === "pending_confirmation"
-                    ? "待确认" : v.release.editionCue ?? v.release.format],
-                  ["目录号", (v: CopyView) => v.release.status === "pending_confirmation" ? "待核对" : v.release.catalogNo],
+                    ? "待确认" : v.release.editionCue ?? (v.release.format || "已确认版次")],
+                  ["目录号", (v: CopyView) => v.release.status === "pending_confirmation" ? "待核对" : (v.release.catalogNo || "—")],
                   ["柜位", (v: CopyView) => v.copy.location
-                    ? `${v.copy.location.shelf} · ${v.copy.location.slot}`
+                    ? (v.copy.location.slot !== undefined
+                        ? `${v.copy.location.shelf} · ${v.copy.location.slot}`
+                        : v.copy.location.shelf)
                     : v.copy.kind === "digital" ? "独立数字" : "未分配"],
                   ["题签", (v: CopyView) => v.copy.inscription ?? "—"],
                 ] as const).map(([label, value]) => {
