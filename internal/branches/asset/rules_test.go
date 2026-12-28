@@ -91,3 +91,34 @@ func TestSummarizeLibraryStatus(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", sum)
 	}
 }
+
+func TestVerifiedBackupMustCoverEveryDigitalCopy(t *testing.T) {
+	copies := []DigitalCopy{{ID: "a"}, {ID: "b"}}
+	sets := []FileSet{
+		{ID: "a1", DigitalCopyID: "a", StorageLocationID: "nas", Role: RolePrimary, VerifyStatus: VerifyVerified},
+		{ID: "a2", DigitalCopyID: "a", StorageLocationID: "cold", Role: RoleBackup, VerifyStatus: VerifyVerified},
+		{ID: "b1", DigitalCopyID: "b", StorageLocationID: "nas", Role: RolePrimary, VerifyStatus: VerifyVerified},
+	}
+	files := map[string][]AssetFile{}
+	for _, fs := range sets {
+		files[fs.ID] = []AssetFile{{FileRole: FileRoleAudio, RelPath: "01.flac", SHA256: fs.DigitalCopyID, SizeBytes: 1}}
+	}
+	check := func(want bool) {
+		t.Helper()
+		st := DeriveItemStatus(core.CollectionItem{}, "", "", copies, sets, files, nil)
+		if (st.BackupStatus == BackupVerified) != want {
+			t.Fatalf("want verified=%v, got %s", want, st.BackupStatus)
+		}
+	}
+	check(false)
+	sets = append(sets, FileSet{ID: "b2", DigitalCopyID: "b", StorageLocationID: "cold", Role: RoleBackup, VerifyStatus: VerifyVerified})
+	files["b2"] = files["a1"]
+	check(false)
+	files["b2"] = files["b1"]
+	check(true)
+	sets[3].VerifyStatus = VerifyUnverified
+	check(false)
+	sets[3].VerifyStatus = VerifyVerified
+	sets[3].StorageLocationID = "nas"
+	check(false)
+}

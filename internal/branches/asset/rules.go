@@ -81,7 +81,7 @@ func ValidateAssetFile(f AssetFile) (AssetFile, error) {
 //   - "Not scanned / no files" is reported as not_recorded (never assumed unripped).
 //   - A single FLAC file set is single_copy_only (never treated as backed up).
 //   - Verified backup requires >= 2 distinct storage locations, at least one
-//     backup-role set or backup-kind location, and all participating copies verified.
+//     matching backup-role set per digital copy and all participating sets verified.
 func DeriveItemStatus(
 	item core.CollectionItem,
 	releaseTitle string,
@@ -109,7 +109,7 @@ func DeriveItemStatus(
 
 	distinctLocs := map[string]bool{}
 	verifiedLocs := map[string]bool{}
-	hasBackupLoc := false
+	byCopy := make(map[string][]FileSet)
 	hasFailed := false
 	hasAudio := false
 	hasPrimaryPlayable := false
@@ -137,9 +137,7 @@ func DeriveItemStatus(
 			if fs.VerifyStatus == VerifyVerified {
 				verifiedLocs[fs.StorageLocationID] = true
 			}
-			if fs.Role == RoleBackup || loc.Kind == LocationBackup {
-				hasBackupLoc = true
-			}
+			byCopy[fs.DigitalCopyID] = append(byCopy[fs.DigitalCopyID], fs)
 			if fs.Role == RolePrimary && fs.VerifyStatus != VerifyFailed && audioCount > 0 {
 				hasPrimaryPlayable = true
 			}
@@ -184,7 +182,7 @@ func DeriveItemStatus(
 		st.BackupStatus = BackupNoFiles
 	case len(distinctLocs) == 1:
 		st.BackupStatus = BackupSingleCopyOnly
-	case hasBackupLoc && len(verifiedLocs) >= 2 && len(verifiedLocs) == len(distinctLocs):
+	case allCopiesProtected(copies, byCopy, filesBySet):
 		st.BackupStatus = BackupVerified
 	default:
 		st.BackupStatus = BackupUnverified
@@ -222,4 +220,55 @@ func SummarizeLibraryStatus(statuses []ItemAssetStatus) LibraryAssetSummary {
 		}
 	}
 	return sum
+}
+
+// Never let two different rips, or two root labels on a single set, add up
+// to a verified backup. Physical device independence needs separate evidence.
+func allCopiesProtected(copies []DigitalCopy, byCopy map[string][]FileSet, files map[string][]AssetFile) bool {
+	if len(copies) == 0 || len(byCopy) != len(copies) {
+		return false
+	}
+	for _, c := range copies {
+		var primary FileSet
+		for _, set := range byCopy[c.ID] {
+			if set.VerifyStatus != VerifyVerified {
+				return false
+			}
+			if set.Role == RolePrimary {
+				if primary.ID != "" {
+					return false
+				}
+				primary = set
+			}
+		}
+		if primary.ID == "" || len(files[primary.ID]) == 0 {
+			return false
+		}
+		covered := false
+		for _, set := range byCopy[c.ID] {
+			if set.Role != RoleBackup || set.StorageLocationID == primary.StorageLocationID {
+				continue
+			}
+			indexed := make(map[string]AssetFile, len(files[set.ID]))
+			for _, f := range files[set.ID] {
+				indexed[f.RelPath] = f
+			}
+			match := true
+			for _, f := range files[primary.ID] {
+				b, ok := indexed[f.RelPath]
+				if !ok || f.SHA256 == "" || f.SizeBytes != b.SizeBytes || !strings.EqualFold(f.SHA256, b.SHA256) {
+					match = false
+					break
+				}
+			}
+			if match {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }
