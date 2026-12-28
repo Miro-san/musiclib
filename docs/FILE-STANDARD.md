@@ -86,7 +86,13 @@
   - `2` (`ExitUsage`)：参数/模板/配置错误
   - `3` (`ExitNeedsReview`)：`doctor --strict` 下存在 `needs_decision` 或 `warn`；`tidy` 存在未决阻断项
   - `4` (`ExitValidation`)：发现红灯（`H-101`/`H-107`）、越界路径、Verify 失败、目标已存在或不支持原子不覆盖落位
-  - `5` (`ExitRuntime`)：运行时 IO、外部工具崩溃或 SQLite 错误
+  - `5` (`ExitRuntime`)：运行时 IO、外部工具崩溃、SQLite 错误或启用查库时离线/超时不可用（`LOOKUP_OFFLINE`，直接拦住不降级）
+
+### 6.1 外部查库与离线策略
+
+- 只读外部查库位于 `internal/adapters/lookup`（主力 Apple Music / iTunes Search & Lookup），受 `TestAdapterImportBoundaries` 约束；只输出建议值与证据摘要，绝不自动改文件、确认版次或入库（K1/K3/K5）。
+- 内置限速（默认间隔 4 s，≤ 15 req/min）与 `429`/`5xx` 退避重试；缓存为独立本地 JSON 文件目录（默认系统缓存目录 `musiclib/lookup/`，TTL 7 天），**绝不写入 SQLite 账本**。
+- **离线直接拦住（[DECISIONS.md](DECISIONS.md) #20）**：启用 `--lookup` 时，若缓存未命中且网络离线、超时或查库服务不可用，直接 fail-closed 报错拦住（错误码 `LOOKUP_OFFLINE`，退出码 `5`），不做离线手填静默降级；纯本地文件体检请使用不带 `--lookup` 的 `doctor`。
 
 ## 7. 暂存、落位、Verify 与已处理指纹（写入阶段契约）
 

@@ -17,6 +17,7 @@ import (
 	"github.com/Miro-san/musiclib/internal/adapters/ffmpeg"
 	"github.com/Miro-san/musiclib/internal/adapters/ffprobe"
 	"github.com/Miro-san/musiclib/internal/adapters/localfs"
+	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/adapters/rawmeta"
 	"github.com/Miro-san/musiclib/internal/branches/archive"
 	"github.com/Miro-san/musiclib/internal/core"
@@ -39,15 +40,26 @@ var doctorCoverNames = map[string]bool{
 	"front.jpg": true, "front.jpeg": true, "front.png": true,
 }
 
+// albumLookupClient is the read-only external lookup interface used by doctor.
+type albumLookupClient interface {
+	LookupAlbum(ctx context.Context, q lookup.Query) (lookup.Result, error)
+}
+
+var newLookupClient = func(cacheDir string) (albumLookupClient, error) {
+	return lookup.NewAppleClient(lookup.Options{CacheDir: cacheDir})
+}
+
 // DoctorOptions are the CLI flags for `musiclib doctor`.
 type DoctorOptions struct {
-	Dir         string
-	RootID      string
-	JSON        bool
-	Verbose     bool
-	Strict      bool
-	SkipDecode  bool
-	SkipQuality bool
+	Dir            string
+	RootID         string
+	JSON           bool
+	Verbose        bool
+	Strict         bool
+	SkipDecode     bool
+	SkipQuality    bool
+	Lookup         bool
+	LookupCacheDir string
 }
 
 func parseDoctorFlags(args []string, stderr io.Writer) (DoctorOptions, error) {
@@ -61,6 +73,8 @@ func parseDoctorFlags(args []string, stderr io.Writer) (DoctorOptions, error) {
 	fs.BoolVar(&o.Strict, "strict", false, "exit 3 when warnings or needs_decision items remain")
 	fs.BoolVar(&o.SkipDecode, "skip-decode", false, "skip full ffmpeg decode check (faster metadata-only inspection)")
 	fs.BoolVar(&o.SkipQuality, "skip-quality", false, "skip lossless authenticity / spectral cutoff analysis")
+	fs.BoolVar(&o.Lookup, "lookup", false, "query Apple Music/iTunes read-only for metadata suggestions (fails closed if offline)")
+	fs.StringVar(&o.LookupCacheDir, "lookup-cache-dir", "", "standalone lookup cache directory (never inside SQLite)")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}
@@ -123,9 +137,43 @@ func RunDoctor(args []string, stdout, stderr io.Writer) int {
 
 	toolVersions := ffmpeg.Preflight(ctx, prober.Binary(), ffmpegBin)
 
-	rootJunk, rootErrors, albumInputs, err := scanDoctorTarget(ctx, opts, prober, runner)
+	rootJunk, rootErrors, albumInputs, albumQueries, err := scanDoctorTarget(ctx, opts, prober, runner)
 	if err != nil {
 		return writeCLIError(stderr, opts.JSON, "SCAN_FAILED", err.Error(), "", ExitRuntime)
+	}
+
+	if opts.Lookup {
+		lkClient, lerr := newLookupClient(opts.LookupCacheDir)
+		if lerr != nil {
+			return writeCLIError(stderr, opts.JSON, "LOOKUP_INIT_FAILED", lerr.Error(), "检查 --lookup-cache-dir 或系统缓存目录权限", ExitRuntime)
+		}
+		for i := range albumInputs {
+			res, qerr := lkClient.LookupAlbum(ctx, albumQueries[i])
+			if qerr != nil {
+				if errors.Is(qerr, lookup.ErrOfflineOrUnavailable) {
+					return writeCLIError(stderr, opts.JSON, "LOOKUP_OFFLINE",
+						"外部查库不可用（网络离线或超时），已拦住不降级: "+qerr.Error(),
+						"请检查网络连接后重试；仅做纯本地文件体检请去掉 --lookup", ExitRuntime)
+				}
+				return writeCLIError(stderr, opts.JSON, "LOOKUP_FAILED", qerr.Error(), "", ExitRuntime)
+			}
+			sug := &hygiene.LookupSuggestion{
+				Provider:       res.Provider,
+				Status:         res.Status,
+				FromCache:      res.FromCache,
+				CandidateCount: len(res.Candidates),
+				EvidenceJSON:   res.EvidenceJSON,
+			}
+			if res.Best != nil {
+				sug.ArtistName = res.Best.ArtistName
+				sug.AlbumName = res.Best.CollectionName
+				sug.ReleaseYear = res.Best.ReleaseYear
+				sug.TrackCount = res.Best.TrackCount
+				sug.CollectionID = res.Best.CollectionID
+				sug.Country = res.Best.Country
+			}
+			albumInputs[i].Lookup = sug
+		}
 	}
 
 	cfg := hygiene.DefaultConfig()
@@ -159,10 +207,10 @@ func RunDoctor(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.Prober, runner *ffmpeg.Runner) (rootJunk []string, rootErrors []hygiene.Finding, albums []hygiene.AlbumInput, err error) {
+func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.Prober, runner *ffmpeg.Runner) (rootJunk []string, rootErrors []hygiene.Finding, albums []hygiene.AlbumInput, queries []lookup.Query, err error) {
 	entries, err := os.ReadDir(opts.Dir)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("read directory %q: %w", opts.Dir, err)
+		return nil, nil, nil, nil, fmt.Errorf("read directory %q: %w", opts.Dir, err)
 	}
 	hasDirectAudio := false
 	for _, e := range entries {
@@ -172,11 +220,11 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 		}
 	}
 	if hasDirectAudio {
-		alb, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode, opts.SkipQuality)
+		alb, q, aerr := scanDoctorAlbum(ctx, opts.Dir, opts.RootID, filepath.Base(filepath.Clean(opts.Dir)), prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
-			return nil, nil, nil, aerr
+			return nil, nil, nil, nil, aerr
 		}
-		return nil, nil, []hygiene.AlbumInput{alb}, nil
+		return nil, nil, []hygiene.AlbumInput{alb}, []lookup.Query{q}, nil
 	}
 
 	var subDirs []string
@@ -203,23 +251,28 @@ func scanDoctorTarget(ctx context.Context, opts DoctorOptions, prober *ffprobe.P
 	}
 	sort.Strings(subDirs)
 	for _, sub := range subDirs {
-		alb, aerr := scanDoctorAlbum(ctx, filepath.Join(opts.Dir, sub), opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
+		alb, q, aerr := scanDoctorAlbum(ctx, filepath.Join(opts.Dir, sub), opts.RootID, sub, prober, runner, opts.SkipDecode, opts.SkipQuality)
 		if aerr != nil {
-			return nil, nil, nil, aerr
+			return nil, nil, nil, nil, aerr
 		}
 		albums = append(albums, alb)
+		queries = append(queries, q)
 	}
-	return rootJunk, rootErrors, albums, nil
+	return rootJunk, rootErrors, albums, queries, nil
 }
 
-func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *ffprobe.Prober, runner *ffmpeg.Runner, skipDecode, skipQuality bool) (hygiene.AlbumInput, error) {
+func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *ffprobe.Prober, runner *ffmpeg.Runner, skipDecode, skipQuality bool) (hygiene.AlbumInput, lookup.Query, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return hygiene.AlbumInput{}, fmt.Errorf("read album %q: %w", dir, err)
+		return hygiene.AlbumInput{}, lookup.Query{}, fmt.Errorf("read album %q: %w", dir, err)
 	}
 	alb := hygiene.AlbumInput{
 		AlbumRef: hygiene.LogicalRef{RootID: rootID, RelPath: path.Clean(filepath.ToSlash(relAlbum))},
 	}
+	var itunesAlbumID string
+	albumCounts := map[string]int{}
+	albumArtistCounts := map[string]int{}
+	artistCounts := map[string]int{}
 
 	for _, e := range entries {
 		name := e.Name()
@@ -270,7 +323,7 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		// Audio track: read-only hash + ffprobe + rawmeta + optional decode/flac check.
 		sha, herr := localfs.HashFile(full)
 		if herr != nil {
-			return hygiene.AlbumInput{}, fmt.Errorf("hash %q: %w", full, herr)
+			return hygiene.AlbumInput{}, lookup.Query{}, fmt.Errorf("hash %q: %w", full, herr)
 		}
 		tr := hygiene.TrackInput{
 			FileName:  name,
@@ -285,6 +338,23 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			tr.ProbeError = perr.Error()
 		} else {
 			tr.Tags = core.NormalizeTags(res.RawTags)
+			if v := strings.TrimSpace(tr.Tags.Album); v != "" {
+				albumCounts[v]++
+			}
+			if v := strings.TrimSpace(tr.Tags.AlbumArtist); v != "" {
+				albumArtistCounts[v]++
+			}
+			if v := strings.TrimSpace(tr.Tags.Artist); v != "" {
+				artistCounts[v]++
+			}
+			if itunesAlbumID == "" {
+				for k, v := range res.RawTags {
+					if strings.EqualFold(strings.TrimSpace(k), "itunesalbumid") && strings.TrimSpace(v) != "" {
+						itunesAlbumID = strings.TrimSpace(v)
+						break
+					}
+				}
+			}
 		}
 
 		rm, rerr := rawmeta.ReadFile(full)
@@ -350,7 +420,32 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 		alb.Tracks = append(alb.Tracks, tr)
 	}
-	return alb, nil
+	artistQ := topCountKey(albumArtistCounts)
+	if artistQ == "" {
+		artistQ = topCountKey(artistCounts)
+	}
+	q := lookup.Query{
+		Album:         topCountKey(albumCounts),
+		Artist:        artistQ,
+		TrackCount:    len(alb.Tracks),
+		ITunesAlbumID: itunesAlbumID,
+	}
+	if q.Album == "" {
+		q.Album = filepath.Base(filepath.Clean(dir))
+	}
+	return alb, q, nil
+}
+
+func topCountKey(m map[string]int) string {
+	bestKey := ""
+	bestN := 0
+	for k, n := range m {
+		if n > bestN || (n == bestN && (bestKey == "" || k < bestKey)) {
+			bestKey = k
+			bestN = n
+		}
+	}
+	return bestKey
 }
 
 // verifyFLACBitPerfect checks whether a FLAC file with a decode or flac -t
@@ -411,6 +506,25 @@ func RenderDoctorReport(rep hygiene.Report, verbose bool) string {
 		fmt.Fprintf(&b, "\n━━━ %s（%d 首）\n", CleanText(label), alb.TrackCount)
 		if verbose {
 			fmt.Fprintf(&b, "  fingerprint: %s\n", alb.AlbumFingerprint)
+		}
+		if alb.Lookup != nil {
+			switch alb.Lookup.Status {
+			case lookup.StatusUnique:
+				yr := "未知"
+				if alb.Lookup.ReleaseYear > 0 {
+					yr = fmt.Sprintf("%d", alb.Lookup.ReleaseYear)
+				}
+				fmt.Fprintf(&b, "  ◇ Apple 参考: %s — %s（%s，%d 首）\n",
+					CleanText(alb.Lookup.ArtistName), CleanText(alb.Lookup.AlbumName), yr, alb.Lookup.TrackCount)
+				if verbose {
+					fmt.Fprintf(&b, "      lookup: id=%d country=%s from_cache=%v\n",
+						alb.Lookup.CollectionID, alb.Lookup.Country, alb.Lookup.FromCache)
+				}
+			case lookup.StatusAmbiguous:
+				fmt.Fprintf(&b, "  ◇ Apple 参考: 命中 %d 个候选版本，需人工确认\n", alb.Lookup.CandidateCount)
+			case lookup.StatusNotFound:
+				fmt.Fprintf(&b, "  ◇ Apple 参考: 未找到匹配专辑\n")
+			}
 		}
 		if len(alb.Findings) == 0 {
 			fmt.Fprintf(&b, "  · 全绿，无需处理\n")

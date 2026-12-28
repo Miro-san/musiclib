@@ -142,12 +142,29 @@ type EntryInput struct {
 	SizeBytes int64
 }
 
+// LookupSuggestion holds read-only external metadata suggestions attached by
+// app orchestration (internal/hygiene itself never performs network IO).
+type LookupSuggestion struct {
+	Provider       string `json:"provider"`
+	Status         string `json:"status"` // unique | ambiguous | not_found
+	ArtistName     string `json:"artist_name,omitempty"`
+	AlbumName      string `json:"album_name,omitempty"`
+	ReleaseYear    int    `json:"release_year,omitempty"`
+	TrackCount     int    `json:"track_count,omitempty"`
+	CollectionID   int64  `json:"collection_id,omitempty"`
+	Country        string `json:"country,omitempty"`
+	FromCache      bool   `json:"from_cache,omitempty"`
+	CandidateCount int    `json:"candidate_count,omitempty"`
+	EvidenceJSON   string `json:"evidence_json,omitempty"`
+}
+
 // AlbumInput is the pure snapshot of one album directory.
 type AlbumInput struct {
 	AlbumRef LogicalRef
 	Tracks   []TrackInput
 	Covers   []CoverFileInput
 	Entries  []EntryInput
+	Lookup   *LookupSuggestion
 }
 
 // Finding is one actionable diagnostic produced by a hygiene rule.
@@ -163,10 +180,11 @@ type Finding struct {
 
 // AlbumReport holds the findings for one evaluated album.
 type AlbumReport struct {
-	AlbumRef         LogicalRef `json:"album_ref"`
-	AlbumFingerprint string     `json:"album_fingerprint"`
-	TrackCount       int        `json:"track_count"`
-	Findings         []Finding  `json:"findings"`
+	AlbumRef         LogicalRef        `json:"album_ref"`
+	AlbumFingerprint string            `json:"album_fingerprint"`
+	TrackCount       int               `json:"track_count"`
+	Lookup           *LookupSuggestion `json:"lookup,omitempty"`
+	Findings         []Finding         `json:"findings"`
 }
 
 // ReportSummary aggregates counts across root and album findings.

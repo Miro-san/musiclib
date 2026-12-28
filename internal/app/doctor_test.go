@@ -8,14 +8,17 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Miro-san/musiclib/internal/adapters/ffmpeg"
+	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/hygiene"
 )
 
@@ -280,5 +283,110 @@ func TestRunDoctorReadOnlySyntheticSuite(t *testing.T) {
 	stderr.Reset()
 	if code := RunDoctor([]string{"--strict", fakeDir}, &stdout, &stderr); code != ExitNeedsReview {
 		t.Fatalf("RunDoctor(--strict fake lossless) exit=%d, want %d", code, ExitNeedsReview)
+	}
+}
+
+type docRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f docRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRunDoctorLookupSuccessAndOfflineFailClosed(t *testing.T) {
+	runner, err := ffmpeg.NewDefault()
+	if err != nil {
+		t.Skipf("ffmpeg unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	genSyntheticAudio(t, runner.Binary(), filepath.Join(dir, "01.flac"), map[string]string{
+		"title": "她说", "artist": "林俊杰", "album": "她说", "track": "1/1",
+	})
+
+	rtOK := docRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{
+				"resultCount": 1,
+				"results": [{
+					"wrapperType": "collection",
+					"collectionId": 987654,
+					"collectionName": "她说",
+					"artistName": "林俊杰",
+					"releaseDate": "2010-12-08T08:00:00Z",
+					"trackCount": 14,
+					"country": "TWN"
+				}]
+			}`)),
+		}, nil
+	})
+
+	origFactory := newLookupClient
+	defer func() { newLookupClient = origFactory }()
+	cacheDir := t.TempDir()
+	newLookupClient = func(cd string) (albumLookupClient, error) {
+		return lookup.NewAppleClient(lookup.Options{
+			BaseURL:     "https://apple.test",
+			CacheDir:    cacheDir,
+			HTTPClient:  &http.Client{Transport: rtOK},
+			MinInterval: -1,
+			RetryBase:   -1,
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := RunDoctor([]string{"--lookup", "--skip-decode", "--skip-quality", dir}, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("RunDoctor --lookup exit=%d stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if reSHA256Hex.MatchString(out) || reUUIDv4.MatchString(out) {
+		t.Fatalf("lookup text output leaked hash/UUID:\n%s", out)
+	}
+	if !strings.Contains(out, "建议值：专辑艺人=林俊杰  年份=2010") || !strings.Contains(out, "本地 1 首 vs Apple 参考 14 首") {
+		t.Fatalf("lookup suggestions missing from output:\n%s", out)
+	}
+
+	// JSON output carries lookup payload.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--lookup", "--json", "--skip-decode", "--skip-quality", dir}, &stdout, &stderr); code != ExitOK {
+		t.Fatalf("RunDoctor --lookup --json exit=%d stderr=%s", code, stderr.String())
+	}
+	var rep hygiene.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal lookup json: %v", err)
+	}
+	if rep.Albums[0].Lookup == nil || rep.Albums[0].Lookup.ReleaseYear != 2010 || !rep.Albums[0].Lookup.FromCache {
+		t.Fatalf("unexpected lookup field in json: %+v", rep.Albums[0].Lookup)
+	}
+
+	// Offline fail-closed (DECISIONS #20): network error -> ExitRuntime (5) + LOOKUP_OFFLINE.
+	rtOffline := docRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, io.EOF
+	})
+	newLookupClient = func(cd string) (albumLookupClient, error) {
+		return lookup.NewAppleClient(lookup.Options{
+			BaseURL:     "https://apple.test",
+			CacheDir:    t.TempDir(),
+			MinInterval: -1,
+			RetryBase:   time.Millisecond,
+			MaxRetries:  1,
+			HTTPClient:  &http.Client{Transport: rtOffline},
+		})
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--lookup", "--skip-decode", "--skip-quality", dir}, &stdout, &stderr); code != ExitRuntime {
+		t.Fatalf("offline lookup exit=%d, want %d (err=%s)", code, ExitRuntime, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "LOOKUP_OFFLINE") {
+		t.Fatalf("expected LOOKUP_OFFLINE error code, got stderr=%q", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunDoctor([]string{"--lookup", "--json", "--skip-decode", "--skip-quality", dir}, &stdout, &stderr); code != ExitRuntime {
+		t.Fatalf("offline lookup --json exit=%d, want %d", code, ExitRuntime)
+	}
+	if !strings.Contains(stderr.String(), `"code": "LOOKUP_OFFLINE"`) {
+		t.Fatalf("expected JSON LOOKUP_OFFLINE, got stderr=%q", stderr.String())
 	}
 }

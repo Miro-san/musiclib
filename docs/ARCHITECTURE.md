@@ -32,7 +32,7 @@ flowchart TD
 | `internal/storage` | SQLite：迁移、事务、幂等 `RunIdempotent`、备份/恢复、只读查询、结构约束（FK / CHECK / 追加式触发器） | 自行裁决业务规则（业务语义必须在 core 有规则与测试） |
 | `internal/app` | 内核应用服务（组合 core 规则 + storage）；`doctor` 只读体检编排；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe / ffmpeg |
 | `internal/branches/<name>` | 分支的编排与规则；分支自有表的读写（已建 `internal/branches/archive`）；允许调用 `internal/core` 与 `internal/adapters`（例如归档分支复用 `localfs.CanonicalTargetPath`） | 直接写内核表或 import `internal/storage` / `database/sql` / `modernc.org/sqlite` |
-| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）、`rawmeta`（纯 Go 只读 MP4/FLAC/MP3 容器与封面解析）、`ffmpeg`（只读解码验错、PCM 哈希、Preflight、`flac -t`）；未来外部数据源 | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / SQL 包 |
+| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核）、`ffprobe`（只读探测）、`rawmeta`（纯 Go 只读 MP4/FLAC/MP3 容器与封面解析）、`ffmpeg`（只读解码验错、PCM 哈希、Preflight、`flac -t`、音质检测）、`lookup`（Apple iTunes 只读查库、内置限速、独立本地文件缓存，绝不写 SQLite） | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / `internal/hygiene` / SQL 包 |
 | `internal/architecture` | 依赖门禁与纯度测试 | — |
 
 **依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：

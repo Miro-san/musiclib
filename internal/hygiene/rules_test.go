@@ -175,6 +175,32 @@ func TestSuspectQualityRuleH108(t *testing.T) {
 	}
 }
 
+func TestLookupSuggestionEnrichesH103AndH102(t *testing.T) {
+	alb := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "SheSays"},
+		Tracks: []TrackInput{
+			{
+				FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "a",
+				Tags: core.Tags{Title: "她说", Artist: "林俊杰", Album: "她说", Track: "1", TrackTotal: "1"},
+			},
+		},
+		Lookup: &LookupSuggestion{
+			Provider: "apple", Status: "unique", ArtistName: "林俊杰", AlbumName: "她说 概念自选辑",
+			ReleaseYear: 2010, TrackCount: 14, CollectionID: 42,
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{alb}, DefaultConfig(), nil, "2026-12-28T00:00:00Z")
+	fs := rep.Albums[0].Findings
+	f103, ok := hasRule(fs, RuleMissingMetadata)
+	if !ok || !strings.Contains(f103.MessageUser, "建议值：专辑艺人=林俊杰  年份=2010") || f103.SuggestedFix["year"] != "2010" {
+		t.Fatalf("H-103 not enriched with lookup suggestion: %+v", f103)
+	}
+	f102, ok := hasRule(fs, RuleTrackSequenceGap)
+	if !ok || !strings.Contains(f102.MessageUser, "本地 1 首 vs Apple 参考 14 首") {
+		t.Fatalf("H-102 official track count mismatch missing: %+v", fs)
+	}
+}
+
 func TestAlbumFingerprintSensitiveToChanges(t *testing.T) {
 	base := []TrackInput{
 		{FileName: "01.flac", RelPath: "01.flac", SizeBytes: 100, SHA256: "aaa"},

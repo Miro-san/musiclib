@@ -356,7 +356,18 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 	// Track sequence, totals (H-003, H-102) and metadata checks (H-103, H-104).
 	if len(tracks) > 0 {
 		findings = append(findings, evaluateTrackSequence(tracks)...)
-		findings = append(findings, evaluateMetadata(tracks)...)
+		findings = append(findings, evaluateMetadata(tracks, alb.Lookup)...)
+	}
+
+	// External official track count comparison (H-102, read-only suggestion).
+	if alb.Lookup != nil && alb.Lookup.Status == "unique" && alb.Lookup.TrackCount > 0 && alb.Lookup.TrackCount != len(tracks) {
+		findings = append(findings, Finding{
+			RuleID:      RuleTrackSequenceGap,
+			Severity:    SeverityWarn,
+			AutoFix:     false,
+			MessageUser: fmt.Sprintf("疑似曲目数不符：本地 %d 首 vs Apple 参考 %d 首（%s），请核对是否缺歌或版次不同", len(tracks), alb.Lookup.TrackCount, alb.Lookup.AlbumName),
+			DetailTech:  fmt.Sprintf("provider=%s collection_id=%d local=%d official=%d", alb.Lookup.Provider, alb.Lookup.CollectionID, len(tracks), alb.Lookup.TrackCount),
+		})
 	}
 
 	// Non-audio, non-cover entries: H-001, H-008, H-009, H-105, H-106, H-107.
@@ -367,6 +378,7 @@ func evaluateAlbum(alb AlbumInput, cfg Config) AlbumReport {
 		AlbumRef:         alb.AlbumRef,
 		AlbumFingerprint: ComputeAlbumFingerprint(tracks),
 		TrackCount:       len(tracks),
+		Lookup:           alb.Lookup,
 		Findings:         findings,
 	}
 }
@@ -558,7 +570,7 @@ func effectiveNumbers(tr TrackInput) (disc, discTot, track, trackTot int) {
 	return disc, discTot, track, trackTot
 }
 
-func evaluateMetadata(tracks []TrackInput) []Finding {
+func evaluateMetadata(tracks []TrackInput, lk *LookupSuggestion) []Finding {
 	var findings []Finding
 	albumSet := map[string]bool{}
 	dateSet := map[string]bool{}
@@ -602,19 +614,39 @@ func evaluateMetadata(tracks []TrackInput) []Finding {
 	}
 	if len(albumMissing) > 0 {
 		var hint string
-		if len(aaSet) == 0 && len(artistSet) == 1 {
+		var suggested map[string]string
+		switch {
+		case lk != nil && lk.Status == "unique":
+			var parts []string
+			suggested = map[string]string{"source": lk.Provider}
+			if len(aaSet) == 0 && lk.ArtistName != "" {
+				parts = append(parts, "专辑艺人="+lk.ArtistName)
+				suggested["album_artist"] = lk.ArtistName
+			}
+			if len(dateSet) == 0 && lk.ReleaseYear > 0 {
+				y := strconv.Itoa(lk.ReleaseYear)
+				parts = append(parts, "年份="+y)
+				suggested["year"] = y
+			}
+			if len(parts) > 0 {
+				hint = fmt.Sprintf(" → 建议值：%s（来源：Apple，待确认版次）", strings.Join(parts, "  "))
+			}
+		case lk != nil && lk.Status == "ambiguous":
+			hint = fmt.Sprintf("（Apple 命中 %d 个候选版本，需人工确认）", lk.CandidateCount)
+		case len(aaSet) == 0 && len(artistSet) == 1:
 			for a := range artistSet {
 				hint = fmt.Sprintf("（可参考单曲歌手: %s）", a)
 			}
-		} else if len(aaSet) == 0 && len(artistSet) > 1 {
+		case len(aaSet) == 0 && len(artistSet) > 1:
 			hint = "（存在多位歌手，可能是合辑 Various Artists）"
 		}
 		findings = append(findings, Finding{
-			RuleID:      RuleMissingMetadata,
-			Severity:    SeverityWarn,
-			AutoFix:     false,
-			MessageUser: fmt.Sprintf("缺少%s%s", strings.Join(albumMissing, "和"), hint),
-			DetailTech:  "missing_album_fields=" + strings.Join(albumMissing, ","),
+			RuleID:       RuleMissingMetadata,
+			Severity:     SeverityWarn,
+			AutoFix:      false,
+			MessageUser:  fmt.Sprintf("缺少%s%s", strings.Join(albumMissing, "和"), hint),
+			DetailTech:   "missing_album_fields=" + strings.Join(albumMissing, ","),
+			SuggestedFix: suggested,
 		})
 	}
 	if len(missingTitle) > 0 {
