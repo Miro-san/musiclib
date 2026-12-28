@@ -1,0 +1,411 @@
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ChevronDown, ChevronLeft, ChevronUp, Pin } from "lucide-react";
+import { collectionApi } from "../api/collectionApi";
+import { CoverImage } from "../components/CoverImage";
+import { CopyDetail, DatasetMode, TraceSource } from "../types/collection";
+
+const TRACE_SOURCE_LABEL: Record<TraceSource, string> = {
+  user_note: "用户记录",
+  system_fact: "系统事实",
+  pending_import: "待确认",
+};
+
+/**
+ * 藏品册页（P0 只读验证版）：
+ * 完整方封面 + 古典/流行自适应标题 + 编号与存放位置 + 个人题签/手记
+ * + 时间痕迹（带来源标注）+ 来历与版次证据 + 同版复本 + 数字化衍生状态 + 默认折叠曲目表
+ */
+export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+
+  const [detail, setDetail] = useState<CopyDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [tracksOpen, setTracksOpen] = useState(false);
+  const [pinnedNotice, setPinnedNotice] = useState("");
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    setLoading(true);
+    setTracksOpen(false);
+    setPinnedNotice("");
+    collectionApi.getCopy(id, mode).then((res) => {
+      if (!cancelled) {
+        setDetail(res);
+        setLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, mode]);
+
+  const handleGoBack = () => {
+    if (window.history.length > 1) navigate(-1);
+    else navigate("/");
+  };
+
+  const handlePinToDesk = async () => {
+    if (!detail) return;
+    await collectionApi.pinDeskCopy(detail.copy.id);
+    setPinnedNotice("已放到案头（仅当前会话）。");
+  };
+
+  if (loading) {
+    return (
+      <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+        正在打开藏品册页…
+      </div>
+    );
+  }
+
+  if (!detail) {
+    return (
+      <div className="py-12 space-y-3">
+        <p className="font-serif text-base text-[var(--ink)]">
+          未找到这张藏品的记录。
+        </p>
+        <button
+          type="button"
+          onClick={handleGoBack}
+          className="text-xs text-[var(--ink)] underline underline-offset-4"
+        >
+          返回上一页
+        </button>
+      </div>
+    );
+  }
+
+  const { copy, release, work, siblingCopies, otherReleases, traces } = detail;
+  const isClassical = work.repertoire === "classical" && Boolean(work.classical);
+  const isPending = release.status === "pending_confirmation";
+  const isDigital = copy.kind === "digital";
+
+  return (
+    <div className="space-y-8">
+      <div className="flex items-center justify-between gap-4">
+        <button
+          type="button"
+          onClick={handleGoBack}
+          className="inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>返回</span>
+        </button>
+
+        <div className="flex items-center gap-3 text-xs">
+          {pinnedNotice && (
+            <span aria-live="polite" className="text-[var(--ink-muted)]">
+              {pinnedNotice}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={handlePinToDesk}
+            className="inline-flex items-center gap-1 border border-[var(--hairline-strong)] px-2.5 py-1 text-xs text-[var(--ink)] hover:border-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            <Pin className="h-3 w-3" aria-hidden="true" />
+            <span>放到案头</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-10 lg:grid-cols-12 items-start">
+        {/* 左栏：完整方封面 */}
+        <div className="lg:col-span-5 lg:sticky lg:top-20">
+          <div className="border border-[var(--hairline)]">
+            <CoverImage
+              coverUrl={release.coverUrl}
+              title={isClassical ? work.classical!.workTitle : work.title}
+              subtitle={isClassical ? work.classical!.composer : work.artist}
+              priority
+            />
+          </div>
+          <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] text-[var(--ink-muted)]">
+            <span translate="no">{copy.inventoryNo}</span>
+            <span>
+              {isDigital
+                ? "独立数字藏品（无物理柜位）"
+                : copy.location
+                ? `${copy.location.shelf} #${copy.location.slot}`
+                : "未分配柜位"}
+            </span>
+          </div>
+        </div>
+
+        {/* 右栏：册页档案 */}
+        <div className="lg:col-span-7 min-w-0 space-y-8">
+          {/* 标题区（古典/流行自适应） */}
+          <header className="space-y-1.5">
+            {isClassical && (
+              <p className="text-xs font-medium tracking-wide text-[var(--ink-secondary)]">
+                {work.classical!.composer}
+              </p>
+            )}
+            <h1 className="font-serif text-2xl sm:text-3xl font-medium leading-tight text-[var(--ink)] break-words">
+              {isClassical ? work.classical!.workTitle : work.title}
+              {isClassical && work.classical!.catalogueNo && (
+                <span className="ml-2 font-mono text-base font-normal text-[var(--ink-secondary)]">
+                  {work.classical!.catalogueNo}
+                </span>
+              )}
+            </h1>
+            <p className="text-sm text-[var(--ink-secondary)] break-words">
+              {isClassical
+                ? `${work.classical!.performer}${
+                    work.classical!.recordingYear
+                      ? ` · ${work.classical!.recordingYear} 年录音`
+                      : ""
+                  }`
+                : `${work.artist} · ${work.year}`}
+            </p>
+          </header>
+
+          {/* 题签与手记 */}
+          {(copy.inscription || copy.note) && (
+            <section className="space-y-2 border-t border-[var(--hairline)] pt-6">
+              <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+                题签与手记
+              </h2>
+              {copy.inscription && (
+                <p className="font-serif text-sm leading-relaxed text-[var(--ink)] break-words">
+                  “{copy.inscription}”
+                </p>
+              )}
+              {copy.note && (
+                <p className="text-sm leading-relaxed text-[var(--ink-secondary)] break-words">
+                  {copy.note}
+                </p>
+              )}
+            </section>
+          )}
+
+          {/* 来历与版次证据 */}
+          <section className="space-y-4 border-t border-[var(--hairline)] pt-6">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+                来历与版次证据
+              </h2>
+              <span className="font-mono text-xs text-[var(--ink-muted)]">
+                {isPending ? "待确认版次" : "已确认版次"}
+              </span>
+            </div>
+
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3">
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">形态</dt>
+                <dd className="mt-0.5 font-mono text-[var(--ink)]">
+                  {isDigital ? "独立数字" : release.format}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">厂牌</dt>
+                <dd className="mt-0.5 text-[var(--ink)] break-words">
+                  {release.label}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">目录号</dt>
+                <dd className="mt-0.5 font-mono text-[var(--ink)] break-all">
+                  {release.catalogNo}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">发行年份</dt>
+                <dd className="mt-0.5 font-mono text-[var(--ink)]">
+                  {release.releaseYear} · {release.country}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">入藏日期</dt>
+                <dd className="mt-0.5 font-mono text-[var(--ink)]">
+                  {copy.acquiredAt}
+                </dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-xs text-[var(--ink-muted)]">来源</dt>
+                <dd className="mt-0.5 text-[var(--ink)] break-words">
+                  {copy.source}
+                </dd>
+              </div>
+            </dl>
+
+            {release.editionDetail && (
+              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                {release.editionDetail}
+              </p>
+            )}
+          </section>
+
+          {/* 同版复本与同作品其他版本 */}
+          {(siblingCopies.length > 0 || otherReleases.length > 0) && (
+            <section className="space-y-3 border-t border-[var(--hairline)] pt-6 text-xs">
+              <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+                同版复本与其他版本
+              </h2>
+
+              {siblingCopies.length > 0 && (
+                <div className="space-y-1">
+                  <p className="text-[var(--ink-muted)]">完全同版本另藏：</p>
+                  <div className="flex flex-wrap gap-3">
+                    {siblingCopies.map((sib) => (
+                      <Link
+                        key={sib.id}
+                        to={`/copy/${sib.id}`}
+                        className="font-mono text-[var(--ink)] underline underline-offset-4 hover:opacity-75"
+                      >
+                        {sib.inventoryNo}
+                        {sib.location
+                          ? `（${sib.location.shelf} #${sib.location.slot}）`
+                          : "（独立数字）"}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {otherReleases.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  <p className="text-[var(--ink-muted)]">同一作品的其他已藏版本：</p>
+                  <ul className="divide-y divide-[var(--hairline)]">
+                    {otherReleases.map(({ release: rel, ownedCopies }) => (
+                      <li
+                        key={rel.id}
+                        className="flex items-center justify-between gap-3 py-2"
+                      >
+                        <span className="min-w-0 truncate text-[var(--ink-secondary)]">
+                          <span className="font-mono">{rel.format}</span> ·{" "}
+                          {rel.editionCue ?? `${rel.label} ${rel.catalogNo}`}
+                        </span>
+                        {ownedCopies[0] && (
+                          <Link
+                            to={`/copy/${ownedCopies[0].id}`}
+                            className="shrink-0 font-mono text-[var(--ink)] underline underline-offset-4 hover:opacity-75"
+                          >
+                            {ownedCopies[0].inventoryNo}
+                          </Link>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 数字化衍生状态（语气平静，不用警告色） */}
+          <section className="space-y-3 border-t border-[var(--hairline)] pt-6">
+            <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+              数字衍生与备份
+            </h2>
+            <dl className="grid grid-cols-2 gap-4 text-xs sm:grid-cols-3">
+              <div>
+                <dt className="text-[var(--ink-muted)]">
+                  {isDigital ? "资产规格" : "抓轨状态"}
+                </dt>
+                <dd className="mt-1 font-mono text-[var(--ink)]">
+                  {isDigital
+                    ? copy.digital?.codec ?? "已登记数字原档"
+                    : copy.digital?.ripped
+                    ? `已抓轨 · ${copy.digital.codec ?? "FLAC"}`
+                    : "待抓轨"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--ink-muted)]">备份状态</dt>
+                <dd className="mt-1 text-[var(--ink)]">
+                  {copy.digital?.backedUp ? "已备份" : "待备份"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--ink-muted)]">备份位置</dt>
+                <dd className="mt-1 text-[var(--ink-secondary)]">
+                  {copy.digital?.backupTarget ?? "—"}
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          {/* 时间痕迹（带明确来源标注） */}
+          {traces.length > 0 && (
+            <section className="space-y-3 border-t border-[var(--hairline)] pt-6">
+              <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+                时间痕迹
+              </h2>
+              <ul className="divide-y divide-[var(--hairline)] text-xs">
+                {traces.map((tr) => (
+                  <li key={tr.id} className="py-2.5 flex items-baseline justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="text-[var(--ink)] break-words">{tr.summary}</p>
+                      <p className="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                        来源：{TRACE_SOURCE_LABEL[tr.source]}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)]">
+                      {tr.date}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {/* 曲目（默认折叠，位于最下方） */}
+          {work.tracks && work.tracks.length > 0 && (
+            <section className="border-t border-[var(--hairline)] pt-6">
+              <button
+                type="button"
+                onClick={() => setTracksOpen((o) => !o)}
+                aria-expanded={tracksOpen}
+                className="flex w-full items-center justify-between text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <h2 className="font-serif text-base font-medium text-[var(--ink)]">
+                  曲目
+                  <span className="ml-2 font-mono text-xs font-normal text-[var(--ink-muted)]">
+                    {work.tracks.length} 首
+                  </span>
+                </h2>
+                {tracksOpen ? (
+                  <ChevronUp
+                    className="h-4 w-4 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ChevronDown
+                    className="h-4 w-4 text-[var(--ink-muted)]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {tracksOpen && (
+                <ol className="mt-4 divide-y divide-[var(--hairline)] text-sm">
+                  {work.tracks.map((tr) => (
+                    <li
+                      key={tr.no}
+                      className="flex items-baseline justify-between gap-4 py-2"
+                    >
+                      <div className="flex items-baseline gap-3 min-w-0">
+                        <span className="w-5 shrink-0 font-mono text-xs text-[var(--ink-muted)]">
+                          {String(tr.no).padStart(2, "0")}
+                        </span>
+                        <span className="font-serif text-[var(--ink)] break-words">
+                          {tr.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-xs text-[var(--ink-muted)]">
+                        {tr.duration}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
