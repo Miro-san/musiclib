@@ -68,7 +68,8 @@
 | `H-007` | `info` | 否 | 内嵌封面像素格式为 `yuvj444p`（仅提示，不标红） |
 | `H-008` | `info` | 是 | `.lrc` 同步歌词与对应音频同目录同基名归位 |
 | `H-009` | `info` | 是 | `.pdf`、扫描图、`.log`、非整轨 `.cue`、歌词 `.zip` 归拢至 `Booklet/` |
-| `H-010` | `warn` | 是 | FLAC 尾部存在非标准附加数据/水印（如 `QMCI`/`APETAGEX`），仅在解码原始 PCM MD5 与非零 `STREAMINFO` MD5 **100% 逐字节一致**时判定为可自动清理黄灯；否则一律红灯 `H-101` |
+| `H-010` | `warn` | 是 | FLAC 存在前置 `ID3v2` 或尾部非标准附加数据/水印（如 `QMCI`/`APETAGEX`/`LYRICS3`，扫描尾部 64 KiB），仅在解码原始 PCM MD5 与非零 `STREAMINFO` MD5 **100% 逐字节一致**时判定为可自动清理黄灯；否则一律红灯 `H-101` |
+| `H-011` | `warn` | 是 | 三级元数据垃圾分类命中的第 2 级已知垃圾标签（平台 DRM 水印、抓取编号、引流广告、抓轨署名、空值/NUL 占位），保护第 1 级核心/版权/回放增益标签及第 3 级未知自定义标签 |
 | `H-101` | `error` | 否 | 音频损坏 / 解码失败 / 假扩展名 / 容器异常 / `flac -t` 失败 |
 | `H-102` | `warn` | 否 | 疑似缺轨 / 曲目跳号 / 重复曲目号 / 与外部官方曲目数不符 |
 | `H-103` | `warn` | 否 | 缺失关键元数据（年份、专辑艺人、歌手、专辑名、曲名、曲目号） |
@@ -77,6 +78,7 @@
 | `H-106` | `warn` | 否 | 未知杂项文件 / 孤立 `.lrc` / 未预期嵌套子目录 |
 | `H-107` | `error` | 否 | 符号链接 / 越界路径 / 净化截断后文件名冲突 |
 | `H-108` | `warn` | 否 | 无损音质疑似异常：假无损频谱一刀切（`spectral_cutoff`）、22 kHz 以上无有效高频（可能是升频或原始录音高频有限，`upsampled_hires`）、或伪 24-bit（原始声道低 8 位全 0，`zero_padded_24bit`）；仅作黄灯提醒，不阻断 |
+| `H-109` | `warn` | 否 | MP4/M4A 含购买账号隐私原子（`apID`、`ownr`、`purd`、`xid `；**仅报告原子名，绝不读取或输出内容**）；`tidy plan` 可显式加 `--strip-privacy` 从暂存副本清理 |
 
 ## 6. `doctor/v1` 报告格式与退出码
 
@@ -90,9 +92,9 @@
 
 ### 6.1 外部查库与离线策略
 
-- 只读外部查库位于 `internal/adapters/lookup`（主力 Apple Music / iTunes Search & Lookup），受 `TestAdapterImportBoundaries` 约束；只输出建议值与证据摘要，绝不自动改文件、确认版次或入库（K1/K3/K5）。
-- 内置限速（默认间隔 4 s，≤ 15 req/min）与 `429`/`5xx` 退避重试；缓存为独立本地 JSON 文件目录（默认系统缓存目录 `musiclib/lookup/`，TTL 7 天），**绝不写入 SQLite 账本**。
-- **离线直接拦住（[DECISIONS.md](DECISIONS.md) #20）**：启用 `--lookup` 时，若缓存未命中且网络离线、超时或查库服务不可用，直接 fail-closed 报错拦住（错误码 `LOOKUP_OFFLINE`，退出码 `5`），不做离线手填静默降级；纯本地文件体检请使用不带 `--lookup` 的 `doctor`。
+- 只读外部查库位于 `internal/adapters/lookup`（主力 Apple Music / iTunes Search & Lookup，**仅在 `not_found` 时降级查询 MusicBrainz**），受 `TestAdapterImportBoundaries` 约束；只输出建议值与证据摘要，绝不自动改文件、确认版次或入库（K1/K3/K5）。
+- 内置限速（Apple 默认间隔 4 s，MusicBrainz ≥ 1.1 s）与 `429`/`5xx` 退避重试；缓存为独立本地 JSON 文件目录（默认系统缓存目录 `musiclib/lookup/`，TTL 7 天），**绝不写入 SQLite 账本**。
+- **离线直接拦住（[DECISIONS.md](DECISIONS.md) #20）**：启用 `--lookup` 时，若缓存未命中且任一查库源网络离线、超时或不可用，直接 fail-closed 报错拦住（错误码 `LOOKUP_OFFLINE`，退出码 `5`），不做离线手填静默降级；纯本地文件体检请使用不带 `--lookup` 的 `doctor`。
 
 ## 7. 暂存、落位、Verify 与已处理指纹（写入阶段契约）
 

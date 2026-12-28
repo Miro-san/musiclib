@@ -11,10 +11,10 @@
 | 能力 | 状态 |
 | --- | --- |
 | 内核账本（建库、登记/修改音乐人与发行版本、认领/修改/撤销/检索收藏件、版次确认、统计、备份恢复） | ✅ `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore`（K-1～K-6 已合入，含 `#33` #28/#30/#31 修复与目录号冲突 `--choose-reason` 约束） |
-| 归档分支：只读提案 + 体检 + 写入闭环 | ✅ `plan` / `apply`（零写入，含碟号越界拦截）、`doctor`（只读体检 `H-001`～`H-108`）、`tidy <plan\|apply\|resume>`（`#34` 唯一写入主线，含严格 WAL 恢复核验、多图保护、重名与伴随文件哈希拦截、`register_only` 补登记） |
+| 归档分支：只读提案 + 体检 + 写入闭环 | ✅ `plan` / `apply`（零写入，含碟号越界拦截）、`doctor`（只读体检 `H-001`～`H-011` / `H-101`～`H-109`，Apple → MusicBrainz 降级查库）、`tidy <plan\|apply\|resume>`（`#34` 唯一写入主线，含垃圾标签清理、`--strip-privacy`、严格 WAL 恢复核验、多图保护、重名与伴随文件哈希拦截、`register_only` 补登记） |
 | 数字资产与备份状态（B2） | ✅ `asset <location\|register\|backup-register\|verify\|status>`（schema v4，逐份拷贝核验、拒绝同目录/软硬链接别名、分开显示一致性/独立性/验证时间） |
 | 唱片墙前端原型（B3，`web/`） | 🚧 React + TypeScript + Vite P0 原型已单独摘取并通过构建与数据测试，待在 Gemini App 完成下一轮设计审定后接入只读 API |
-| 后续：移植 `#32` 独有能力、B3 只读 HTTP API（#27 门禁）、多图无损改写与 NAS 实机验收 | ⏳ 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
+| 后续：B3 只读 HTTP API（#27 门禁）、多图无损改写与 NAS 实机验收 | ⏳ 见 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 详见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
