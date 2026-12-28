@@ -322,6 +322,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprint(stdout, RenderTidyPlanSummary(plan))
 	}
+	tidy.MarkTargetConflicts(&plan)
 	if plan.Status == tidy.PlanStatusBlocked {
 		return ExitNeedsReview
 	}
@@ -401,6 +402,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			"缺少或未匹配 --confirm-hash，拒绝执行",
 			"请核对提案 request_hash 后重试", ExitNeedsReview)
 	}
+	tidy.MarkTargetConflicts(&plan)
 	if plan.Status == tidy.PlanStatusBlocked {
 		return writeCLIError(stderr, asJSON, "PLAN_NOT_READY", "提案仍包含阻断项或待拍板项，拒绝执行", "", ExitNeedsReview)
 	}

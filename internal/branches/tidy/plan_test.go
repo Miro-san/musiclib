@@ -161,3 +161,16 @@ func TestNeverFlattenMultipleEmbeddedPictures(t *testing.T) {
 		})
 	}
 }
+
+func TestTwoEditionsMustNotPublishToOneAlbumDirectory(t *testing.T) {
+	plan := TidyPlan{Status: PlanStatusReady, Albums: []AlbumPlan{
+		{Status: AlbumStatusReady, TargetAlbumRelDir: "Cafe\u0301/1991 - Demo"},
+		{Status: AlbumStatusReady, TargetAlbumRelDir: "CAFÉ/1991 - Demo"},
+		{Status: AlbumStatusAlreadyProcessed, TargetAlbumRelDir: "Café/1991 - Demo"},
+	}}
+	MarkTargetConflicts(&plan)
+	if plan.Status != PlanStatusBlocked || plan.Albums[0].Status != AlbumStatusBlocked ||
+		plan.Albums[1].Status != AlbumStatusBlocked || plan.Albums[2].Status != AlbumStatusAlreadyProcessed {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+}

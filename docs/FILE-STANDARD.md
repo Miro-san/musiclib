@@ -108,3 +108,10 @@
 - **双阶段 WAL JSONL 崩溃恢复**：每步先写 `phase: "intent"` + `fsync`，完成后写 `phase: "done"`/`"failed"` + `fsync`；文件已落位但账本未写入时凭固定幂等键 `tidy:{request_hash}:{album_idx}:...` 补写账本。
 - **`request_hash` 绑定**：必须纳入 `config_hash` 与全部 `tool_versions`。
 - **收件箱已处理判断（`album_fingerprint`）**：v1 删除 `--move-processed`（严守 K9）。仅在专辑 `COMPLETED` 后对所有音频文件按 NFC 相对路径升序对 `[{rel_path, size_bytes, sha256}]` 做 canonical JSON 再取 SHA-256；任一文件增删改名或字节变化即重新处理。
+
+### 归档前检查与中断恢复
+
+- 一个 `--attach-item` 仅适用于单张专辑。批内多个版次计算出同一目标时，整批在写入前停止。
+- 多张内嵌图片中有图需要缩放时，当前写入器还不能逐张保留图片用途，因此暂停归档。
+- 写入关键日志失败时停止后续操作。目录移动后若缺失完成记录，`tidy resume` 会将日志中的请求、专辑、目标与清单相互核对，并重读文件大小及 SHA-256。新日志还会校验清单自身的摘要。涉及入账请传入原账本的 `--db`。
+- 日志损坏、目标不符或暂存目录状态不明时保留现场并提示复核。处理索引写入中断时，恢复命令需要指定同一 `--processed-index`。

@@ -127,6 +127,8 @@ func BuildPlan(sources []AlbumSource, opts BuildOptions) (TidyPlan, error) {
 		plan.Albums = append(plan.Albums, ap)
 	}
 
+	MarkTargetConflicts(&plan)
+
 	readyCount := 0
 	blockedCount := 0
 	for _, ap := range plan.Albums {
@@ -693,4 +695,27 @@ func firstNonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+// MarkTargetConflicts blocks a whole batch before publishing its first album.
+// Use the same canonical form for older saved plans and freshly built plans.
+func MarkTargetConflicts(plan *TidyPlan) {
+	groups := make(map[string][]int)
+	for i, ap := range plan.Albums {
+		if ap.Status == AlbumStatusReady {
+			key := localfs.CanonicalTargetPath(localfs.NormalizeNFC(ap.TargetAlbumRelDir))
+			groups[key] = append(groups[key], i)
+		}
+	}
+	for _, indexes := range groups {
+		if len(indexes) < 2 {
+			continue
+		}
+		plan.Status = PlanStatusBlocked
+		for _, i := range indexes {
+			ap := &plan.Albums[i]
+			ap.Status = AlbumStatusBlocked
+			ap.Blockers = append(ap.Blockers, fmt.Sprintf("批内 %d 张专辑指向同一归档目录 %s，请先区分版次和目标目录", len(indexes), ap.TargetAlbumRelDir))
+		}
+	}
 }
