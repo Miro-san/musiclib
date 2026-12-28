@@ -230,6 +230,16 @@ export function CopyDetailPage({ mode }: { mode: DatasetMode }) {
                   {copy.source}
                 </dd>
               </div>
+              {!isDigital && copy.condition && (
+                <div className="min-w-0">
+                  <dt className="text-xs text-[var(--ink-muted)]">
+                    品相（盘面 / 封套）
+                  </dt>
+                  <dd className="mt-0.5 font-mono text-[var(--ink)]">
+                    {copy.condition.media} / {copy.condition.sleeve}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             {release.editionDetail && (

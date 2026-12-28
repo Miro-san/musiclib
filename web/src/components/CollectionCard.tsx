@@ -4,23 +4,23 @@ import { CopyView } from "../types/collection";
 /**
  * 63:88 收藏卡（design.md §4：版本是骨架，题签是署名）
  *
- * - 古典（classical）：现代录音档案材质（冷灰、墨黑、清晰目录排版），
- *   阅读顺序：作曲家 → 作品与目录号 → 独奏/指挥与乐团 → 辨版线索
- * - 流行/爵士（popular）：夜间唱片店橱窗材质（深暖炭底、封面主导），
- *   阅读顺序：专辑 → 艺人 → 辨版线索 → 厂牌/年份
- * - 硬红线：完整方封面不压规格徽章；不把品相 NM/VG+ 或事件印章变成主角；
- *   题签可选，未写则留白；待确认版次绝不补写未证实信息。
+ * - 桌面 3 列 / 单卡放大保持 63:88 比例；手机 2 列网格自适应高度并在小卡上收起题签，避免 390px 爆框
+ * - 浅色主题下古典（冷灰档案纸）与流行/爵士（暖米白封套纸）同属纸面色阶；深色主题下流行卡呈现夜间橱窗质感
+ * - 硬红线：完整方封面不压规格徽章；不把品相 NM/VG+ 或事件印章变成主角；待确认版次绝不补写未证实信息
  */
 export function CollectionCard({
   view,
   side = "front",
   selected = false,
+  compact = false,
   onClick,
   priority = false,
 }: {
   view: CopyView;
   side?: "front" | "back";
   selected?: boolean;
+  /** 在手机 2 列网格中启用紧凑适配，防止 63:88 固定高度溢出 */
+  compact?: boolean;
   onClick?: () => void;
   priority?: boolean;
 }) {
@@ -51,17 +51,17 @@ export function CollectionCard({
     ? "var(--classical-border)"
     : "var(--popular-border)";
 
-  const editionLine = isPending
+  const baseEdition = isPending
     ? "待确认版次"
     : release.editionCue ?? `${release.label} · ${release.releaseYear}`;
 
-  const primaryTitle = isClassical
-    ? work.classical!.workTitle
-    : work.title;
+  const editionLine =
+    duplicateCount > 1 && copy.copyCue
+      ? `${baseEdition} · ${copy.copyCue}`
+      : baseEdition;
 
-  const secondaryName = isClassical
-    ? work.classical!.composer
-    : work.artist;
+  const primaryTitle = isClassical ? work.classical!.workTitle : work.title;
+  const secondaryName = isClassical ? work.classical!.composer : work.artist;
 
   const content =
     side === "back" ? (
@@ -103,7 +103,7 @@ export function CollectionCard({
               <dd className="mt-0.5 break-words" style={{ color: secondaryColor }}>
                 {isPending
                   ? "待确认版次（尚缺外部目录证据）"
-                  : release.editionDetail ?? editionLine}
+                  : release.editionDetail ?? baseEdition}
               </dd>
             </div>
             <div className="min-w-0">
@@ -136,23 +136,27 @@ export function CollectionCard({
         </div>
       </div>
     ) : (
-      <div className="flex h-full flex-col p-2.5 text-left sm:p-3.5">
+      <div
+        className={`flex h-full flex-col text-left ${
+          compact ? "p-2.5 sm:p-3.5" : "p-3.5"
+        }`}
+      >
         {/* 顶行：统一编号位置 + 复本或形态轻量标识 */}
         <div
-          className="mb-2.5 flex items-center justify-between gap-2 font-mono text-[11px] leading-none"
+          className="mb-2 flex items-center justify-between gap-1.5 font-mono text-[10px] sm:text-[11px] leading-none"
           style={{ color: mutedColor }}
         >
           <span translate="no">{copy.inventoryNo}</span>
           <span className="truncate">
             {duplicateCount > 1
-              ? `同版复本 ${duplicateIndex}/${duplicateCount}`
+              ? `复本 ${duplicateIndex}/${duplicateCount}`
               : isDigital
               ? "独立数字"
               : release.format}
           </span>
         </div>
 
-        {/* 完整方封面：居中、四周留呼吸边距、绝不压盖角标 */}
+        {/* 完整方封面：居中、绝不压盖角标 */}
         <div className="w-full shrink-0">
           <CoverImage
             coverUrl={release.coverUrl}
@@ -163,21 +167,21 @@ export function CollectionCard({
         </div>
 
         {/* 主阅读区：古典与流行按各自阅读习惯分层 */}
-        <div className="mt-3 flex flex-1 flex-col justify-between gap-2 min-w-0">
+        <div className="mt-2.5 sm:mt-3 flex flex-1 flex-col justify-between gap-2 min-w-0">
           <div className="min-w-0">
             {isClassical ? (
               <>
                 <p
-                  className="text-[11px] font-medium tracking-wide truncate"
+                  className="text-[10px] sm:text-[11px] font-medium tracking-wide truncate"
                   style={{ color: secondaryColor }}
                 >
                   {work.classical!.composer}
                 </p>
-                <h3 className="mt-0.5 font-serif text-[14px] font-medium leading-snug line-clamp-2 break-words">
+                <h3 className="mt-0.5 font-serif text-[13px] sm:text-[14px] font-medium leading-snug line-clamp-2 break-words">
                   {work.classical!.workTitle}
                   {work.classical!.catalogueNo && (
                     <span
-                      className="ml-1.5 font-mono text-[11px] font-normal"
+                      className="ml-1 font-mono text-[10px] sm:text-[11px] font-normal"
                       style={{ color: secondaryColor }}
                     >
                       {work.classical!.catalogueNo}
@@ -185,7 +189,7 @@ export function CollectionCard({
                   )}
                 </h3>
                 <p
-                  className="mt-0.5 text-[11px] truncate"
+                  className="mt-0.5 text-[10px] sm:text-[11px] truncate"
                   style={{ color: mutedColor }}
                 >
                   {work.classical!.performer}
@@ -193,11 +197,11 @@ export function CollectionCard({
               </>
             ) : (
               <>
-                <h3 className="font-serif text-[15px] font-medium leading-snug line-clamp-2 break-words">
+                <h3 className="font-serif text-[14px] sm:text-[15px] font-medium leading-snug line-clamp-2 break-words">
                   {work.title}
                 </h3>
                 <p
-                  className="mt-0.5 text-xs truncate"
+                  className="mt-0.5 text-[11px] sm:text-xs truncate"
                   style={{ color: secondaryColor }}
                 >
                   {work.artist}
@@ -207,7 +211,7 @@ export function CollectionCard({
 
             {/* 单条已确认辨版线索（骨架） */}
             <p
-              className="mt-2 border-t pt-2 font-mono text-[11px] leading-snug line-clamp-2 break-words"
+              className="mt-2 border-t pt-1.5 sm:pt-2 font-mono text-[10px] sm:text-[11px] leading-snug line-clamp-2 break-words"
               style={{
                 borderColor: dividerColor,
                 color: isPending ? mutedColor : secondaryColor,
@@ -217,10 +221,12 @@ export function CollectionCard({
             </p>
           </div>
 
-          {/* 题签（署名）：可选，没写就留白 */}
+          {/* 题签（署名）：桌面与单卡展示，手机 2 列紧凑卡收起以防 390px 溢出 */}
           {copy.inscription && (
             <p
-              className="font-serif text-[11px] leading-relaxed line-clamp-2 break-words"
+              className={`font-serif text-[11px] leading-relaxed line-clamp-2 break-words ${
+                compact ? "hidden sm:block" : "block"
+              }`}
               style={{ color: mutedColor }}
             >
               “{copy.inscription}”
@@ -230,7 +236,8 @@ export function CollectionCard({
       </div>
     );
 
-  const baseClass = `block w-full sm:aspect-[63/88] rounded-[12px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--paper)] ${
+  const aspectClass = compact ? "sm:aspect-[63/88]" : "aspect-[63/88]";
+  const baseClass = `block w-full ${aspectClass} rounded-[12px] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--paper)] ${
     selected ? "ring-1 ring-[var(--ink)]" : ""
   }`;
 

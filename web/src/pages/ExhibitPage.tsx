@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, Check, Plus, RotateCw, X } from "lucide-react";
 import { collectionApi } from "../api/collectionApi";
@@ -18,6 +18,9 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
   const [inspectSide, setInspectSide] = useState<"front" | "back">("front");
   const [liveMsg, setLiveMsg] = useState("");
 
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -32,15 +35,24 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
     };
   }, [mode]);
 
+  // 单卡弹窗打开时锁定底层滚动、移入焦点，关闭时还原焦点与滚动
   useEffect(() => {
     if (!inspectId) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeBtnRef.current?.focus();
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setInspectId(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      lastTriggerRef.current?.focus();
+    };
   }, [inspectId]);
 
   const trayViews = useMemo(
@@ -69,6 +81,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
   };
 
   const openInspect = (id: string) => {
+    lastTriggerRef.current = document.activeElement as HTMLElement | null;
     setInspectId(id);
     setInspectSide("front");
   };
@@ -105,6 +118,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </Link>
       </div>
+
 
       {/* 区块 2：P0b 会话级「自由挑 3 张摆一页」验证台 */}
       <section
@@ -183,7 +197,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
         )}
       </section>
 
-      {/* 区块 3：全部 8 份合成样本静态展卡（桌面 3 列、手机 2 列） */}
+      {/* 区块 3：全部 8 份合成样本静态展卡（桌面 3 列、手机 2 列紧凑防爆框） */}
       <section
         aria-labelledby="all-cards-heading"
         className="space-y-5 border-t border-[var(--hairline)] pt-10"
@@ -206,7 +220,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 sm:gap-x-6">
+        <div className="grid grid-cols-2 gap-x-3.5 gap-y-7 sm:grid-cols-3 sm:gap-x-6">
           {items.map((view) => {
             const inTray = trayIds.includes(view.copy.id);
             return (
@@ -214,6 +228,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
                 <CollectionCard
                   view={view}
                   selected={inTray}
+                  compact
                   onClick={() => openInspect(view.copy.id)}
                 />
                 <div className="flex items-center justify-between gap-2 px-0.5 text-xs">
@@ -254,7 +269,7 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
         </div>
       </section>
 
-      {/* 单卡放大查看层（仅静态切换正面/背面，无 3D 翻面特效） */}
+      {/* 单卡放大查看层（静态切换正面/背面，锁定滚动并管理焦点） */}
       {inspectView && (
         <div
           role="dialog"
@@ -290,10 +305,11 @@ export function ExhibitPage({ mode, trayIds, setTrayIds }: ExhibitProps) {
               </Link>
 
               <button
+                ref={closeBtnRef}
                 type="button"
                 onClick={() => setInspectId(null)}
                 aria-label="关闭单卡查看"
-                className="inline-flex items-center gap-0.5 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                className="inline-flex items-center gap-0.5 text-[var(--ink-muted)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>关闭</span>

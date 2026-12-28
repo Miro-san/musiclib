@@ -15,21 +15,21 @@
   --accent-ink: #2A2723;
   --focus-ring: #1C1B19;
 
-  /* 古典代表材质：现代录音档案（冷灰、墨黑、清晰目录感） */
-  --classical-bg: #EFF1F2;
-  --classical-header: #E5E8EB;
-  --classical-border: #C4CBD1;
+  /* 古典代表材质：现代录音档案（冷灰纸面、清晰目录排版） */
+  --classical-bg: #EEF1F3;
+  --classical-header: #E4E8EC;
+  --classical-border: #C3CBD2;
   --classical-ink: #161A1E;
-  --classical-secondary: #48525B;
-  --classical-muted: #626E79;
+  --classical-secondary: #444F59;
+  --classical-muted: #5F6C77;
 
-  /* 流行/爵士代表材质：夜间唱片店橱窗（深调暖炭底，让真实封面发光） */
-  --popular-bg: #1E1C1A;
-  --popular-header: #262320;
-  --popular-border: #3B3630;
-  --popular-ink: #F2EEE6;
-  --popular-secondary: #C2B9AC;
-  --popular-muted: #988F82;
+  /* 流行/爵士代表材质（浅色下同属纸面色阶：暖米白封套纸 + 暖褐边线，不与纸面割裂） */
+  --popular-bg: #FAF6EE;
+  --popular-header: #F2ECE0;
+  --popular-border: #CBBFA9;
+  --popular-ink: #1E1915;
+  --popular-secondary: #54473A;
+  --popular-muted: #766757;
 }
 
 [data-theme="dark"] {

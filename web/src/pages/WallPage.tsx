@@ -9,7 +9,7 @@ import { CopyView, DatasetMode } from "../types/collection";
  * 真实方封面墙（design.md §3 & §7.3 P0a）：
  * - 桌面 3 列、手机 2 列
  * - 只读完整方封面网格，无卡框、无筛选矩阵、无播放器
- * - 实体与独立数字藏品同等呈现，不造假书脊
+ * - 辨版行支持最多 2 行并采用高可读次级墨色，同版复本直接透出区分线索
  */
 export function WallPage({ mode }: { mode: DatasetMode }) {
   const [items, setItems] = useState<CopyView[]>([]);
@@ -54,7 +54,7 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
           正在陈列封面…
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 sm:gap-x-6">
           {items.map((view, idx) => {
             const isClassical =
               view.work.repertoire === "classical" && Boolean(view.work.classical);
@@ -66,12 +66,15 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
             const subtitle = isClassical
               ? `${view.work.classical!.composer} · ${view.work.classical!.performer}`
               : view.work.artist;
-            const meta =
+            const baseCue =
               view.release.status === "pending_confirmation"
-                ? `${view.copy.inventoryNo} · 待确认版次`
-                : `${view.copy.inventoryNo} · ${
-                    view.release.editionCue ?? view.release.format
-                  }`;
+                ? "待确认版次"
+                : view.release.editionCue ?? view.release.format;
+            const copyDiff =
+              view.duplicateCount > 1 && view.copy.copyCue
+                ? ` · ${view.copy.copyCue}`
+                : "";
+            const meta = `${view.copy.inventoryNo} · ${baseCue}${copyDiff}`;
 
             return (
               <Link
@@ -91,10 +94,10 @@ export function WallPage({ mode }: { mode: DatasetMode }) {
                   <h2 className="font-serif text-sm font-medium leading-snug text-[var(--ink)] group-hover:underline underline-offset-4 line-clamp-2 break-words">
                     {title}
                   </h2>
-                  <p className="text-xs text-[var(--ink-secondary)] truncate">
+                  <p className="text-xs text-[var(--ink-muted)] truncate">
                     {subtitle}
                   </p>
-                  <p className="font-mono text-xs text-[var(--ink-muted)] break-words">
+                  <p className="pt-0.5 font-mono text-[11px] leading-snug text-[var(--ink-secondary)] line-clamp-2 break-words">
                     {meta}
                   </p>
                 </div>

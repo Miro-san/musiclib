@@ -6,10 +6,13 @@ import { ExhibitPage } from "./pages/ExhibitPage";
 import { CopyDetailPage } from "./pages/CopyDetailPage";
 import { DatasetMode } from "./types/collection";
 
-const NAV_ITEMS = [
+/**
+ * R10 防线：一级导航仅保留案头与封面墙；
+ * P0 静态展卡验证在未过门槛前不升为一级导航，仅作为顶栏右侧的次级实验入口。
+ */
+const PRIMARY_NAV = [
   { path: "/", label: "案头" },
   { path: "/wall", label: "封面墙" },
-  { path: "/exhibit", label: "展卡" },
 ] as const;
 
 export default function App() {
@@ -44,6 +47,8 @@ export default function App() {
     };
   }, [location.pathname]);
 
+  const isExhibit = location.pathname === "/exhibit";
+
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] font-sans antialiased">
       <a
@@ -53,15 +58,10 @@ export default function App() {
         跳到主内容
       </a>
 
-      {/* R8 防线：显著标注合成收藏数据，绝不冒充真实账本 */}
-      <div className="border-b border-[var(--hairline)] bg-[var(--surface)] px-4 py-1.5 text-center text-[11px] text-[var(--ink-secondary)]">
-        P0 静态对照原型 · 当前展示为 8 份<strong>合成收藏数据</strong>，不涉及真实 Core 账本写入
-      </div>
-
       {/* 极简顶栏 */}
       <header className="sticky top-0 z-40 border-b border-[var(--hairline)] bg-[var(--paper)]">
-        <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center justify-between gap-2 py-2 px-4 sm:px-6">
-          <div className="flex items-center gap-3 sm:gap-7">
+        <div className="mx-auto flex min-h-13 max-w-5xl flex-wrap items-center justify-between gap-2 py-1.5 px-4 sm:px-6">
+          <div className="flex items-center gap-4 sm:gap-7 min-w-0">
             <Link
               to="/"
               translate="no"
@@ -70,8 +70,8 @@ export default function App() {
               MusicLib
             </Link>
 
-            <nav aria-label="主导航" className="flex items-center gap-3 sm:gap-5 text-xs sm:text-sm">
-              {NAV_ITEMS.map(({ path, label }) => {
+            <nav aria-label="主导航" className="flex items-center gap-3.5 sm:gap-5 text-xs sm:text-sm">
+              {PRIMARY_NAV.map(({ path, label }) => {
                 const active = location.pathname === path;
                 return (
                   <Link
@@ -91,7 +91,19 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0 text-xs">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0 text-xs">
+            <Link
+              to="/exhibit"
+              aria-current={isExhibit ? "page" : undefined}
+              className={`border px-2 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                isExhibit
+                  ? "border-[var(--ink)] bg-[var(--surface)] text-[var(--ink)] font-medium"
+                  : "border-dashed border-[var(--hairline-strong)] text-[var(--ink-secondary)] hover:border-[var(--ink)] hover:text-[var(--ink)]"
+              }`}
+            >
+              P0 展卡
+            </Link>
+
             <button
               type="button"
               onClick={() =>
@@ -104,7 +116,7 @@ export default function App() {
                   : "border-[var(--hairline)] text-[var(--ink-secondary)] hover:border-[var(--ink)] hover:text-[var(--ink)]"
               }`}
             >
-              {mode === "stress" ? "压测中" : "压测数据"}
+              {mode === "stress" ? "压测中" : "压测"}
             </button>
 
             <button
@@ -117,11 +129,16 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* R8 防线：紧凑单行合成数据提示，390px 手机端不折行不挤占首屏 */}
+        <div className="border-t border-[var(--hairline)] bg-[var(--surface)] px-4 py-1 text-center text-[11px] text-[var(--ink-secondary)] truncate">
+          合成收藏样本（P0 静态对照 · 仅只读验证，不写入真实账本）
+        </div>
       </header>
 
       <main
         id="main-content"
-        className="mx-auto max-w-5xl px-4 py-8 sm:px-6 overflow-x-clip"
+        className="mx-auto max-w-5xl px-4 py-7 sm:px-6 sm:py-8 overflow-x-clip"
       >
         <Routes>
           <Route path="/" element={<DeskPage mode={mode} />} />

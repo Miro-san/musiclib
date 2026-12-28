@@ -45,6 +45,8 @@ export type Release = {
   coverUrl?: string;
 };
 
+export type Grade = "M" | "NM" | "VG+" | "VG" | "G";
+
 export type Copy = {
   id: string;
   releaseId: string;
@@ -52,6 +54,10 @@ export type Copy = {
   inventoryNo: string;
   /** 仅实体藏品有物理柜位；独立数字版绝不造假柜位或虚拟书脊 */
   location?: { shelf: string; slot: number };
+  /** 实体藏品品相（仅在册页档案区展示，绝不放上收藏卡正面主角） */
+  condition?: { media: Grade; sleeve: Grade };
+  /** 同版复本的简短区分线索（如「首购常用张」「封存备份张」） */
+  copyCue?: string;
   acquiredAt: string;
   source: string;
   /** 可选本人题签（收藏卡署名；未写则留白） */
