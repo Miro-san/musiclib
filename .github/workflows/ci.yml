@@ -20,6 +20,8 @@ jobs:
           sudo apt-get install -y ffmpeg flac atomicparsley
       - name: Run Go check (gofmt, vet, test)
         run: make check
+      - name: Race check staged metadata and tidy
+        run: go test -race ./internal/adapters/tagger ./internal/adapters/rawmeta ./internal/branches/tidy
       - name: Build Linux binaries (CGO_ENABLED=0)
         run: make build-linux
 

@@ -512,21 +512,9 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		}
 
 		resizeEmbed := false
-		for _, c := range tr.EmbeddedCovers {
-			dim := c.Width
-			if c.Height > dim {
-				dim = c.Height
-			}
-			if dim > cfg.MaxEmbeddedCoverPx || c.Progressive {
-				resizeEmbed = true
-				break
-			}
-		}
-
-		// Current writers replace all picture frames. Preserve backs, labels
-		// and booklet scans by refusing a lossy multi-picture rewrite.
-		if resizeEmbed && len(tr.EmbeddedCovers) > 1 {
-			ap.Blockers = append(ap.Blockers, fmt.Sprintf("%s 含多张内嵌图片，当前无法逐张保留图种和顺序，已停止改写", tr.FileName))
+		if len(tr.EmbeddedCovers) > 0 {
+			c := tr.EmbeddedCovers[0] // doctor projects the selected display cover
+			resizeEmbed = max(c.Width, c.Height) > cfg.MaxEmbeddedCoverPx || c.Progressive
 		}
 		ap.Tracks = append(ap.Tracks, TrackPlan{
 			SourceFileName:      tr.FileName,

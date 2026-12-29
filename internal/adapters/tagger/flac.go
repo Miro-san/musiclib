@@ -3,90 +3,105 @@ package tagger
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/Miro-san/musiclib/internal/adapters/ffmpeg"
+	"github.com/Miro-san/musiclib/internal/adapters/rawmeta"
 )
 
-// StripFLACTrailingData remuxes a staged FLAC copy with the official flac CLI
-// to discard non-standard leading ID3v2 / trailing bytes/watermarks (H-010).
-// Callers MUST only invoke this after verifying decoded raw PCM MD5 matches
-// a non-zero STREAMINFO MD5 bit-for-bit.
-func StripFLACTrailingData(ctx context.Context, copyPath string, opts Options) error {
-	flacBin, err := resolveBinary(opts.FLACBin, "flac")
+// StageCleanFLAC copies the native FLAC interval directly into an exclusive
+// staging file. The plan digest still covers both discarded wrappers.
+func StageCleanFLAC(ctx context.Context, src, dst, want string) error {
+	if len(want) != 64 {
+		return fmt.Errorf("missing plan digest")
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(copyPath)
-	srcPath := copyPath
-	var leadingTmp string
-	if stripped, ok, serr := stripLeadingID3v2Temp(copyPath, dir); serr != nil {
-		return serr
-	} else if ok {
-		leadingTmp = stripped
-		srcPath = stripped
-		defer os.Remove(leadingTmp)
+	if err = cleanFLAC(ctx, src, out, want); err != nil {
+		os.Remove(dst)
 	}
-	tmpFile, err := os.CreateTemp(dir, ".musiclib-strip-*.flac")
-	if err != nil {
-		return fmt.Errorf("tagger: create temp flac in %q: %w", dir, err)
-	}
-	tmpPath := tmpFile.Name()
-	_ = tmpFile.Close()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	// Re-encode losslessly with --force --verify from the staged copy.
-	cmd := exec.CommandContext(ctx, flacBin, "--silent", "--verify", "--force", "--preserve-modtime", "-o", tmpPath, srcPath)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("tagger: flac strip failed for %q: %w: %s", copyPath, err, strings.TrimSpace(stderr.String()))
-	}
-	if err := os.Rename(tmpPath, copyPath); err != nil {
-		return fmt.Errorf("tagger: replace staged flac %q: %w", copyPath, err)
-	}
-	cleanup = false
-	return nil
+	return err
 }
 
-func stripLeadingID3v2Temp(path, dir string) (string, bool, error) {
-	data, err := os.ReadFile(path)
+// StripFLACTrailingData is the staged-copy API for callers without a plan.
+func StripFLACTrailingData(ctx context.Context, path string, _ Options) error {
+	out, err := os.CreateTemp(filepath.Dir(path), ".musiclib-strip-*.flac")
 	if err != nil {
-		return "", false, fmt.Errorf("tagger: read flac %q: %w", path, err)
+		return err
 	}
-	if len(data) < 10 || string(data[:3]) != "ID3" {
-		return "", false, nil
+	defer os.Remove(out.Name())
+	if err = cleanFLAC(ctx, path, out, ""); err != nil {
+		return err
 	}
-	id3Size := 10 + int(decodeSyncsafe(data[6:10]))
-	if data[5]&0x10 != 0 {
-		id3Size += 10
+	return os.Rename(out.Name(), path)
+}
+
+func cleanFLAC(ctx context.Context, src string, out *os.File, want string) error {
+	defer out.Close()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	if id3Size <= 0 || id3Size+4 > len(data) || string(data[id3Size:id3Size+4]) != "fLaC" {
-		return "", false, nil
-	}
-	f, err := os.CreateTemp(dir, ".musiclib-noid3-*.flac")
+	a, err := rawmeta.ReadArtwork(src)
 	if err != nil {
-		return "", false, fmt.Errorf("tagger: create temp no-id3 flac: %w", err)
+		return err
 	}
-	tmpPath := f.Name()
-	if _, err := f.Write(data[id3Size:]); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return "", false, err
+	end, err := a.FLACEnd(src)
+	if err != nil {
+		return err
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", false, err
+	if end == a.AudioEnd && a.FLACStart == 0 {
+		return fmt.Errorf("no FLAC wrapper to strip")
 	}
-	return tmpPath, true, nil
+	md5 := fmt.Sprintf("%x", a.StreamInfo[18:])
+	if md5 == "00000000000000000000000000000000" {
+		return fmt.Errorf("missing FLAC STREAMINFO MD5")
+	}
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err = io.CopyN(hash, f, a.FLACStart); err != nil {
+		return err
+	}
+	if _, err = io.CopyN(io.MultiWriter(out, hash), f, end-a.FLACStart); err != nil {
+		return err
+	}
+	if n, err := io.Copy(hash, f); err != nil || n != a.AudioEnd-end {
+		return fmt.Errorf("FLAC source changed during staging")
+	}
+	if want != "" && !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), want) {
+		return fmt.Errorf("FLAC source digest changed")
+	}
+	if err = out.Sync(); err != nil {
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	runner, err := ffmpeg.NewDefault()
+	if err != nil {
+		return err
+	}
+	bits := int(big.Uint16(a.StreamInfo[12:])>>4&31) + 1
+	got, err := runner.FLACRawMD5(ctx, out.Name(), bits)
+	if err != nil {
+		return err
+	}
+	if got != md5 {
+		return fmt.Errorf("cleaned FLAC PCM does not match STREAMINFO MD5")
+	}
+	return nil
 }
 
 // WriteFLAC updates only the whitelisted Vorbis Comment keys present in patch
@@ -96,6 +111,14 @@ func stripLeadingID3v2Temp(path, dir string) (string, bool, error) {
 func WriteFLAC(ctx context.Context, copyPath string, patch TagPatch, embeddedCoverJPEG []byte, opts Options) error {
 	if patch.IsEmpty() && len(embeddedCoverJPEG) == 0 {
 		return nil
+	}
+	if len(embeddedCoverJPEG) > 0 {
+		if err := replaceFLACPicture(copyPath, embeddedCoverJPEG); err != nil {
+			return err
+		}
+		if patch.IsEmpty() {
+			return nil
+		}
 	}
 	metaflacBin, err := resolveBinary(opts.MetaflacBin, "metaflac")
 	if err != nil {
@@ -148,35 +171,6 @@ func WriteFLAC(ctx context.Context, copyPath string, patch TagPatch, embeddedCov
 		}
 		seenDel[uk] = true
 		args = append(args, "--remove-tag="+uk)
-	}
-
-	// metaflac forbids mixing major operations (--remove) with shorthand
-	// operations (--remove-tag / --set-tag / --import-picture-from).
-	if len(embeddedCoverJPEG) > 0 {
-		rmCmd := exec.CommandContext(ctx, metaflacBin, "--remove", "--block-type=PICTURE", "--dont-use-padding", copyPath)
-		var rmStderr bytes.Buffer
-		rmCmd.Stderr = &rmStderr
-		if err := rmCmd.Run(); err != nil {
-			return fmt.Errorf("tagger: metaflac remove picture failed for %q: %w: %s", copyPath, err, strings.TrimSpace(rmStderr.String()))
-		}
-	}
-
-	var coverTmp string
-	if len(embeddedCoverJPEG) > 0 {
-		f, err := os.CreateTemp(filepath.Dir(copyPath), ".musiclib-cover-*.jpg")
-		if err != nil {
-			return fmt.Errorf("tagger: create temp cover: %w", err)
-		}
-		coverTmp = f.Name()
-		defer os.Remove(coverTmp)
-		if _, err := f.Write(embeddedCoverJPEG); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("tagger: write temp cover: %w", err)
-		}
-		if err := f.Close(); err != nil {
-			return fmt.Errorf("tagger: close temp cover: %w", err)
-		}
-		args = append(args, "--import-picture-from="+coverTmp)
 	}
 
 	if len(args) == 0 {
