@@ -175,6 +175,13 @@ func NewGalleryStore(db *sql.DB) *GalleryStore {
 	return &GalleryStore{db: db, now: time.Now}
 }
 
+// SetClock overrides the clock used for timestamps when fn is non-nil.
+func (s *GalleryStore) SetClock(fn func() time.Time) {
+	if fn != nil {
+		s.now = fn
+	}
+}
+
 func (s *GalleryStore) nowRFC3339() string {
 	return formatTimestamp(s.now())
 }
@@ -655,6 +662,30 @@ func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) 
 	return r, nil
 }
 
+func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleaseProfileRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		   FROM gallery_release_profiles ORDER BY release_id`)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list gallery_release_profiles: %w", err)
+	}
+	defer rows.Close()
+	out := []GalleryReleaseProfileRow{}
+	for rows.Next() {
+		var r GalleryReleaseProfileRow
+		var tracklist, credits, notes, source sql.NullString
+		if err := rows.Scan(&r.ReleaseID, &r.Repertoire, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_release_profile: %w", err)
+		}
+		r.TracklistJSON = tracklist.String
+		r.CreditsJSON = credits.String
+		r.LinerNotes = notes.String
+		r.ArchiveSource = source.String
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *GalleryStore) DeleteReleaseProfile(ctx context.Context, releaseID string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_release_profiles WHERE release_id = ?`, releaseID)
 	if err != nil {
@@ -722,6 +753,17 @@ func (s *GalleryStore) ListCoversByRelease(ctx context.Context, releaseID string
 		   FROM gallery_covers WHERE release_id = ? ORDER BY created_at, id`, releaseID)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_covers by release %q: %w", releaseID, err)
+	}
+	defer rows.Close()
+	return scanGalleryCovers(rows)
+}
+
+func (s *GalleryStore) ListAllCovers(ctx context.Context) ([]GalleryCoverRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, work_id, release_id, rel_path, mime_type, width, height, dominant_rgb, sha256, created_at
+		   FROM gallery_covers ORDER BY created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list all gallery_covers: %w", err)
 	}
 	defer rows.Close()
 	return scanGalleryCovers(rows)
@@ -907,6 +949,32 @@ func (s *GalleryStore) CreateWishlistItem(ctx context.Context, row GalleryWishli
 		return GalleryWishlistRow{}, fmt.Errorf("storage: create gallery_wishlist %q: %w", row.ID, err)
 	}
 	return row, nil
+}
+
+// UpsertWishlistItem inserts or updates a wishlist entry by id while preserving
+// its original created_at timestamp on update.
+func (s *GalleryStore) UpsertWishlistItem(ctx context.Context, row GalleryWishlistRow) (GalleryWishlistRow, error) {
+	if row.ReleaseType == "" {
+		row.ReleaseType = "studio"
+	}
+	row.CreatedAt = s.nowRFC3339()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_wishlist
+		    (id, artist_id, work_title, release_year, release_type, external_mbid, note, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		    artist_id     = excluded.artist_id,
+		    work_title    = excluded.work_title,
+		    release_year  = excluded.release_year,
+		    release_type  = excluded.release_type,
+		    external_mbid = excluded.external_mbid,
+		    note          = excluded.note`,
+		row.ID, nullString(row.ArtistID), row.WorkTitle, nullInt(row.ReleaseYear),
+		row.ReleaseType, nullString(row.ExternalMBID), nullString(row.Note), row.CreatedAt)
+	if err != nil {
+		return GalleryWishlistRow{}, fmt.Errorf("storage: upsert gallery_wishlist %q: %w", row.ID, err)
+	}
+	return s.GetWishlistItem(ctx, row.ID)
 }
 
 func (s *GalleryStore) GetWishlistItem(ctx context.Context, id string) (GalleryWishlistRow, error) {

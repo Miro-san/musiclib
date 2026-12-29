@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,12 +12,15 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Miro-san/musiclib/internal/branches/asset"
+	"github.com/Miro-san/musiclib/internal/branches/gallery"
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
 	webassets "github.com/Miro-san/musiclib/web"
@@ -28,21 +32,27 @@ const (
 	defaultAppVer    = "dev"
 )
 
-// ServeOptions configures the read-only HTTP API handler and optional SPA
-// static asset hosting.
+// ServeOptions configures the HTTP API handler and optional SPA static asset
+// hosting. By default the server is strictly read-only; GalleryWritable opts in
+// to the 4 gallery_* lightweight state write endpoints without ever opening
+// write access to Core ledger tables.
 type ServeOptions struct {
-	StaticFS   fs.FS
-	AppVersion string
+	StaticFS        fs.FS
+	AppVersion      string
+	CoverDir        string
+	GalleryWritable bool
+	Now             func() time.Time
 }
 
 // API DTOs — snake_case JSON, non-nil slices, honest B2 status passthrough.
 
 type apiMetaResponse struct {
-	Mode          string `json:"mode"`
-	ReadOnly      bool   `json:"readonly"`
-	App           string `json:"app"`
-	Version       string `json:"version"`
-	SchemaVersion int    `json:"schema_version"`
+	Mode            string `json:"mode"`
+	ReadOnly        bool   `json:"readonly"`
+	GalleryWritable bool   `json:"gallery_writable"`
+	App             string `json:"app"`
+	Version         string `json:"version"`
+	SchemaVersion   int    `json:"schema_version"`
 }
 
 type apiErrorEnvelope struct {
@@ -287,6 +297,11 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		appVer = defaultAppVer
 	}
 
+	gallerySvc := NewGalleryService(ledger.db, ledger, assets)
+	if opts.Now != nil {
+		gallerySvc.SetClock(opts.Now)
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/meta", func(w http.ResponseWriter, r *http.Request) {
@@ -296,11 +311,12 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, apiMetaResponse{
-			Mode:          "live",
-			ReadOnly:      true,
-			App:           defaultAppName,
-			Version:       appVer,
-			SchemaVersion: schemaVer,
+			Mode:            "live",
+			ReadOnly:        true,
+			GalleryWritable: opts.GalleryWritable,
+			App:             defaultAppName,
+			Version:         appVer,
+			SchemaVersion:   schemaVer,
 		})
 	})
 
@@ -506,6 +522,222 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		})
 	})
 
+	// --- Pop Gallery read-only endpoints ---
+
+	mux.HandleFunc("/api/v1/pop/albums", func(w http.ResponseWriter, r *http.Request) {
+		res, err := gallerySvc.ListPopAlbums(r.Context())
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/today", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		if opts.Now != nil {
+			now = opts.Now()
+		}
+		res, err := gallerySvc.GetPopToday(r.Context(), now)
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/artists", func(w http.ResponseWriter, r *http.Request) {
+		res, err := gallerySvc.ListPopArtists(r.Context())
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/artists/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/pop/artists/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist not found", "")
+			return
+		}
+		res, err := gallerySvc.GetPopArtist(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/lyrics", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		releaseID := strings.TrimSpace(q.Get("release_id"))
+		if releaseID == "" {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "release_id is required", "")
+			return
+		}
+		disc := 1
+		if rawDisc := strings.TrimSpace(q.Get("disc")); rawDisc != "" {
+			n, err := strconv.Atoi(rawDisc)
+			if err != nil || n < 1 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "disc must be a positive integer", "")
+				return
+			}
+			disc = n
+		}
+		rawTrack := strings.TrimSpace(q.Get("track"))
+		track, err := strconv.Atoi(rawTrack)
+		if err != nil || track < 1 {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "track must be a positive integer", "")
+			return
+		}
+		row, err := gallerySvc.GetTrackLyrics(r.Context(), releaseID, disc, track)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "lyrics not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, row)
+	})
+
+	mux.HandleFunc("/api/v1/gallery/covers/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/gallery/covers/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover not found", "")
+			return
+		}
+		coverDir := strings.TrimSpace(opts.CoverDir)
+		if coverDir == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover directory is not configured", "")
+			return
+		}
+		cov, err := gallerySvc.GetCover(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover not found", "")
+			return
+		}
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		fullPath, code, msg := resolveSafeCoverPath(coverDir, cov.RelPath)
+		if code != 0 {
+			errCode := "NOT_FOUND"
+			if code == http.StatusForbidden {
+				errCode = "FORBIDDEN"
+			}
+			writeHTTPError(w, code, errCode, msg, "")
+			return
+		}
+		etag := `"` + cov.SHA256 + `"`
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover file not found", "")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		w.Header().Set("Content-Type", cov.MimeType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	})
+
+	// --- Opt-in lightweight gallery_* write endpoints (--gallery-state only) ---
+
+	mux.HandleFunc("/api/v1/pop/views", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		var body struct {
+			WorkID string `json:"work_id"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		act, err := gallerySvc.RecordWorkView(r.Context(), body.WorkID)
+		writeGalleryWriteResult(w, http.StatusOK, act, err)
+	})
+
+	mux.HandleFunc("/api/v1/pop/wishlist", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.Header().Set("Allow", "PUT")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use PUT", "")
+			return
+		}
+		var req UpsertWishlistRequest
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		row, err := gallerySvc.UpsertWishlistItem(r.Context(), req)
+		writeGalleryWriteResult(w, http.StatusOK, row, err)
+	})
+
+	mux.HandleFunc("/api/v1/pop/wishlist/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.Header().Set("Allow", "DELETE")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use DELETE", "")
+			return
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/pop/wishlist/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "wishlist item not found", "")
+			return
+		}
+		if err := gallerySvc.DeleteWishlistItem(r.Context(), id); err != nil {
+			writeGalleryWriteResult(w, http.StatusOK, nil, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+	})
+
+	mux.HandleFunc("/api/v1/pop/celebrations", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		var body struct {
+			ArtistID string `json:"artist_id"`
+			Badge    string `json:"badge"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		res, err := gallerySvc.RecordArtistCelebration(r.Context(), body.ArtistID, body.Badge)
+		writeGalleryWriteResult(w, http.StatusOK, res, err)
+	})
+
 	// Unknown /api/* routes always return JSON 404 (never SPA index.html).
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "endpoint not found", "")
@@ -543,14 +775,124 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED",
-				fmt.Sprintf("method %s is not allowed; server is read-only", r.Method),
-				"use GET or HEAD")
-			return
+			if !opts.GalleryWritable || !isGalleryWriteRoute(r.Method, r.URL.Path) {
+				w.Header().Set("Allow", "GET, HEAD")
+				writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED",
+					fmt.Sprintf("method %s is not allowed; server is read-only", r.Method),
+					"use GET or HEAD")
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isGalleryWriteRoute(method, urlPath string) bool {
+	switch method {
+	case http.MethodPost:
+		return urlPath == "/api/v1/pop/views" || urlPath == "/api/v1/pop/celebrations"
+	case http.MethodPut:
+		return urlPath == "/api/v1/pop/wishlist"
+	case http.MethodDelete:
+		if !strings.HasPrefix(urlPath, "/api/v1/pop/wishlist/") {
+			return false
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(urlPath, "/api/v1/pop/wishlist/"))
+		return id != "" && !strings.Contains(id, "/")
+	default:
+		return false
+	}
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+func writeGalleryWriteResult(w http.ResponseWriter, okStatus int, payload any, err error) {
+	if err == nil {
+		writeHTTPJSON(w, okStatus, payload)
+		return
+	}
+	switch {
+	case errors.Is(err, core.ErrInvalidInput), errors.Is(err, gallery.ErrInvalidGalleryInput):
+		writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+	case errors.Is(err, core.ErrNotFound):
+		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", err.Error(), "")
+	case errors.Is(err, core.ErrConflict):
+		writeHTTPError(w, http.StatusConflict, "CONFLICT", err.Error(), "")
+	default:
+		writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+	}
+}
+
+// resolveSafeCoverPath ensures relPath stays strictly inside coverDir both
+// lexically and after resolving symlinks on both root and target.
+func resolveSafeCoverPath(coverDir, relPath string) (resolved string, errStatus int, errMsg string) {
+	if strings.ContainsRune(relPath, 0) {
+		return "", http.StatusForbidden, "invalid cover path"
+	}
+	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	if cleanedRel == "" || strings.HasPrefix(cleanedRel, "/") || filepath.IsAbs(relPath) {
+		return "", http.StatusForbidden, "invalid cover path"
+	}
+	for _, seg := range strings.Split(cleanedRel, "/") {
+		if seg == ".." {
+			return "", http.StatusForbidden, "cover path traversal forbidden"
+		}
+	}
+	relClean := filepath.Clean(filepath.FromSlash(cleanedRel))
+	if relClean == "." || relClean == ".." || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || filepath.IsAbs(relClean) {
+		return "", http.StatusForbidden, "cover path traversal forbidden"
+	}
+
+	realRoot, err := filepath.EvalSymlinks(coverDir)
+	if err != nil {
+		return "", http.StatusNotFound, "cover directory unavailable"
+	}
+	realRoot = filepath.Clean(realRoot)
+
+	candidate := filepath.Join(realRoot, relClean)
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", http.StatusNotFound, "cover file not found"
+		}
+		return "", http.StatusForbidden, "cover path cannot be resolved safely"
+	}
+	realTarget = filepath.Clean(realTarget)
+
+	relCheck, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", http.StatusForbidden, "cover path escapes cover directory"
+	}
+	info, err := os.Lstat(realTarget)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", http.StatusNotFound, "cover file not found"
+	}
+	return realTarget, 0, ""
+}
+
+func etagMatches(header, etag string) bool {
+	h := strings.TrimSpace(header)
+	if h == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(h, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		if strings.TrimPrefix(p, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
@@ -566,29 +908,40 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]`.
+// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dbPath, addr, staticDir string
-	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only)")
+	var dbPath, addr, staticDir, coverDir string
+	var galleryState bool
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only unless --gallery-state is set)")
 	fsFlags.StringVar(&addr, "addr", defaultServeAddr, "HTTP listen address (default 127.0.0.1:8080)")
 	fsFlags.StringVar(&staticDir, "static-dir", "", "optional directory containing built web/dist assets")
+	fsFlags.StringVar(&coverDir, "cover-dir", "", "optional directory containing cached gallery cover images")
+	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
+	const serveUsage = "用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(),
-			"用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), serveUsage, ExitUsage)
 	}
 	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required",
-			"用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required", serveUsage, ExitUsage)
 	}
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = defaultServeAddr
+	}
+	coverDir = strings.TrimSpace(coverDir)
+	if coverDir != "" {
+		info, err := os.Stat(coverDir)
+		if err != nil || !info.IsDir() {
+			return writeCLIError(stderr, false, "INVALID_INPUT",
+				fmt.Sprintf("--cover-dir %q does not exist or is not a directory", coverDir),
+				"请传入正确的封面缓存目录", ExitUsage)
+		}
 	}
 
 	var staticFS fs.FS
@@ -610,7 +963,19 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := storage.OpenQueryOnly(ctx, dbPath)
+	var db *sql.DB
+	var err error
+	if galleryState {
+		info, statErr := os.Stat(dbPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			return writeCLIError(stderr, false, "INVALID_INPUT",
+				fmt.Sprintf("database %q does not exist or is not a regular file", dbPath),
+				"serve 不会自动新建数据库，请先执行 musiclib init", ExitUsage)
+		}
+		db, err = storage.OpenNoMigrate(ctx, dbPath)
+	} else {
+		db, err = storage.OpenQueryOnly(ctx, dbPath)
+	}
 	if err != nil {
 		return mapLedgerError(stderr, false, err)
 	}
@@ -626,8 +991,10 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	srv := &http.Server{
 		Addr: addr,
 		Handler: NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
-			StaticFS:   staticFS,
-			AppVersion: defaultAppVer,
+			StaticFS:        staticFS,
+			AppVersion:      defaultAppVer,
+			CoverDir:        coverDir,
+			GalleryWritable: galleryState,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -638,8 +1005,12 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 		errCh <- srv.ListenAndServe()
 	}()
 
-	fmt.Fprintf(stdout, "MusicLib 只读服务已启动: http://%s （db=%s，schema_version=%d，static=%s）\n",
-		addr, dbPath, schemaVer, staticSource)
+	modeLabel := "只读"
+	if galleryState {
+		modeLabel = "Core只读+Gallery轻量写"
+	}
+	fmt.Fprintf(stdout, "MusicLib %s服务已启动: http://%s （db=%s，schema_version=%d，static=%s）\n",
+		modeLabel, addr, dbPath, schemaVer, staticSource)
 
 	select {
 	case err := <-errCh:
