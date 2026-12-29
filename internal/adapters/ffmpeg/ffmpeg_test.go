@@ -12,6 +12,15 @@ func TestParsersAndPreflight(t *testing.T) {
 	if got := parseVersionOutput("ffmpeg version 9.0.1 Copyright (c) 2000-2026\n"); got != "9.0.1" {
 		t.Fatalf("parseVersionOutput = %q, want 9.0.1", got)
 	}
+	if got := parseVersionOutput("AtomicParsley version:   (utf8)\n"); got != "AtomicParsley version: (utf8)" {
+		t.Fatalf("parseVersionOutput(AtomicParsley empty) = %q", got)
+	}
+	if got := parseVersionOutput("AtomicParsley version: 20240608.083822.1ed9031 (utf8)\n"); got != "20240608.083822.1ed9031" {
+		t.Fatalf("parseVersionOutput(AtomicParsley dated) = %q", got)
+	}
+	if got := parseVersionOutput("flac 1.5.0\n"); got != "flac 1.5.0" {
+		t.Fatalf("parseVersionOutput(flac) = %q", got)
+	}
 	h, err := parsePCMHashOutput("SHA256=ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789\n")
 	if err != nil || len(h) != 64 || h[0:6] != "abcdef" {
 		t.Fatalf("parsePCMHashOutput = (%q, %v)", h, err)

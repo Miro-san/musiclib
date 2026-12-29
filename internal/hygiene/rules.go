@@ -632,6 +632,122 @@ func effectiveNumbers(tr TrackInput) (disc, discTot, track, trackTot int) {
 	return disc, discTot, track, trackTot
 }
 
+func detectDominantArtist(tracks []TrackInput) (string, []string, bool) {
+	totalWithArtist := 0
+	soloCounts := map[string]int{}
+	trackCounts := map[string]int{}
+	displayName := map[string]string{}
+	soloDisplay := map[string]bool{}
+	collabSet := map[string]bool{}
+
+	for _, tr := range tracks {
+		raw := strings.TrimSpace(tr.Tags.Artist)
+		if raw == "" {
+			continue
+		}
+		totalWithArtist++
+		rawKey := strings.ToLower(raw)
+		soloCounts[rawKey]++
+		if !soloDisplay[rawKey] {
+			displayName[rawKey] = raw
+			soloDisplay[rawKey] = true
+		}
+		for _, credit := range splitArtistCredits(raw) {
+			ck := strings.ToLower(credit)
+			trackCounts[ck]++
+			if _, ok := displayName[ck]; !ok {
+				displayName[ck] = credit
+			}
+		}
+	}
+	if totalWithArtist == 0 {
+		return "", nil, false
+	}
+
+	bestKey := ""
+	bestCount := 0
+	secondCount := 0
+	for k, cnt := range trackCounts {
+		if cnt > bestCount {
+			secondCount = bestCount
+			bestCount = cnt
+			bestKey = k
+		} else if cnt > secondCount {
+			secondCount = cnt
+		}
+	}
+	if bestKey == "" || bestCount*10 < totalWithArtist*7 || bestCount <= secondCount || soloCounts[bestKey] == 0 {
+		return "", nil, false
+	}
+	dom := displayName[bestKey]
+	if strings.EqualFold(dom, "Various Artists") {
+		return "", nil, false
+	}
+
+	for _, tr := range tracks {
+		raw := strings.TrimSpace(tr.Tags.Artist)
+		if raw != "" && strings.ToLower(raw) != bestKey {
+			collabSet[raw] = true
+		}
+	}
+	var collabs []string
+	for c := range collabSet {
+		collabs = append(collabs, c)
+	}
+	sort.Strings(collabs)
+	if len(collabs) > 3 {
+		collabs = append(collabs[:3], "...")
+	}
+	return dom, collabs, true
+}
+
+func splitArtistCredits(raw string) []string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	// Replace common collaboration separators with a uniform delimiter.
+	for _, sep := range []string{"，", "、", "／", "；", ",", "/", ";", " & ", " × "} {
+		s = strings.ReplaceAll(s, sep, "\x00")
+	}
+	lower := strings.ToLower(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	wordSeps := []string{" featuring ", " feat. ", " feat ", " ft. ", " ft "}
+	for i < len(s) {
+		matched := 0
+		for _, ws := range wordSeps {
+			if strings.HasPrefix(lower[i:], ws) {
+				matched = len(ws)
+				break
+			}
+		}
+		if matched > 0 {
+			b.WriteByte('\x00')
+			i += matched
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(b.String(), "\x00") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		lk := strings.ToLower(tok)
+		if seen[lk] {
+			continue
+		}
+		seen[lk] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
 func evaluateMetadata(tracks []TrackInput, lk *LookupSuggestion) []Finding {
 	var findings []Finding
 	albumSet := map[string]bool{}
@@ -700,7 +816,11 @@ func evaluateMetadata(tracks []TrackInput, lk *LookupSuggestion) []Finding {
 				hint = fmt.Sprintf("（可参考单曲歌手: %s）", a)
 			}
 		case len(aaSet) == 0 && len(artistSet) > 1:
-			hint = "（存在多位歌手，可能是合辑 Various Artists）"
+			if dom, collabs, ok := detectDominantArtist(tracks); ok {
+				hint = fmt.Sprintf("（主歌手疑似 %s，含合作曲目: %s；请用 --album-artist 确认）", dom, strings.Join(collabs, " / "))
+			} else {
+				hint = "（存在多位歌手，可能是合辑 Various Artists；请用 --album-artist 确认）"
+			}
 		}
 		findings = append(findings, Finding{
 			RuleID:       RuleMissingMetadata,
