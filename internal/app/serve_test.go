@@ -468,3 +468,236 @@ func TestServeReadOnlyMethodsAndSPA(t *testing.T) {
 		t.Fatalf("GET /api/v1/unknown = %d content-type=%q, want JSON 404", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
+
+func TestServeIssue27RevokeLastActiveItemZerosCountsAndPreservesCatalog(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "ledger-issue27.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ledger := NewLedgerService(db)
+	art, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Test Artist"})
+	if err != nil {
+		t.Fatalf("CreateArtist: %v", err)
+	}
+
+	createRelease := func(title string, confirm bool) string {
+		res, rerr := ledger.CreateRelease(ctx, CreateReleaseRequest{
+			Input: core.CreateReleaseInput{
+				Title: title,
+				Artists: []core.CreateReleaseArtistInput{
+					{ArtistID: art.Value.ID, Position: 1, Role: core.RoleMain, CreditedName: "Test Artist"},
+				},
+			},
+		})
+		if rerr != nil {
+			t.Fatalf("CreateRelease(%s): %v", title, rerr)
+		}
+		if confirm {
+			if _, cerr := ledger.ConfirmRelease(ctx, ConfirmReleaseRequest{
+				ReleaseID:    res.Value.ID,
+				Reason:       "confirmed for test",
+				EvidenceJSON: `{"source":"manual"}`,
+				DecidedBy:    "owner",
+			}); cerr != nil {
+				t.Fatalf("ConfirmRelease(%s): %v", title, cerr)
+			}
+		}
+		return res.Value.ID
+	}
+
+	// Release A (confirmed): 2 items; Release B (confirmed): 1 item; Release C (pending): 0 items (catalog-only).
+	relA := createRelease("Release A", true)
+	relB := createRelease("Release B", true)
+	relC := createRelease("Release C", false)
+
+	addItem := func(relID string, additional bool) string {
+		res, aerr := ledger.AddItem(ctx, AddItemRequest{
+			Input: core.AddItemInput{
+				ReleaseID:      relID,
+				Kind:           core.KindPhysical,
+				AdditionalCopy: additional,
+				Reason:         "initial claim",
+				DecidedBy:      "owner",
+			},
+		})
+		if aerr != nil {
+			t.Fatalf("AddItem(%s): %v", relID, aerr)
+		}
+		return res.Value.Item.ID
+	}
+
+	itemA1 := addItem(relA, false)
+	itemA2 := addItem(relA, true)
+	itemB1 := addItem(relB, false)
+
+	revoke := func(itemID string) {
+		if _, rerr := ledger.RevokeItem(ctx, RevokeItemRequest{
+			Input: core.RevokeItemInput{
+				ItemID:    itemID,
+				Reason:    "removed",
+				DecidedBy: "owner",
+			},
+		}); rerr != nil {
+			t.Fatalf("RevokeItem(%s): %v", itemID, rerr)
+		}
+	}
+
+	// Revoke one copy of A and the only copy of B -> only itemA1 remains active.
+	revoke(itemA2)
+	revoke(itemB1)
+
+	newHandler := func() (http.Handler, func()) {
+		qo, qerr := storage.OpenQueryOnly(ctx, dbPath)
+		if qerr != nil {
+			t.Fatalf("OpenQueryOnly: %v", qerr)
+		}
+		return NewReadOnlyAPIHandler(NewLedgerService(qo), NewAssetService(qo), ServeOptions{AppVersion: "test-ver"}),
+			func() { _ = qo.Close() }
+	}
+
+	handler, closeQO := newHandler()
+	defer closeQO()
+
+	// Step 1: 1 active copy (A1), 1 active release (confirmed), 0 pending, 1 pop album.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/copies", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/copies = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var list apiCopyListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode copies: %v", err)
+	}
+	if list.Total != 1 || len(list.Copies) != 1 || list.Copies[0].Item.ID != itemA1 || list.Copies[0].DuplicateCount != 1 {
+		t.Fatalf("unexpected copies before final revoke: total=%d copies=%+v", list.Total, list.Copies)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/stats = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var stats core.CollectionStats
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats: %v", err)
+	}
+	if stats.TotalItems != 1 || stats.PhysicalItems != 1 || stats.DigitalItems != 0 ||
+		stats.TotalDistinctReleases != 1 || stats.ConfirmedReleases != 1 || stats.PendingConfirmationReleases != 0 {
+		t.Fatalf("unexpected stats before final revoke: %+v", stats)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/albums", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/pop/albums = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var pop PopAlbumsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &pop); err != nil {
+		t.Fatalf("decode pop albums: %v", err)
+	}
+	if pop.Total != 1 || len(pop.Albums) != 1 {
+		t.Fatalf("unexpected pop albums before final revoke: total=%d len=%d", pop.Total, len(pop.Albums))
+	}
+
+	// Step 2: revoke the last remaining active item (itemA1).
+	revoke(itemA1)
+
+	// Re-open query-only handle to guarantee fresh snapshot visibility.
+	handlerAfter, closeQOAfter := newHandler()
+	defer closeQOAfter()
+
+	rec = httptest.NewRecorder()
+	handlerAfter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/copies", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/copies after final revoke = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	list = apiCopyListResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode copies after final revoke: %v", err)
+	}
+	if list.Total != 0 || len(list.Copies) != 0 {
+		t.Fatalf("expected 0 active copies after final revoke, got total=%d copies=%+v", list.Total, list.Copies)
+	}
+
+	rec = httptest.NewRecorder()
+	handlerAfter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/stats after final revoke = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	stats = core.CollectionStats{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &stats); err != nil {
+		t.Fatalf("decode stats after final revoke: %v", err)
+	}
+	if stats != (core.CollectionStats{}) {
+		t.Fatalf("expected all-zero stats after final revoke, got %+v", stats)
+	}
+
+	rec = httptest.NewRecorder()
+	handlerAfter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/copies/"+itemA1, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET /api/v1/copies/%s after final revoke = %d, want 404 (body=%s)", itemA1, rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	handlerAfter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/albums", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/pop/albums after final revoke = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	pop = PopAlbumsResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pop); err != nil {
+		t.Fatalf("decode pop albums after final revoke: %v", err)
+	}
+	if pop.Total != 0 || len(pop.Albums) != 0 {
+		t.Fatalf("expected 0 pop albums after final revoke, got total=%d len=%d", pop.Total, len(pop.Albums))
+	}
+
+	// Step 3: catalog releases and revoked audit history must remain preserved.
+	rels, err := ledger.FindReleaseCandidates(ctx, storage.ReleaseFilter{})
+	if err != nil {
+		t.Fatalf("FindReleaseCandidates: %v", err)
+	}
+	if len(rels) != 3 {
+		t.Fatalf("expected 3 catalog releases preserved (A, B, C), got %d", len(rels))
+	}
+	gotRelIDs := map[string]bool{}
+	for _, r := range rels {
+		gotRelIDs[r.ID] = true
+	}
+	for _, id := range []string{relA, relB, relC} {
+		if !gotRelIDs[id] {
+			t.Fatalf("catalog release %s missing after final revoke", id)
+		}
+	}
+
+	allItems, err := ledger.ListItems(ctx, storage.ItemFilter{IncludeRevoked: true, Limit: 50})
+	if err != nil {
+		t.Fatalf("ListItems IncludeRevoked: %v", err)
+	}
+	if len(allItems.Items) != 3 {
+		t.Fatalf("expected 3 revoked items preserved in history, got %d", len(allItems.Items))
+	}
+	gotItemIDs := map[string]bool{}
+	for _, it := range allItems.Items {
+		if it.Status != core.ItemRevoked {
+			t.Fatalf("expected item %s to have status revoked, got %s", it.ID, it.Status)
+		}
+		gotItemIDs[it.ID] = true
+	}
+	for _, id := range []string{itemA1, itemA2, itemB1} {
+		if !gotItemIDs[id] {
+			t.Fatalf("revoked item %s missing from history", id)
+		}
+	}
+
+	detail, err := ledger.GetItem(ctx, itemA1)
+	if err != nil {
+		t.Fatalf("GetItem(%s): %v", itemA1, err)
+	}
+	if detail.Item.Status != core.ItemRevoked || detail.ClaimDecision == nil || detail.RevokeDecision == nil {
+		t.Fatalf("expected preserved revoked item with claim & revoke decisions, got %+v", detail)
+	}
+}

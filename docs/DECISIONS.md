@@ -23,7 +23,7 @@
 | 14 | 2026-12-27 | 文档精简：删除历史任务卡、验收报告、过时设计稿；以后任务说明写在 PR 里，`docs/` 只保留当前有效的产品、内核、架构、路线、决策与分支文档。 |
 | 15 | 2026-12-27 | 内部主键方案定为随机 **UUID v4 `TEXT`**（Go 标准库 `crypto/rand`，零新依赖，多设备同步不撞号）。 |
 | 16 | 2026-12-27 | 新增与分支无关的追加式裁决审计表 `ledger_decisions`（迁移 `002_ledger_decisions.sql`），记录 `claim_collection` 与 `confirm_release`，不耦合任何分支提案字段。 |
-| 17 | 2026-12-27 | 正式前端（B3 Web / PWA）采用 **React + TypeScript + Vite**，视觉遵循 Material 3 动态色彩体系（配合 `@material/material-color-utilities` 封面取色）；前端构建的静态产物通过 Go `embed` 打入单个二进制部署至 Linux NAS，NAS 端不依赖 Node.js。数字收藏首版视觉与交互设计基线见 [branches/ui-digital.md](branches/ui-digital.md)。 |
+| 17 | 2026-12-27 | 正式前端（B3 Web / PWA）采用 **React + TypeScript + Vite**（配合 Tailwind CSS v4 与纯 TypeScript 封面环境取色，未引入 `@material/material-color-utilities`）；前端构建的静态产物通过 Go `embed` 打入单个二进制部署至 Linux NAS，NAS 端不依赖 Node.js。设计基线见 [branches/design.md](branches/design.md) 与 [branches/gallery.md](branches/gallery.md)。 |
 | 18 | 2026-12-27 | 采纳 `tidy` 体检/清洗引擎与文件标准（[FILE-STANDARD.md](FILE-STANDARD.md)）：`internal/hygiene` 纯规则包（第 5 组架构门禁禁止 IO/DB/网络/外部进程/`adapters`）、只读 `doctor` 编排在 `internal/app`、纯 Go `internal/adapters/rawmeta` 只读容器解析、`.lrc` 与对应曲目同目录同基名、`Booklet/` 仅收纳附件、v1 移除 `--move-processed`（严守 K9）。 |
 | 19 | 2026-12-27 | 批准两项纯 Go 零 CGo 依赖供 `tidy` 写入阶段使用：`golang.org/x/text`（仅用于 `unicode/norm` NFC 规范化）及将已有间接依赖 `golang.org/x/sys` 升为直接依赖（用于 Linux `renameat2` / macOS `renamex_np` 整张专辑原子不覆盖落位）。 |
 | 20 | 2026-12-28 | 取消 `tidy` / `doctor --lookup` 的离线手填降级模式：启用外部查库时，如缓存未命中且网络离线、超时或查库服务不可用，直接 fail-closed 拦住报错（退出码 `5`，错误码 `LOOKUP_OFFLINE`），不静默降级；纯本地文件体检使用不带 `--lookup` 的 `doctor`。 |
@@ -35,6 +35,10 @@
 | 26 | 2026-12-28 | `H-010` FLAC 前置/尾部非标准数据清洗仅作用于暂存副本，校验解码 PCM、`STREAMINFO` MD5、图片与特殊元数据块。 |
 | 27 | 2026-12-28 | 封面策略：原图（含 PNG）作为档案保留，JPEG 95 作为展示或设备兼容副本；已有 JPEG 保持原始字节。 |
 | 28 | 2026-12-29 | 多图仅替换选定主图。FLAC / APIC 采用唯一 type 3，MP4 采用唯一 `covr` 的首个 `data`，单图沿用原选择。其余图片连同块头逐字节核验。结构异常、角色歧义或验证失败即停止。H-010 只复制已确认边界的原生 FLAC 区间，禁止重新编码。 |
+| 29 | 2026-12-29 | B4 外部候选源（MusicBrainz 实体图谱与 Discogs 实体版次/证据）严格限定在 `internal/adapters/lookup` 只读适配层与独立文件缓存，绝不自动写入账本或自动合并同条码版次（PR `#37` / `#39`）。 |
+| 30 | 2026-12-29 | 新增只读收藏快照导出 `musiclib export-catalog`（`catalog_snapshot/v1`），严格遵循 K2 口径、静止库只读、排他原子发布与隐私脱敏，供外部伴随工具只读消费（PR `#39`）。 |
+| 31 | 2026-12-29 | B3 展厅采用 schema v5 `gallery_*` 9 表（`005_gallery_tables.sql`，3 层 `Work → Recording → Release` 模型）；`musiclib serve` 默认严格只读，仅在显式 `--gallery-state` 时启用独立单连接写池写轻量展厅状态（遇锁返回 HTTP 503 `DATABASE_BUSY`），严禁写入内核表；离线同步 `musiclib gallery sync` 仅只读消费 B2 `asset_*` 与本地文件（PR `#40` / `#41`）。 |
+| 32 | 2026-12-29 | 仓库采用 MIT 开源许可证（根目录 `LICENSE`）；唱片店扫码对照「手里这版与家里那版」（原 Issue `#29`）交由外部伴随仓库实现，不纳入当前 MusicLib 内核/B3 排期。 |
 
 ## 待决
 
@@ -42,5 +46,5 @@
 | --- | --- | --- |
 | 误合并身份的处理时机（原 Q7） | merge/split 只改映射 + 审计，不删证据 | 首次需要 merge 时 |
 | NAS 存储池物理独立性确认交互 | 当前已拒绝同路径、软链别名、硬链接，并区分 `same_filesystem_device` / `distinct_device_unconfirmed` / `unknown`；NAS 同存储池双共享名需人工确认并记录依据 | NAS 实机验收时 |
-| B3 视觉与信息架构细化 | 交 Gemini App 基于 [branches/design.md](branches/design.md) 审定；后端只读 HTTP API 以 `#27` 撤销过滤为门槛，`#29` 唱片店查版延后一轮 | 下一轮设计评审后 |
+| B3 视觉与信息架构演进 | Mobile Pop Gallery V3.0、`serve` 实时 API 与 `#27` 撤销过滤/归零门禁已合入 `main`（详见 [branches/gallery.md](branches/gallery.md)）；PC 展厅、案头/书脊统一与 `gallery enrich-batch` 待下一阶段推进 | 下一阶段开工时 |
 | 归档分支细节 D1～D12（配置文件、模板语法、多碟、写标签实现、歌词等） | 见 [branches/archive.md](branches/archive.md) | 对应功能开工前 |

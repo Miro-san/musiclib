@@ -30,9 +30,10 @@ flowchart TD
 | `internal/core` | 内核领域类型与不变量规则（纯函数） | 任何 IO / DB / 网络 / 外部进程；展示文案；import storage / adapters / branches / app / hygiene |
 | `internal/hygiene` | `tidy` / `doctor` 体检规则（`H-xxx`）、`doctor/v1` 报告模型、`album_fingerprint`（纯函数） | 任何 IO / DB / 网络 / 外部进程；import storage / app / branches / adapters / `os` / `os/exec` / `io/fs` / `io/ioutil` / `syscall` / `net` / `net/http` / `database/sql` / SQLite |
 | `internal/storage` | SQLite：迁移、事务、幂等 `RunIdempotent`、备份/恢复、只读查询、结构约束（FK / CHECK / 追加式触发器） | 自行裁决业务规则（业务语义必须在 core 有规则与测试） |
-| `internal/app` | 内核应用服务（组合 core 规则 + storage）；`doctor` 只读体检编排；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe / ffmpeg |
+| `internal/app` | 内核应用服务（组合 core 规则 + storage）；`doctor` 只读体检编排；HTTP API（`serve`，默认只读 + 可选 `--gallery-state` 读写双池隔离）；CLI 展示、Shell 引用、退出码映射 | 直接写 SQL；直接调 ffprobe / ffmpeg |
 | `internal/branches/<name>` | 分支的编排与规则；分支自有表的模型/规则/规划（已建 `archive`、`asset`、`gallery`、`tidy`）；允许调用 `internal/core`、`internal/hygiene` 与 `internal/adapters`（例如 `archive`/`tidy` 复用 `localfs.CanonicalTargetPath` / `NormalizeNFC`） | 直接写内核表或 import `internal/storage` / `database/sql` / `modernc.org/sqlite` |
-| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核、NFC、排他复制、同卷校验、原子不覆盖落位）、`ffprobe`（只读探测）、`rawmeta`（纯 Go 只读 MP4/FLAC/MP3 容器解析与封面提取）、`ffmpeg`（只读解码验错、PCM 哈希、Preflight、`flac -t`、音质检测）、`tagger`（暂存副本白名单写标签与封面瘦身：`metaflac` / `AtomicParsley` / 纯 Go ID3v2，严禁 `ffmpeg -c copy`）、`lookup`（Apple iTunes 只读查库、内置限速、独立本地文件缓存，绝不写 SQLite） | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / `internal/hygiene` / SQL 包 |
+| `internal/adapters` | 外部能力：`localfs`（只读扫描、哈希、归档目标复核、NFC、排他复制、同卷校验、原子不覆盖落位）、`ffprobe`（只读探测）、`rawmeta`（纯 Go 只读 MP4/FLAC/MP3 容器解析与封面提取）、`ffmpeg`（只读解码验错、PCM 哈希、Preflight、`flac -t`、音质检测）、`tagger`（暂存副本白名单写标签与封面瘦身：`metaflac` / `AtomicParsley` / 纯 Go ID3v2，严禁 `ffmpeg -c copy`）、`lookup`（Apple iTunes / MusicBrainz / Discogs 只读查库（含 B4 实体图谱与版次证据）、内置限速、独立本地文件缓存，绝不写 SQLite） | 写账本；修改原始文件；做收藏/版次裁决；import `internal/branches` / `internal/storage` / `internal/app` / `internal/hygiene` / SQL 包 |
+| `web/` | B3 前端（React + TypeScript + Vite）；构建产物经 Go `embed`（`-tags embedweb`）打入单个二进制，NAS 端不依赖 Node.js | 绕过 HTTP API 直连 SQLite |
 | `internal/architecture` | 依赖门禁与纯度测试 | — |
 
 **依赖门禁**（`internal/architecture/architecture_test.go`，已实现，全部递归遍历非测试 `.go` 文件且空目录/缺目录/解析错误 fail-closed）：
@@ -47,6 +48,7 @@ flowchart TD
 - 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql` + `004_asset_tables.sql` + `005_gallery_tables.sql`（**v5**：27 表、32 显式索引、25 触发器；`gallery_*` 含流行/古典三层模型 `Work → Recording → Release`）。
 - 迁移 forward-only：按序、单事务、SHA-256 checksum、迁移前备份；无自动 DOWN；未知提交结果 fail-closed。撤销迁移用迁移前备份恢复（需人工批准）或前向补偿迁移。
 - 迁移文件命名：内核 `NNN_<描述>.sql`；分支 `NNN_<分支>_<描述>.sql`，分支表名带分支前缀。
+- 跨分支只读依赖（现状）：内核表（`001`～`003`）不引用任何分支表，移除 B3 Gallery 不影响内核 / B1 / B2；但 `gallery sync`（`internal/storage/gallery_batch.go`）与 `export-catalog`（`internal/storage/catalog.go`）当前对 B2 的 `asset_*` 表存在只读 `JOIN` / `LEFT JOIN`（仅在单独移除 B2 表时需同步调整这两处查询）。
 - 只读打开 `OpenReadOnly` 仅接受无 `-wal` / `-shm` 的干净库，不创建、不迁移。
 
 ## 4. 技术债
