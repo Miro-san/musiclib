@@ -25,6 +25,7 @@ func ReadOnlyDSN(path string) (string, error) {
 	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Set("immutable", "1")
+	q.Add("_pragma", "query_only(1)")
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMillis))
 	q.Add("_pragma", "temp_store(MEMORY)")
@@ -135,12 +136,35 @@ func QueryOnlyDSN(path string) (string, error) {
 	return u.String(), nil
 }
 
-// OpenQueryOnly opens an existing SQLite ledger database for read-only HTTP
-// serving. It never creates missing files and never runs migrations. Unlike
-// OpenReadOnly, it omits immutable=1 so live committed WAL writes remain
-// visible; when opening in a read-only directory with no WAL/SHM companions
-// fails, it falls back to OpenReadOnly.
-func OpenQueryOnly(ctx context.Context, path string) (*sql.DB, error) {
+// QueryMode selects whether a read-only connection may participate in WAL.
+type QueryMode int
+
+const (
+	LiveQuery QueryMode = iota
+	ImmutableSnapshot
+)
+
+// OpenQueryOnly validates the schema without migration. Default live readers
+// observe committed WAL updates. ImmutableSnapshot also forbids SQLite from
+// creating or touching WAL/SHM files and requires a clean, quiescent ledger.
+func OpenQueryOnly(ctx context.Context, path string, mode ...QueryMode) (*sql.DB, error) {
+	if len(mode) > 1 || len(mode) == 1 && mode[0] != LiveQuery && mode[0] != ImmutableSnapshot {
+		return nil, errors.New("invalid query mode")
+	}
+	var db *sql.DB
+	var err error
+	if len(mode) == 1 && mode[0] == ImmutableSnapshot {
+		db, err = OpenReadOnly(ctx, path)
+	} else {
+		db, err = openLiveQuery(ctx, path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return checkQuerySchema(ctx, db)
+}
+
+func openLiveQuery(ctx context.Context, path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, errors.New("storage: database path is empty")
 	}
@@ -183,6 +207,10 @@ func OpenQueryOnly(ctx context.Context, path string) (*sql.DB, error) {
 		db = roDB
 	}
 
+	return db, nil
+}
+
+func checkQuerySchema(ctx context.Context, db *sql.DB) (*sql.DB, error) {
 	plan, err := planMigrations(ctx, db, EmbeddedMigrations())
 	if err != nil {
 		_ = db.Close()
