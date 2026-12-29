@@ -10,10 +10,23 @@ import {
   DEFAULT_AMBIENT_RGB,
   deriveCopyDigitalStates,
   extractCoverGlowColor,
+  filterPopAlbumsByQuery,
+  getArtistInitial,
   getCachedCoverGlow,
+  getPopStageAlbums,
+  groupPopAlbumsByArtistInitial,
+  groupPopAlbumsByDecade,
   normalizePopFormat,
   samplePixelsDominantRgb,
+  sortPopAlbumsByArtist,
+  sortPopAlbumsByDecade,
+  sortPopAlbumsByRecent,
 } from "../src/lib/popGalleryAdapter.ts";
+import {
+  DETENT_THROTTLE_MS,
+  resetDetentThrottle,
+  triggerDetent,
+} from "../src/lib/popHaptics.ts";
 
 function makeView(overrides = {}) {
   return {
@@ -389,4 +402,136 @@ test("ambient color helpers clamp neon values, skip invalid pixels, and cache re
     DEFAULT_AMBIENT_RGB
   );
   clearCoverGlowCache();
+});
+
+test("getArtistInitial maps English, accented Latin, CJK pinyin, and fallback symbols", () => {
+  assert.equal(getArtistInitial("miles davis"), "M");
+  assert.equal(getArtistInitial("Miles Davis"), "M");
+  assert.equal(getArtistInitial("Édith Piaf"), "E");
+  assert.equal(getArtistInitial("王菲"), "W");
+  assert.equal(getArtistInitial("万能青年旅店"), "W");
+  assert.equal(getArtistInitial("伍佰 & China Blue"), "W");
+  assert.equal(getArtistInitial("本田竹広 Trio"), "B");
+  assert.equal(getArtistInitial("林忆莲"), "L");
+  assert.equal(getArtistInitial("周杰伦"), "Z");
+  assert.equal(getArtistInitial("陈奕迅"), "C");
+  assert.equal(getArtistInitial("邓丽君"), "D");
+  assert.equal(getArtistInitial("齐秦"), "Q");
+  assert.equal(getArtistInitial("阿妹"), "A");
+  assert.equal(getArtistInitial("2Pac"), "#");
+  assert.equal(getArtistInitial("   "), "#");
+});
+
+test("decade and recent sorting/grouping place undated items last and record first indexes", () => {
+  const sample = [
+    makeView({
+      copy: { id: "c-1", acquiredAt: "2024-03-14" },
+      release: { id: "r-1", workId: "w-a", releaseYear: 1959 },
+      work: { id: "w-a", title: "Kind of Blue", artist: "Miles Davis", year: 1959 },
+    }),
+    makeView({
+      copy: { id: "c-2", acquiredAt: "2026-12-20" },
+      release: { id: "r-2", workId: "w-b", releaseYear: 1996 },
+      work: { id: "w-b", title: "浮躁", artist: "王菲", year: 1996 },
+    }),
+    makeView({
+      copy: { id: "c-3" },
+      release: { id: "r-3", workId: "w-c", releaseYear: undefined },
+      work: { id: "w-c", title: "Undated Session", artist: "Unknown", year: undefined },
+    }),
+    makeView({
+      copy: { id: "c-4", acquiredAt: "2025-07-01" },
+      release: { id: "r-4", workId: "w-d", releaseYear: 1994 },
+      work: { id: "w-d", title: "浪人情歌", artist: "伍佰 & China Blue", year: 1994 },
+    }),
+  ];
+
+  const albums = adaptCopiesToPopAlbums(sample);
+  const byDecade = sortPopAlbumsByDecade(albums);
+  assert.deepEqual(
+    byDecade.map((a) => a.id),
+    ["w-b", "w-d", "w-a", "w-c"]
+  );
+
+  const decadeGroups = groupPopAlbumsByDecade(byDecade);
+  assert.deepEqual(decadeGroups, [
+    { decade: "1990s", firstAlbumId: "w-b", firstIndex: 0, count: 2 },
+    { decade: "1950s", firstAlbumId: "w-a", firstIndex: 2, count: 1 },
+  ]);
+
+  const byRecent = sortPopAlbumsByRecent(albums);
+  assert.deepEqual(
+    byRecent.map((a) => a.id),
+    ["w-b", "w-d", "w-a", "w-c"]
+  );
+});
+
+test("artist sorting and letter grouping merge multiple W artists and place # last", () => {
+  const sample = [
+    makeView({
+      copy: { id: "c1" },
+      release: { id: "r1", workId: "w1", releaseYear: 1996 },
+      work: { id: "w1", title: "浮躁", artist: "王菲", year: 1996 },
+    }),
+    makeView({
+      copy: { id: "c2" },
+      release: { id: "r2", workId: "w2", releaseYear: 2020 },
+      work: { id: "w2", title: "冀西南林路行", artist: "万能青年旅店", year: 2020 },
+    }),
+    makeView({
+      copy: { id: "c3" },
+      release: { id: "r3", workId: "w3", releaseYear: 1994 },
+      work: { id: "w3", title: "浪人情歌", artist: "伍佰 & China Blue", year: 1994 },
+    }),
+    makeView({
+      copy: { id: "c4" },
+      release: { id: "r4", workId: "w4", releaseYear: 1977 },
+      work: { id: "w4", title: "Heavy Weather", artist: "Weather Report", year: 1977 },
+    }),
+    makeView({
+      copy: { id: "c5" },
+      release: { id: "r5", workId: "w5", releaseYear: 1960 },
+      work: { id: "w5", title: "Incredible Jazz Guitar", artist: "Wes Montgomery", year: 1960 },
+    }),
+    makeView({
+      copy: { id: "c6" },
+      release: { id: "r6", workId: "w6", releaseYear: 1998 },
+      work: { id: "w6", title: "100% Album", artist: "99ers", year: 1998 },
+    }),
+  ];
+
+  const albums = adaptCopiesToPopAlbums(sample);
+  const byArtist = sortPopAlbumsByArtist(albums);
+  assert.equal(byArtist[byArtist.length - 1].artist, "99ers");
+
+  const groups = groupPopAlbumsByArtistInitial(byArtist);
+  assert.deepEqual(
+    groups.map((g) => g.letter),
+    ["W", "#"]
+  );
+  assert.equal(groups[0].artists.length, 5);
+  assert.equal(groups[1].artists[0].artist, "99ers");
+
+  const filtered = filterPopAlbumsByQuery(byArtist, "1996");
+  assert.deepEqual(
+    filtered.map((a) => a.title),
+    ["浮躁"]
+  );
+
+  const stage = getPopStageAlbums(albums, "decades", "199");
+  assert.deepEqual(
+    stage.map((a) => a.id),
+    ["w6", "w1", "w3"]
+  );
+});
+
+test("triggerDetent enforces >= 35ms throttle and suppresses on reduced motion", () => {
+  resetDetentThrottle();
+  assert.ok(DETENT_THROTTLE_MS >= 35);
+  assert.equal(triggerDetent({ now: 100, reducedMotion: true }), false);
+  assert.equal(triggerDetent({ now: 100, reducedMotion: false }), true);
+  assert.equal(triggerDetent({ now: 110, reducedMotion: false }), false);
+  assert.equal(triggerDetent({ now: 134, reducedMotion: false }), false);
+  assert.equal(triggerDetent({ now: 135, reducedMotion: false }), true);
+  resetDetentThrottle();
 });

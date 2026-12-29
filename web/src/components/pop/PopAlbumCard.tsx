@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Disc3 } from "lucide-react";
 import type { PopAlbum, PopFormatCategory } from "../../lib/popGalleryAdapter";
+import { useCoverParallax } from "./useCoverParallax";
 
 export type PopAlbumCardProps = {
   album: PopAlbum;
   index: number;
   priority: boolean;
+  parallaxEnabled: boolean;
   onOpenZoom: (
     album: PopAlbum,
     initialFormat: PopFormatCategory | null,
@@ -27,6 +29,7 @@ export function PopAlbumCard({
   album,
   index,
   priority,
+  parallaxEnabled,
   onOpenZoom,
   onOpenRelease,
   registerSwipeTarget,
@@ -35,6 +38,14 @@ export function PopAlbumCard({
   const [flipped, setFlipped] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const coverFaceRef = useRef<HTMLDivElement | null>(null);
+  const tiltRef = useRef<HTMLDivElement | null>(null);
+  const sheenRef = useRef<HTMLDivElement | null>(null);
+
+  useCoverParallax({
+    enabled: parallaxEnabled && !flipped,
+    tiltRef,
+    sheenRef,
+  });
 
   useEffect(() => {
     setImgFailed(false);
@@ -66,100 +77,107 @@ export function PopAlbumCard({
             className="pop-swipe-target"
             ref={(el) => registerSwipeTarget(album.id, el)}
           >
-            <div className="pop-flip-stage">
-              <button
-                type="button"
-                className={`pop-flip-inner ${flipped ? "is-flipped" : ""}`}
-                aria-pressed={flipped}
-                aria-label={
-                  flipped
-                    ? `翻转回《${album.title}》封面`
-                    : `查看《${album.title}》曲目表`
-                }
-                onClick={() => setFlipped((prev) => !prev)}
-              >
-                {/* 正面：专辑封面 */}
-                <div className="pop-flip-face pop-flip-front" ref={coverFaceRef}>
-                  {showCoverImg ? (
-                    <img
-                      src={album.coverUrl}
-                      alt={
-                        album.artist
-                          ? `${album.artist} — ${album.title}`
-                          : album.title
-                      }
-                      width={500}
-                      height={500}
-                      loading={priority ? "eager" : "lazy"}
-                      fetchPriority={priority ? "high" : "auto"}
-                      decoding="async"
-                      onError={() => setImgFailed(true)}
-                      draggable={false}
-                    />
-                  ) : (
-                    <div className="pop-cover-fallback">
-                      <div className="min-w-0">
-                        <p className="text-xl font-semibold leading-snug tracking-tight text-[#F4F5F8] line-clamp-3 break-words">
-                          {album.title}
-                        </p>
-                        {album.artist && (
-                          <p className="mt-2 text-sm text-[#9CA4B6] line-clamp-2 break-words">
-                            {album.artist}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex items-center justify-between text-[#7A8296]">
-                        <Disc3 className="h-5 w-5" aria-hidden="true" />
-                        {album.year !== undefined && (
-                          <span className="pop-tabular text-xs">{album.year}</span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 背面：曲目表 */}
-                <div
-                  className="pop-flip-face pop-flip-back"
-                  aria-hidden={!flipped}
+            <div className="pop-tilt-wrap" ref={tiltRef}>
+              <div className="pop-flip-stage">
+                <button
+                  type="button"
+                  className={`pop-flip-inner ${flipped ? "is-flipped" : ""}`}
+                  aria-pressed={flipped}
+                  aria-label={
+                    flipped
+                      ? `翻转回《${album.title}》封面`
+                      : `查看《${album.title}》曲目表`
+                  }
+                  onClick={() => setFlipped((prev) => !prev)}
                 >
-                  <div className="pop-back-header">
-                    <span className="text-xs font-semibold tracking-wide text-[#F4F5F8]">
-                      曲目表
-                    </span>
-                    {album.tracks.length > 0 && (
-                      <span className="pop-tabular text-[11px] text-[#7A8296]">
-                        {album.tracks.length} 首
-                      </span>
+                  {/* 正面：专辑封面 */}
+                  <div className="pop-flip-face pop-flip-front" ref={coverFaceRef}>
+                    {showCoverImg ? (
+                      <img
+                        src={album.coverUrl}
+                        alt={
+                          album.artist
+                            ? `${album.artist} — ${album.title}`
+                            : album.title
+                        }
+                        width={500}
+                        height={500}
+                        loading={priority ? "eager" : "lazy"}
+                        fetchPriority={priority ? "high" : "auto"}
+                        decoding="async"
+                        onError={() => setImgFailed(true)}
+                        draggable={false}
+                      />
+                    ) : (
+                      <div className="pop-cover-fallback">
+                        <div className="min-w-0">
+                          <p className="text-xl font-semibold leading-snug tracking-tight text-[#F4F5F8] line-clamp-3 break-words">
+                            {album.title}
+                          </p>
+                          {album.artist && (
+                            <p className="mt-2 text-sm text-[#9CA4B6] line-clamp-2 break-words">
+                              {album.artist}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between text-[#7A8296]">
+                          <Disc3 className="h-5 w-5" aria-hidden="true" />
+                          {album.year !== undefined && (
+                            <span className="pop-tabular text-xs">{album.year}</span>
+                          )}
+                        </div>
+                      </div>
                     )}
+                    <div
+                      className="pop-specular-sheen"
+                      ref={sheenRef}
+                      aria-hidden="true"
+                    />
                   </div>
 
-                  {album.tracks.length > 0 ? (
-                    <ol className="pop-track-list">
-                      {album.tracks.map((track) => (
-                        <li
-                          key={`${album.id}-track-${track.no}-${track.title}`}
-                          className="pop-track-row"
-                        >
-                          <span className="pop-tabular text-[11px] text-[#7A8296]">
-                            {String(track.no).padStart(2, "0")}
-                          </span>
-                          <span className="text-[#E6E9F0] truncate">
-                            {track.title}
-                          </span>
-                          <span className="pop-tabular text-[11px] text-[#7A8296]">
-                            {track.duration}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
-                  ) : (
-                    <div className="flex flex-1 items-center justify-center text-center text-sm text-[#9CA4B6]">
-                      当前账本未收录曲目表
+                  {/* 背面：曲目表 */}
+                  <div
+                    className="pop-flip-face pop-flip-back"
+                    aria-hidden={!flipped}
+                  >
+                    <div className="pop-back-header">
+                      <span className="text-xs font-semibold tracking-wide text-[#F4F5F8]">
+                        曲目表
+                      </span>
+                      {album.tracks.length > 0 && (
+                        <span className="pop-tabular text-[11px] text-[#7A8296]">
+                          {album.tracks.length} 首
+                        </span>
+                      )}
                     </div>
-                  )}
-                </div>
-              </button>
+
+                    {album.tracks.length > 0 ? (
+                      <ol className="pop-track-list">
+                        {album.tracks.map((track) => (
+                          <li
+                            key={`${album.id}-track-${track.no}-${track.title}`}
+                            className="pop-track-row"
+                          >
+                            <span className="pop-tabular text-[11px] text-[#7A8296]">
+                              {String(track.no).padStart(2, "0")}
+                            </span>
+                            <span className="text-[#E6E9F0] truncate">
+                              {track.title}
+                            </span>
+                            <span className="pop-tabular text-[11px] text-[#7A8296]">
+                              {track.duration}
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <div className="flex flex-1 items-center justify-center text-center text-sm text-[#9CA4B6]">
+                        当前账本未收录曲目表
+                      </div>
+                    )}
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -133,6 +133,7 @@ export type PopAlbum = {
   artist: string;
   year?: number;
   decade?: string;
+  latestAddedAt?: string;
   coverUrl?: string;
   mergedFormats: PopMergedFormat[];
   playbackStatus: PopPlaybackStatus;
@@ -141,6 +142,28 @@ export type PopAlbum = {
   copies: PopCopyItem[];
   personalNotes: PopPersonalNote[];
   releaseArchive: PopReleaseArchive;
+};
+
+export type PopHall = "pop" | "classical";
+export type PopDimension = "today" | "artist" | "decades" | "recent";
+
+export type PopDecadeGroup = {
+  decade: string;
+  firstAlbumId: string;
+  firstIndex: number;
+  count: number;
+};
+
+export type PopArtistBucket = {
+  artist: string;
+  firstAlbumId: string;
+  firstIndex: number;
+  count: number;
+};
+
+export type PopArtistLetterGroup = {
+  letter: string;
+  artists: PopArtistBucket[];
 };
 
 function cleanString(value: string | undefined | null): string | undefined {
@@ -637,6 +660,12 @@ export function adaptCopiesToPopAlbums(
       releaseYears.length > 0 ? Math.min(...releaseYears) : undefined;
     const year = group.work.year ?? earliestReleaseYear;
     const decade = year !== undefined ? `${Math.floor(year / 10) * 10}s` : undefined;
+    let latestAddedAt: string | undefined;
+    for (const cp of group.copies) {
+      if (cp.acquiredAt && (!latestAddedAt || cp.acquiredAt > latestAddedAt)) {
+        latestAddedAt = cp.acquiredAt;
+      }
+    }
 
     albums.push({
       id: groupKey,
@@ -645,6 +674,7 @@ export function adaptCopiesToPopAlbums(
       artist: group.work.artist,
       year,
       decade,
+      latestAddedAt,
       coverUrl: group.coverUrl,
       mergedFormats: computeMergedFormats(group.copies),
       playbackStatus: rollupPlaybackStatus(group.copies),
@@ -657,6 +687,224 @@ export function adaptCopiesToPopAlbums(
   }
 
   return albums;
+}
+
+// --- PR 2: 排序、年代/艺人首字母（含中文拼音）分组与快搜 ---
+
+const ZH_COLLATOR = new Intl.Collator("zh-Hans-CN");
+const PINYIN_INITIAL_BOUNDARIES: readonly (readonly [string, string])[] = [
+  ["A", "阿"],
+  ["B", "八"],
+  ["C", "擦"],
+  ["D", "搭"],
+  ["E", "蛾"],
+  ["F", "发"],
+  ["G", "噶"],
+  ["H", "哈"],
+  ["J", "讥"],
+  ["K", "喀"],
+  ["L", "拉"],
+  ["M", "妈"],
+  ["N", "拿"],
+  ["O", "哦"],
+  ["P", "趴"],
+  ["Q", "七"],
+  ["R", "然"],
+  ["S", "撒"],
+  ["T", "他"],
+  ["W", "挖"],
+  ["X", "西"],
+  ["Y", "丫"],
+  ["Z", "匝"],
+];
+
+/**
+ * 提取中英文艺人首字母（A–Z），用于两段式棘轮标尺。
+ * 拉丁变音字符去音标后取大写字母；中文汉字按 zh-Hans-CN 拼音区间映射；其余归为 "#"。
+ */
+export function getArtistInitial(artist: string): string {
+  const trimmed = (artist ?? "").trim();
+  if (!trimmed) return "#";
+
+  const first = Array.from(trimmed)[0];
+  if (!first) return "#";
+
+  const ascii = first.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (/^[A-Za-z]$/.test(ascii)) {
+    return ascii.toUpperCase();
+  }
+
+  if (/[\u3400-\u9fff]/.test(first)) {
+    let letter = "#";
+    for (const [candidate, boundary] of PINYIN_INITIAL_BOUNDARIES) {
+      if (ZH_COLLATOR.compare(first, boundary) >= 0) {
+        letter = candidate;
+      } else {
+        break;
+      }
+    }
+    return letter;
+  }
+
+  return "#";
+}
+
+function compareInitials(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a === "#") return 1;
+  if (b === "#") return -1;
+  return a < b ? -1 : 1;
+}
+
+/** 按年份降序排列（无年份排后），同年按标题排序。 */
+export function sortPopAlbumsByDecade(albums: PopAlbum[]): PopAlbum[] {
+  return [...albums].sort((a, b) => {
+    const aHas = a.year !== undefined;
+    const bHas = b.year !== undefined;
+    if (aHas && bHas) {
+      if (b.year! !== a.year!) return b.year! - a.year!;
+    } else if (aHas !== bHas) {
+      return aHas ? -1 : 1;
+    }
+    return ZH_COLLATOR.compare(a.title, b.title);
+  });
+}
+
+/** 提取年代列表及每组在当前序列中的首张唱片位置与张数。 */
+export function groupPopAlbumsByDecade(albums: PopAlbum[]): PopDecadeGroup[] {
+  const map = new Map<string, PopDecadeGroup>();
+  for (let i = 0; i < albums.length; i += 1) {
+    const alb = albums[i];
+    if (!alb.decade) continue;
+    const existing = map.get(alb.decade);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      map.set(alb.decade, {
+        decade: alb.decade,
+        firstAlbumId: alb.id,
+        firstIndex: i,
+        count: 1,
+      });
+    }
+  }
+  return [...map.values()];
+}
+
+/** 按最近入库日期（latestAddedAt）降序排列，无日期项排后并保持原有相对顺序。 */
+export function sortPopAlbumsByRecent(albums: PopAlbum[]): PopAlbum[] {
+  return albums
+    .map((album, idx) => ({ album, idx }))
+    .sort((a, b) => {
+      const aDate = a.album.latestAddedAt;
+      const bDate = b.album.latestAddedAt;
+      if (aDate && bDate) {
+        if (aDate !== bDate) return bDate.localeCompare(aDate);
+      } else if (Boolean(aDate) !== Boolean(bDate)) {
+        return aDate ? -1 : 1;
+      }
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.album);
+}
+
+/** 按艺人首字母（A–Z，# 置底）→ 艺人名 → 年份降序 → 标题排列。 */
+export function sortPopAlbumsByArtist(albums: PopAlbum[]): PopAlbum[] {
+  return [...albums].sort((a, b) => {
+    const initDiff = compareInitials(
+      getArtistInitial(a.artist),
+      getArtistInitial(b.artist)
+    );
+    if (initDiff !== 0) return initDiff;
+
+    const artistDiff = ZH_COLLATOR.compare(a.artist, b.artist);
+    if (artistDiff !== 0) return artistDiff;
+
+    const aHas = a.year !== undefined;
+    const bHas = b.year !== undefined;
+    if (aHas && bHas && b.year! !== a.year!) {
+      return b.year! - a.year!;
+    } else if (aHas !== bHas) {
+      return aHas ? -1 : 1;
+    }
+    return ZH_COLLATOR.compare(a.title, b.title);
+  });
+}
+
+/** 将已按艺人排序的列表按首字母分组，并汇总每位艺人的首张唱片与张数。 */
+export function groupPopAlbumsByArtistInitial(
+  albums: PopAlbum[]
+): PopArtistLetterGroup[] {
+  const byLetter = new Map<string, PopArtistBucket[]>();
+  for (let i = 0; i < albums.length; i += 1) {
+    const alb = albums[i];
+    const letter = getArtistInitial(alb.artist);
+    let buckets = byLetter.get(letter);
+    if (!buckets) {
+      buckets = [];
+      byLetter.set(letter, buckets);
+    }
+    const existing = buckets.find((b) => b.artist === alb.artist);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      buckets.push({
+        artist: alb.artist,
+        firstAlbumId: alb.id,
+        firstIndex: i,
+        count: 1,
+      });
+    }
+  }
+
+  return [...byLetter.entries()]
+    .sort(([a], [b]) => compareInitials(a, b))
+    .map(([letter, artists]) => ({ letter, artists }));
+}
+
+/** 快搜过滤：匹配标题、艺人、年份与年代。 */
+export function filterPopAlbumsByQuery(
+  albums: PopAlbum[],
+  query: string
+): PopAlbum[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return albums;
+  return albums.filter((alb) => {
+    const hay = [
+      alb.title,
+      alb.artist,
+      alb.year !== undefined ? String(alb.year) : "",
+      alb.decade ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+/** 按当前维度排序并可选应用快搜过滤（today 保持诚实默认顺序，不伪造策展文案）。 */
+export function getPopStageAlbums(
+  albums: PopAlbum[],
+  dimension: PopDimension,
+  searchQuery = ""
+): PopAlbum[] {
+  let ordered: PopAlbum[];
+  switch (dimension) {
+    case "decades":
+      ordered = sortPopAlbumsByDecade(albums);
+      break;
+    case "artist":
+      ordered = sortPopAlbumsByArtist(albums);
+      break;
+    case "recent":
+      ordered = sortPopAlbumsByRecent(albums);
+      break;
+    case "today":
+    default:
+      ordered = [...albums];
+      break;
+  }
+  return filterPopAlbumsByQuery(ordered, searchQuery);
 }
 
 export async function loadPopAlbums(

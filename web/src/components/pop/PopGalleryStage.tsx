@@ -1,31 +1,57 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import {
   DEFAULT_AMBIENT_RGB,
   extractCoverGlowColor,
+  getArtistInitial,
   getCachedCoverGlow,
+  getPopStageAlbums,
+  groupPopAlbumsByArtistInitial,
+  groupPopAlbumsByDecade,
   loadPopAlbums,
   type PopAlbum,
+  type PopDimension,
   type PopFormatCategory,
+  type PopHall,
   type RgbTuple,
 } from "../../lib/popGalleryAdapter";
+import { isReducedMotionPreferred, triggerDetent } from "../../lib/popHaptics";
 import type { DatasetMode, DataSourceMode } from "../../types/collection";
 import { PopAlbumCard } from "./PopAlbumCard";
+import { PopArtistScrubber } from "./PopArtistScrubber";
+import { PopDecadeScrubber } from "./PopDecadeScrubber";
+import { PopQuickSearch } from "./PopQuickSearch";
 import { PopReleaseSheet } from "./PopReleaseSheet";
+import { PopWheelPane, type PopWheelItem } from "./PopWheelPane";
 import { PopZoomLayer } from "./PopZoomLayer";
 import "./popGallery.css";
+
+const HALL_ITEMS: PopWheelItem[] = [
+  { id: "pop", label: "流行馆", meta: "POP GALLERY" },
+  { id: "classical", label: "古典馆", meta: "CLASSICAL" },
+];
+
+const DIMENSION_ITEMS: PopWheelItem[] = [
+  { id: "today", label: "今日策展", meta: "TODAY" },
+  { id: "artist", label: "艺术家", meta: "ARTIST" },
+  { id: "decades", label: "年代", meta: "DECADES" },
+  { id: "recent", label: "最近入库", meta: "RECENT" },
+];
+
+const SYSTEM_LEFT_EDGE_GUARD_PX = 24;
+const SPINE_PEEK_MS = 500;
 
 function ambientGradient([r, g, b]: RgbTuple): string {
   return `radial-gradient(62% 48% at 50% 34%, rgba(${r}, ${g}, ${b}, 0.34) 0%, rgba(${r}, ${g}, ${b}, 0.08) 46%, rgba(8, 9, 12, 0) 76%)`;
 }
 
 /**
- * 移动端流行馆 V3.0 · 全屏单卡舞台（/pop）：
- * - 100dvh + vertical scroll-snap 单页单卡
- * - 双层主色氛围光交叉平滑过渡（封面主色内存缓存，滑动零重复像素计算）
- * - 左滑或点介质胶囊触发原位 Zoom 展开层
- * - 点专辑名弹出客观「制作与发行档案」Sheet
+ * 移动端流行馆 V3.0 · PR 2 全屏单卡舞台（/pop）：
+ * - 三层空间滑轨：Depth 0 馆别滚轮 | Depth 1 维度滚轮 | Depth 2 全屏单卡舞台
+ * - 左滑（或点介质胶囊）原位 Zoom 展开个人收藏层；右滑（避开左缘 24px 系统手势区）或点脊柱微露进入维度滚轮
+ * - Decades 年代快跳标尺 / Artist 两段式 A–Z 子滚轮 / 顶部隐身快搜胶囊
+ * - 封面 ±6° 陀螺仪视差 + 静态漫反射扫光（离开 Depth 2 或打开弹层立即暂停）
  */
 export function PopGalleryStage({
   mode,
@@ -34,10 +60,23 @@ export function PopGalleryStage({
   mode: DatasetMode;
   dataSource: DataSourceMode;
 }) {
+  const navigate = useNavigate();
+
   const [albums, setAlbums] = useState<PopAlbum[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+
+  // 空间滑轨与维度状态
+  const [depth, setDepth] = useState<0 | 1 | 2>(2);
+  const [hall, setHall] = useState<PopHall>("pop");
+  const [dimension, setDimension] = useState<PopDimension>("today");
+  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [spinePeeking, setSpinePeeking] = useState(false);
+
+  // 隐身快搜状态
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
 
   // 双层氛围光交叉过渡
   const [glowSlots, setGlowSlots] = useState<{
@@ -56,30 +95,61 @@ export function PopGalleryStage({
   }>({ album: null, initialFormat: null, sourceRect: null });
   const [releaseAlbum, setReleaseAlbum] = useState<PopAlbum | null>(null);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const railRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
   const swipeTargetsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const coverElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const activeAlbumIdRef = useRef<string | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
+  const spineTimerRef = useRef<number | null>(null);
 
-  const swipeRef = useRef<{
+  const gestureRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
-    dragging: boolean;
+    intent: "none" | "zoom" | "rail";
     lastX: number;
     lastTime: number;
     velocityX: number;
     targetEl: HTMLDivElement | null;
-    album: PopAlbum;
+    album: PopAlbum | null;
   } | null>(null);
 
+  const stageAlbums = useMemo(
+    () => getPopStageAlbums(albums, dimension, searchQuery),
+    [albums, dimension, searchQuery]
+  );
+
+  const decadeGroups = useMemo(
+    () => (dimension === "decades" ? groupPopAlbumsByDecade(stageAlbums) : []),
+    [dimension, stageAlbums]
+  );
+
+  const artistGroups = useMemo(
+    () =>
+      dimension === "artist" ? groupPopAlbumsByArtistInitial(stageAlbums) : [],
+    [dimension, stageAlbums]
+  );
+
+  const currentAlbum = stageAlbums[activeIndex] ?? stageAlbums[0] ?? null;
+  const isSearching = searchQuery.trim().length > 0;
+  const activeDecade = currentAlbum?.decade;
+  const activeLetter = currentAlbum
+    ? getArtistInitial(currentAlbum.artist)
+    : undefined;
+
+  // 清理定时器
   useEffect(() => {
     return () => {
       if (suppressTimerRef.current !== null) {
         window.clearTimeout(suppressTimerRef.current);
         suppressTimerRef.current = null;
+      }
+      if (spineTimerRef.current !== null) {
+        window.clearTimeout(spineTimerRef.current);
+        spineTimerRef.current = null;
       }
     };
   }, []);
@@ -95,6 +165,26 @@ export function PopGalleryStage({
       }
     };
   }, []);
+
+  // 进入 Depth 2 瞬间触发左侧边缘脊柱微露（0.5s 后收回，零文字说明）
+  const triggerSpinePeek = useCallback(() => {
+    if (isReducedMotionPreferred()) return;
+    setSpinePeeking(true);
+    if (spineTimerRef.current !== null) {
+      window.clearTimeout(spineTimerRef.current);
+    }
+    spineTimerRef.current = window.setTimeout(() => {
+      setSpinePeeking(false);
+      spineTimerRef.current = null;
+    }, SPINE_PEEK_MS);
+  }, []);
+
+  useEffect(() => {
+    if (!loading && albums.length > 0 && depth === 2) {
+      const id = window.setTimeout(triggerSpinePeek, 220);
+      return () => window.clearTimeout(id);
+    }
+  }, [loading, albums.length, depth, triggerSpinePeek]);
 
   const fetchAlbums = useCallback(() => {
     let cancelled = false;
@@ -121,6 +211,14 @@ export function PopGalleryStage({
     return fetchAlbums();
   }, [fetchAlbums]);
 
+  // 维度或搜索词变化时回到顶部首张
+  useEffect(() => {
+    setActiveIndex(0);
+    if (stageRef.current) {
+      stageRef.current.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, [dimension, searchQuery]);
+
   const applyGlow = useCallback((rgb: RgbTuple) => {
     setGlowSlots((prev) => {
       const current = prev.colors[prev.active];
@@ -140,8 +238,8 @@ export function PopGalleryStage({
 
   // 提取当前与相邻封面主色（全部命中缓存，滑动零重复像素计算）
   useEffect(() => {
-    if (albums.length === 0) return;
-    const current = albums[activeIndex];
+    if (stageAlbums.length === 0) return;
+    const current = stageAlbums[activeIndex] ?? stageAlbums[0];
     if (!current) return;
 
     activeAlbumIdRef.current = current.id;
@@ -158,8 +256,7 @@ export function PopGalleryStage({
       });
     }
 
-    // 预热前后各一张
-    const neighbors = [albums[activeIndex - 1], albums[activeIndex + 1]];
+    const neighbors = [stageAlbums[activeIndex - 1], stageAlbums[activeIndex + 1]];
     for (const neighbor of neighbors) {
       if (neighbor?.coverUrl && !getCachedCoverGlow(neighbor.coverUrl)) {
         void extractCoverGlowColor(neighbor.coverUrl);
@@ -169,12 +266,12 @@ export function PopGalleryStage({
     return () => {
       cancelled = true;
     };
-  }, [albums, activeIndex, applyGlow]);
+  }, [stageAlbums, activeIndex, applyGlow]);
 
   // 监听垂直 scroll-snap 切换当前唱片
   useEffect(() => {
     const root = stageRef.current;
-    if (!root || albums.length === 0) return;
+    if (!root || stageAlbums.length === 0) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -195,7 +292,7 @@ export function PopGalleryStage({
     slides.forEach((slide) => observer.observe(slide));
 
     return () => observer.disconnect();
-  }, [albums]);
+  }, [stageAlbums]);
 
   const registerSwipeTarget = useCallback(
     (albumId: string, el: HTMLDivElement | null) => {
@@ -236,45 +333,120 @@ export function PopGalleryStage({
     setReleaseAlbum(null);
   }, []);
 
-  // 左滑手势进入右侧深层（原位 Zoom 展开个人收藏层）
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLElement>) => {
-    if (zoomState.album || releaseAlbum || albums.length === 0) return;
-    if ((e.target as HTMLElement).closest(".pop-fmt-pill, .pop-title-btn, a")) {
+  const scrollToAlbumById = useCallback(
+    (albumId: string) => {
+      const idx = stageAlbums.findIndex((alb) => alb.id === albumId);
+      if (idx >= 0) setActiveIndex(idx);
+      const target = stageRef.current?.querySelector(
+        `.pop-album-slide[data-album-id="${CSS.escape(albumId)}"]`
+      ) as HTMLElement | null;
+      if (target) {
+        target.scrollIntoView({
+          behavior: "auto",
+          block: "start",
+        });
+      }
+    },
+    [stageAlbums]
+  );
+
+  const commitDepth = useCallback((next: 0 | 1 | 2) => {
+    if (railRef.current) {
+      railRef.current.style.transition = "";
+      railRef.current.style.transform = "";
+    }
+    setDepth(next);
+  }, []);
+
+  const armSuppressNextClick = () => {
+    suppressNextClickRef.current = true;
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+    }
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressTimerRef.current = null;
+    }, 120);
+  };
+
+  // 统一无冲突空间滑轨 + 左滑 Zoom 手势控制器
+  const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (zoomState.album || releaseAlbum) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        "[data-pop-scrubber], .pop-fmt-pill, .pop-title-btn, .pop-quick-search, .pop-search-notch-hit, .pop-wheel-viewport, .pop-sound-btn, .pop-edge-peek-cover, .pop-edge-spine-peek, a, input"
+      )
+    ) {
       return;
     }
-    const album = albums[activeIndex];
-    if (!album) return;
 
-    swipeRef.current = {
+    gestureRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      dragging: false,
+      intent: "none",
       lastX: e.clientX,
       lastTime: performance.now(),
       velocityX: 0,
-      targetEl: swipeTargetsRef.current.get(album.id) ?? null,
-      album,
+      targetEl: currentAlbum
+        ? swipeTargetsRef.current.get(currentAlbum.id) ?? null
+        : null,
+      album: currentAlbum,
     };
   };
 
-  const handleStagePointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const g = swipeRef.current;
+  const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
 
     const dx = e.clientX - g.startX;
     const dy = e.clientY - g.startY;
 
-    if (!g.dragging) {
-      if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-        g.dragging = true;
+    // Depth 2 顶部轻下拉唤出隐身快搜胶囊
+    if (
+      g.intent === "none" &&
+      depth === 2 &&
+      !searchOpen &&
+      (stageRef.current?.scrollTop ?? 0) <= 2 &&
+      dy > 56 &&
+      Math.abs(dy) > Math.abs(dx) * 1.5
+    ) {
+      gestureRef.current = null;
+      setSearchOpen(true);
+      return;
+    }
+
+    if (g.intent === "none") {
+      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        if (depth === 2 && dx < 0) {
+          if (!g.album) {
+            gestureRef.current = null;
+            return;
+          }
+          g.intent = "zoom";
+        } else if (depth === 2 && dx > 0) {
+          // 避开屏幕左缘 24px 系统返回手势热区
+          if (g.startX < SYSTEM_LEFT_EDGE_GUARD_PX) {
+            gestureRef.current = null;
+            return;
+          }
+          g.intent = "rail";
+        } else if (depth === 1) {
+          g.intent = "rail";
+        } else if (depth === 0 && dx < 0 && hall === "pop") {
+          g.intent = "rail";
+        } else {
+          return;
+        }
+
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
           // ignore if pointer capture is unavailable
         }
       } else if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
-        swipeRef.current = null;
+        gestureRef.current = null;
         return;
       } else {
         return;
@@ -289,53 +461,85 @@ export function PopGalleryStage({
       g.lastTime = now;
     }
 
-    if (g.targetEl) {
+    if (g.intent === "zoom" && g.targetEl) {
       const prog = Math.min(1, Math.max(0, -dx / 180));
       g.targetEl.style.transition = "none";
       g.targetEl.style.transform = `scale(${(1 + prog * 0.065).toFixed(4)})`;
+    } else if (g.intent === "rail" && railRef.current && rootRef.current) {
+      const width = rootRef.current.clientWidth || window.innerWidth;
+      const base = -depth * width;
+      const maxMin = -2 * width;
+      const rawNext = base + dx;
+      const clamped = Math.min(0, Math.max(maxMin, rawNext));
+      railRef.current.style.transition = "none";
+      railRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
     }
   };
 
-  const handleStagePointerFinish = (
-    e: React.PointerEvent<HTMLElement>,
+  const handleRailPointerFinish = (
+    e: React.PointerEvent<HTMLDivElement>,
     cancelled: boolean
   ) => {
-    const g = swipeRef.current;
+    const g = gestureRef.current;
     if (!g || g.pointerId !== e.pointerId) return;
-    swipeRef.current = null;
+    gestureRef.current = null;
 
     if (g.targetEl) {
       g.targetEl.style.transition = "";
       g.targetEl.style.transform = "";
     }
 
-    if (!g.dragging) return;
-    // 拦截紧随其后的幽灵 click，防止起手左滑进 Zoom 时误翻背面
-    suppressNextClickRef.current = true;
-    if (suppressTimerRef.current !== null) {
-      window.clearTimeout(suppressTimerRef.current);
-    }
-    suppressTimerRef.current = window.setTimeout(() => {
-      suppressNextClickRef.current = false;
-      suppressTimerRef.current = null;
-    }, 120);
+    if (g.intent === "none") return;
+    // 拦截紧随其后的幽灵 click，防止起手左滑进 Zoom 或右滑进抽屉时误翻封面
+    armSuppressNextClick();
 
     const dx = e.clientX - g.startX;
     const rested = performance.now() - g.lastTime > 50;
     const velocity = cancelled || rested ? 0 : g.velocityX;
-    const flickedBack = velocity > 180;
 
-    if (!cancelled && !flickedBack && (dx < -56 || velocity < -420)) {
-      const coverEl = coverElsRef.current.get(g.album.id);
-      const rect = coverEl?.getBoundingClientRect() ?? null;
-      handleOpenZoom(g.album, null, rect);
+    if (g.intent === "zoom") {
+      const flickedBack = velocity > 180;
+      if (!cancelled && !flickedBack && g.album && (dx < -56 || velocity < -420)) {
+        const coverEl = coverElsRef.current.get(g.album.id);
+        const rect = coverEl?.getBoundingClientRect() ?? null;
+        handleOpenZoom(g.album, null, rect);
+      }
+      return;
+    }
+
+    if (g.intent === "rail") {
+      let nextDepth: 0 | 1 | 2 = depth;
+      if (!cancelled) {
+        if (depth > 0 && dx > 64) {
+          nextDepth = (depth - 1) as 0 | 1;
+        } else if (depth > 0 && velocity > 420 && dx > 0) {
+          nextDepth = (depth - 1) as 0 | 1;
+        } else if (depth < 2 && dx < -64 && !(depth === 0 && hall !== "pop")) {
+          nextDepth = (depth + 1) as 1 | 2;
+        } else if (
+          depth < 2 &&
+          velocity < -420 &&
+          dx < 0 &&
+          !(depth === 0 && hall !== "pop")
+        ) {
+          nextDepth = (depth + 1) as 1 | 2;
+        }
+      }
+      commitDepth(nextDepth);
     }
   };
 
+  const handleCloseSearch = useCallback(() => {
+    setSearchQuery("");
+    setSearchOpen(false);
+  }, []);
+
   const currentGlow = glowSlots.colors[glowSlots.active];
+  const isParallaxActive =
+    depth === 2 && !zoomState.album && !releaseAlbum && !searchOpen;
 
   return (
-    <div className="pop-gallery-root">
+    <div className="pop-gallery-root" ref={rootRef}>
       {/* 双层氛围光背景 */}
       <div
         className="pop-ambient-layer"
@@ -354,83 +558,215 @@ export function PopGalleryStage({
         aria-hidden="true"
       />
 
-      {/* 克制顶栏 */}
-      <header className="pop-topbar">
-        <Link to="/" className="pop-back-link">
-          <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-          <span>案头</span>
-        </Link>
-
-        {!loading && !loadError && albums.length > 0 && (
-          <span className="pop-index-pill" aria-live="polite">
-            {activeIndex + 1} / {albums.length}
-          </span>
-        )}
-      </header>
-
-      {/* 主舞台 */}
-      {loading ? (
-        <div className="relative z-10 flex h-[100dvh] items-center justify-center text-sm text-[#9CA4B6]">
-          正在载入流行馆…
-        </div>
-      ) : loadError ? (
-        <div className="relative z-10 flex h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
-          <p className="text-sm text-[#F4F5F8]">{loadError}</p>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={fetchAlbums}
-              className="pop-zoom-close"
-            >
-              重试
-            </button>
-            <Link to="/" className="pop-back-link">
-              返回案头
-            </Link>
-          </div>
-        </div>
-      ) : albums.length === 0 ? (
-        <div className="relative z-10 flex h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
-          <p className="text-sm text-[#9CA4B6]">当前账本没有可陈列的流行馆唱片。</p>
-          <Link to="/" className="pop-back-link">
-            返回案头
-          </Link>
-        </div>
-      ) : (
-        <main
-          ref={stageRef}
-          className="pop-stage-scroll"
-          aria-label="流行馆单卡画廊"
-          onPointerDown={handleStagePointerDown}
-          onPointerMove={handleStagePointerMove}
-          onPointerUp={(e) => handleStagePointerFinish(e, false)}
-          onPointerCancel={(e) => handleStagePointerFinish(e, true)}
-          onClickCapture={(e) => {
-            if (suppressNextClickRef.current) {
-              suppressNextClickRef.current = false;
-              if (suppressTimerRef.current !== null) {
-                window.clearTimeout(suppressTimerRef.current);
-                suppressTimerRef.current = null;
-              }
-              e.preventDefault();
-              e.stopPropagation();
+      {/* 三层空间滑轨：Depth 0 馆别 | Depth 1 维度 | Depth 2 单卡舞台 */}
+      <div
+        ref={railRef}
+        className="pop-spatial-rail"
+        data-depth={depth}
+        onPointerDown={handleRailPointerDown}
+        onPointerMove={handleRailPointerMove}
+        onPointerUp={(e) => handleRailPointerFinish(e, false)}
+        onPointerCancel={(e) => handleRailPointerFinish(e, true)}
+        onClickCapture={(e) => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            if (suppressTimerRef.current !== null) {
+              window.clearTimeout(suppressTimerRef.current);
+              suppressTimerRef.current = null;
             }
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
+        {/* Depth 0：馆别滚轮 */}
+        <PopWheelPane
+          heading="馆别"
+          items={HALL_ITEMS}
+          selectedId={hall}
+          onSelect={(id) => setHall(id as PopHall)}
+          onActivateSelected={(id) => {
+            if (id === "pop") commitDepth(1);
+            else navigate("/wall");
           }}
-        >
-          {albums.map((album, idx) => (
-            <PopAlbumCard
-              key={album.id}
-              album={album}
-              index={idx}
-              priority={idx <= 1}
-              onOpenZoom={handleOpenZoom}
-              onOpenRelease={handleOpenRelease}
-              registerSwipeTarget={registerSwipeTarget}
-              registerCoverEl={registerCoverEl}
-            />
-          ))}
-        </main>
-      )}
+          soundEnabled={soundEnabled}
+          onToggleSound={() => setSoundEnabled((prev) => !prev)}
+          footer={
+            hall === "classical" ? (
+              <div className="pop-hall-transition-card">
+                <p className="text-xs leading-relaxed text-[#9CA4B6]">
+                  古典馆与流行馆解耦展示，按作品与演绎版本组织。
+                </p>
+                <button
+                  type="button"
+                  className="pop-hall-enter-btn"
+                  onClick={() => navigate("/wall")}
+                >
+                  前往封面墙 / 古典视图
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="pop-hall-enter-btn"
+                onClick={() => {
+                  triggerDetent({ soundEnabled });
+                  commitDepth(1);
+                }}
+              >
+                进入流行馆维度
+              </button>
+            )
+          }
+        />
+
+        {/* Depth 1：维度滚轮 */}
+        <PopWheelPane
+          heading="维度"
+          items={DIMENSION_ITEMS}
+          selectedId={dimension}
+          onSelect={(id) => setDimension(id as PopDimension)}
+          onActivateSelected={() => commitDepth(2)}
+          soundEnabled={soundEnabled}
+          onToggleSound={() => setSoundEnabled((prev) => !prev)}
+          rightPeek={{
+            coverUrl: currentAlbum?.coverUrl,
+            title: currentAlbum?.title,
+            onEnter: () => commitDepth(2),
+          }}
+          footer={
+            dimension === "today" ? (
+              <p className="text-xs leading-relaxed text-[#7A8296]">
+                今日策展视图待后续接入历史发行与未翻牌记录，当前诚实陈列全部流行馆唱片。
+              </p>
+            ) : null
+          }
+        />
+
+        {/* Depth 2：全屏单卡舞台 */}
+        <div className="pop-rail-pane pop-stage-pane">
+          {/* 克制顶栏 */}
+          <header className="pop-topbar">
+            <Link to="/" className="pop-back-link">
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              <span>案头</span>
+            </Link>
+
+            {!loading && !loadError && stageAlbums.length > 0 && (
+              <span className="pop-index-pill" aria-live="polite">
+                {activeIndex + 1} / {stageAlbums.length}
+              </span>
+            )}
+          </header>
+
+          {/* 顶部隐身快搜 */}
+          <PopQuickSearch
+            open={searchOpen}
+            query={searchQuery}
+            resultCount={stageAlbums.length}
+            onOpenToggle={() => setSearchOpen((prev) => !prev)}
+            onQueryChange={setSearchQuery}
+            onCloseAndClear={handleCloseSearch}
+          />
+
+          {/* 左侧边缘脊柱微露（无文字提示，入场轻弹 0.5s 后收回） */}
+          <button
+            type="button"
+            className={`pop-edge-spine-peek ${spinePeeking ? "is-peeking" : ""}`}
+            aria-label="打开维度滚轮"
+            onClick={() => {
+              triggerDetent({ soundEnabled });
+              commitDepth(1);
+            }}
+          />
+
+          {/* 主舞台 */}
+          {loading ? (
+            <div className="relative z-10 flex h-[100dvh] items-center justify-center text-sm text-[#9CA4B6]">
+              正在载入流行馆…
+            </div>
+          ) : loadError ? (
+            <div className="relative z-10 flex h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
+              <p className="text-sm text-[#F4F5F8]">{loadError}</p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={fetchAlbums}
+                  className="pop-zoom-close"
+                >
+                  重试
+                </button>
+                <Link to="/" className="pop-back-link">
+                  返回案头
+                </Link>
+              </div>
+            </div>
+          ) : stageAlbums.length === 0 ? (
+            <div className="relative z-10 flex h-[100dvh] flex-col items-center justify-center gap-4 px-6 text-center">
+              <p className="text-sm text-[#9CA4B6]">
+                {isSearching
+                  ? "未找到匹配的唱片。"
+                  : "当前账本没有可陈列的流行馆唱片。"}
+              </p>
+              {isSearching ? (
+                <button
+                  type="button"
+                  onClick={handleCloseSearch}
+                  className="pop-zoom-close"
+                >
+                  清空搜索
+                </button>
+              ) : (
+                <Link to="/" className="pop-back-link">
+                  返回案头
+                </Link>
+              )}
+            </div>
+          ) : (
+            <main
+              ref={stageRef}
+              className="pop-stage-scroll"
+              aria-label="流行馆单卡画廊"
+            >
+              {stageAlbums.map((album, idx) => (
+                <PopAlbumCard
+                  key={album.id}
+                  album={album}
+                  index={idx}
+                  priority={idx <= 1}
+                  parallaxEnabled={isParallaxActive && idx === activeIndex}
+                  onOpenZoom={handleOpenZoom}
+                  onOpenRelease={handleOpenRelease}
+                  registerSwipeTarget={registerSwipeTarget}
+                  registerCoverEl={registerCoverEl}
+                />
+              ))}
+            </main>
+          )}
+
+          {/* 大曲库右侧棘轮标尺 */}
+          {!loading && !loadError && !isSearching && depth === 2 && (
+            <>
+              {dimension === "decades" && (
+                <PopDecadeScrubber
+                  groups={decadeGroups}
+                  activeDecade={activeDecade}
+                  soundEnabled={soundEnabled}
+                  onJumpToAlbum={scrollToAlbumById}
+                />
+              )}
+              {dimension === "artist" && (
+                <PopArtistScrubber
+                  groups={artistGroups}
+                  activeLetter={activeLetter}
+                  soundEnabled={soundEnabled}
+                  onJumpToAlbum={scrollToAlbumById}
+                />
+              )}
+            </>
+          )}
+        </div>
+      </div>
 
       {/* 原位 Zoom 个人收藏展开层 */}
       <PopZoomLayer
