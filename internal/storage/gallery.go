@@ -182,6 +182,28 @@ type GalleryLyricTrackKey struct {
 	TrackNumber int `json:"track_number"`
 }
 
+// GalleryTrackLyricTranslationRow mirrors one row of gallery_track_lyric_translations.
+type GalleryTrackLyricTranslationRow struct {
+	ID          string `json:"id"`
+	ReleaseID   string `json:"release_id"`
+	DiscNumber  int    `json:"disc_number"`
+	TrackNumber int    `json:"track_number"`
+	TargetLang  string `json:"target_lang"`
+	SourceLang  string `json:"source_lang,omitempty"`
+	PlainText   string `json:"plain_text,omitempty"`
+	SyncedLRC   string `json:"synced_lrc,omitempty"`
+	Provider    string `json:"provider"`
+	Model       string `json:"model,omitempty"`
+	SourceHash  string `json:"source_hash"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+// GalleryTrackLyricTranslationMeta holds narrow translation metadata loaded in batch snapshots.
+type GalleryTrackLyricTranslationMeta struct {
+	Provider   string `json:"provider"`
+	SourceHash string `json:"source_hash"`
+}
+
 // GalleryStore provides read/write access to the Gallery branch tables
 // (gallery_*). It never writes to core ledger tables.
 type GalleryStore struct {
@@ -1238,6 +1260,7 @@ type GalleryIngestStatus struct {
 	ReleasesWithCredits     int `json:"releases_with_credits"`
 	ReleasesWithLyrics      int `json:"releases_with_lyrics"`
 	LyricTracks             int `json:"lyric_tracks"`
+	TranslatedLyricTracks   int `json:"translated_lyric_tracks"`
 }
 
 // GetGalleryIngestStatus computes gallery coverage counts over active releases
@@ -1305,7 +1328,12 @@ func (s *GalleryStore) GetGalleryIngestStatus(ctx context.Context) (GalleryInges
 			   FROM gallery_track_lyrics tl
 			   JOIN active_rels ar ON ar.release_id = tl.release_id
 			  WHERE length(trim(coalesce(tl.plain_text, ''), ' ' || char(9) || char(10) || char(13))) > 0
-			     OR length(trim(coalesce(tl.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0)
+			     OR length(trim(coalesce(tl.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0),
+			(SELECT COUNT(DISTINCT t.release_id || char(31) || t.disc_number || char(31) || t.track_number)
+			   FROM gallery_track_lyric_translations t
+			   JOIN active_rels ar ON ar.release_id = t.release_id
+			  WHERE length(trim(coalesce(t.plain_text, ''), ' ' || char(9) || char(10) || char(13))) > 0
+			     OR length(trim(coalesce(t.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0)
 	`).Scan(
 		&st.ActiveReleases,
 		&st.LinkedWorkReleases,
@@ -1315,6 +1343,7 @@ func (s *GalleryStore) GetGalleryIngestStatus(ctx context.Context) (GalleryInges
 		&st.ReleasesWithCredits,
 		&st.ReleasesWithLyrics,
 		&st.LyricTracks,
+		&st.TranslatedLyricTracks,
 	)
 	if err != nil {
 		return GalleryIngestStatus{}, fmt.Errorf("storage: query gallery ingest status: %w", err)
@@ -1866,4 +1895,113 @@ func (s *GalleryStore) DeleteTrackLyrics(ctx context.Context, releaseID string, 
 		return fmt.Errorf("%w: gallery_track_lyrics (%s d%d t%d)", core.ErrNotFound, releaseID, discNumber, trackNumber)
 	}
 	return nil
+}
+
+// --- gallery_track_lyric_translations ---
+
+// UpsertTrackLyricTranslation inserts or updates a lyric translation keyed by
+// (release_id, disc_number, track_number, target_lang). Existing rows with
+// provider='manual' are never overwritten unless excluded.provider='manual'.
+func (s *GalleryStore) UpsertTrackLyricTranslation(ctx context.Context, row GalleryTrackLyricTranslationRow) (GalleryTrackLyricTranslationRow, error) {
+	now := s.nowRFC3339()
+	row.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_track_lyric_translations
+		    (id, release_id, disc_number, track_number, target_lang, source_lang, plain_text, synced_lrc, provider, model, source_hash, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(release_id, disc_number, track_number, target_lang) DO UPDATE SET
+		    source_lang = excluded.source_lang,
+		    plain_text  = excluded.plain_text,
+		    synced_lrc  = excluded.synced_lrc,
+		    provider    = excluded.provider,
+		    model       = excluded.model,
+		    source_hash = excluded.source_hash,
+		    updated_at  = excluded.updated_at
+		 WHERE gallery_track_lyric_translations.provider <> 'manual'
+		    OR excluded.provider = 'manual'`,
+		row.ID, row.ReleaseID, row.DiscNumber, row.TrackNumber,
+		row.TargetLang, nullString(row.SourceLang), nullString(row.PlainText), nullString(row.SyncedLRC),
+		row.Provider, nullString(row.Model), row.SourceHash, row.UpdatedAt)
+	if err != nil {
+		return GalleryTrackLyricTranslationRow{}, fmt.Errorf("storage: upsert gallery_track_lyric_translations (%s d%d t%d %s): %w",
+			row.ReleaseID, row.DiscNumber, row.TrackNumber, row.TargetLang, err)
+	}
+	return s.GetTrackLyricTranslation(ctx, row.ReleaseID, row.DiscNumber, row.TrackNumber, row.TargetLang)
+}
+
+func (s *GalleryStore) GetTrackLyricTranslation(ctx context.Context, releaseID string, discNumber, trackNumber int, targetLang string) (GalleryTrackLyricTranslationRow, error) {
+	var r GalleryTrackLyricTranslationRow
+	var sourceLang, plain, synced, model sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, release_id, disc_number, track_number, target_lang, source_lang, plain_text, synced_lrc, provider, model, source_hash, updated_at
+		   FROM gallery_track_lyric_translations
+		  WHERE release_id = ? AND disc_number = ? AND track_number = ? AND target_lang = ?`,
+		releaseID, discNumber, trackNumber, targetLang).
+		Scan(&r.ID, &r.ReleaseID, &r.DiscNumber, &r.TrackNumber, &r.TargetLang, &sourceLang, &plain, &synced, &r.Provider, &model, &r.SourceHash, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, fmt.Errorf("%w: gallery_track_lyric_translations (%s d%d t%d %s)", core.ErrNotFound, releaseID, discNumber, trackNumber, targetLang)
+	}
+	if err != nil {
+		return r, fmt.Errorf("storage: get gallery_track_lyric_translations (%s d%d t%d %s): %w", releaseID, discNumber, trackNumber, targetLang, err)
+	}
+	r.SourceLang = sourceLang.String
+	r.PlainText = plain.String
+	r.SyncedLRC = synced.String
+	r.Model = model.String
+	return r, nil
+}
+
+// ListTrackLyricTranslations returns stored translations for releaseID,
+// optionally filtered by targetLang, ordered deterministically.
+func (s *GalleryStore) ListTrackLyricTranslations(ctx context.Context, releaseID, targetLang string) ([]GalleryTrackLyricTranslationRow, error) {
+	releaseID = strings.TrimSpace(releaseID)
+	targetLang = strings.TrimSpace(targetLang)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, release_id, disc_number, track_number, target_lang, source_lang, plain_text, synced_lrc, provider, model, source_hash, updated_at
+		   FROM gallery_track_lyric_translations
+		  WHERE release_id = ?
+		    AND (? = '' OR target_lang = ?)
+		  ORDER BY disc_number, track_number, target_lang`,
+		releaseID, targetLang, targetLang)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list gallery_track_lyric_translations for release %q: %w", releaseID, err)
+	}
+	defer rows.Close()
+	out := []GalleryTrackLyricTranslationRow{}
+	for rows.Next() {
+		var r GalleryTrackLyricTranslationRow
+		var sourceLang, plain, synced, model sql.NullString
+		if err := rows.Scan(&r.ID, &r.ReleaseID, &r.DiscNumber, &r.TrackNumber, &r.TargetLang, &sourceLang, &plain, &synced, &r.Provider, &model, &r.SourceHash, &r.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_track_lyric_translations: %w", err)
+		}
+		r.SourceLang = sourceLang.String
+		r.PlainText = plain.String
+		r.SyncedLRC = synced.String
+		r.Model = model.String
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ClearCachedTrackLyricTranslations deletes only non-manual cached translation
+// rows (provider <> 'manual'), preserving manual translations intact.
+func (s *GalleryStore) ClearCachedTrackLyricTranslations(ctx context.Context, releaseID string) (int64, error) {
+	releaseID = strings.TrimSpace(releaseID)
+	var (
+		res sql.Result
+		err error
+	)
+	if releaseID != "" {
+		res, err = s.db.ExecContext(ctx,
+			`DELETE FROM gallery_track_lyric_translations WHERE release_id = ? AND provider <> 'manual'`,
+			releaseID)
+	} else {
+		res, err = s.db.ExecContext(ctx,
+			`DELETE FROM gallery_track_lyric_translations WHERE provider <> 'manual'`)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("storage: clear cached gallery_track_lyric_translations: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }

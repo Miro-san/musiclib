@@ -19,17 +19,17 @@ flowchart LR
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v5：27 表 / 32 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）已合入 `#40`，补齐 stage-then-publish 恢复、FK 校验与连续迁移前缀校验 |
+| SQLite 账本 schema（v6：28 表 / 33 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）+ `006_gallery_lyric_translations.sql`（非中文歌词隔离译文表） |
 | **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含 `#33` #30 版次/目录号冲突保守匹配与 `--choose-reason` 强约束） |
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
 | **B1 数字归档整理**：`tidy <plan\|apply\|resume>` 写入闭环 + `#38` 多图无损改写与 H-010 流式清洗 | ✅ 已实现 FLAC / ID3v2.3&2.4 / MP4 主图定点替换、完整块回读、RFC 9639 边界验证与零重编码流式暂存（30 MB 合成样本与 `-race` CI 全绿）；真实 NAS 批量验收待执行 |
 | **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已完成并合入 `#40` 列表态 SQL 批量聚合下推（不再全量加载 `asset_files` 路径与哈希） |
 | **B3 Mobile Pop Gallery V3.0 与 `musiclib serve` API** | ✅ 已合入 `#40`：默认只读 + `--gallery-state` 读写双池隔离、HTTP 503 `DATABASE_BUSY` 映射、首屏 O(1) 批量查询、移动端 V3.0 全套实时联调与 `PopLyricSheet` 歌词浮层 |
 | **B4 外部候选源（只读）** | ✅ 已合入 `#37` + `#39`：MusicBrainz 实体图谱与 Discogs 版次/证据（含 `MasterID`、限流与离线缓存），严守零写入边界 |
-| **B3 展厅离线入库与同步 CLI** | ✅ 已合入 `#41`：`musiclib gallery <cover-register\|lyrics-import\|enrich\|status\|sync>`（离线批量封面/主色缓存、`ffprobe` 含 `stream_tags` 曲目表、双路歌词优先级 `manual > local_file > embedded_tag > lrclib`、可选 `--link-works`），严守零内核写入 |
+| **B3 展厅离线入库与在线批量补全 CLI** | ✅ 已实现 `musiclib gallery <cover-register\|lyrics-import\|enrich\|enrich-batch\|status\|sync>`（离线批量封面/主色缓存、`large_cover > folder` 优先级、`ffprobe` 含 `stream_tags` 曲目表、双路歌词优先级 `manual > local_file > embedded_tag > lrclib`、可选 `--auto-match` 保守匹配、LRCLIB 补歌词、非中文歌词 OpenAI-compatible 隔离译文），严守零内核写入 |
 | **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（如 CrateScout）接入 |
 | 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、关键三包 `-race`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| 后续优先级：`musiclib gallery enrich-batch`（批量在线补全 + 可选 LRCLIB）→ 本地实体条码/目录号快录 → PC 展厅前端 → iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
+| 后续优先级：本地实体条码/目录号快录 → 展厅译文只读 API 与 PC 展厅前端 → iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 

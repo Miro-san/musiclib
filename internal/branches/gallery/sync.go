@@ -27,9 +27,9 @@ var syncAudioExts = map[string]bool{
 
 var externalCoverStemPriority = map[string]int{
 	"cover":       1,
-	"folder":      2,
-	"front":       3,
-	"large_cover": 4,
+	"front":       2,
+	"large_cover": 3,
+	"folder":      4,
 }
 
 var externalCoverExtPriority = map[string]int{
@@ -64,7 +64,7 @@ func IsSyncAudioFile(name string) bool {
 
 // RankExternalCoverCandidates filters top-level filenames for supported
 // external cover names and sorts them in strict priority order:
-// cover > folder > front > large_cover (case-insensitive), then
+// cover > front > large_cover > folder (case-insensitive), then
 // .jpg > .jpeg > .png, then lexicographical ascending.
 // Entries containing path separators are ignored.
 func RankExternalCoverCandidates(fileNames []string) []string {

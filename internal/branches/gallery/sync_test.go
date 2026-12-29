@@ -29,19 +29,19 @@ func TestRankExternalCoverCandidates(t *testing.T) {
 		"cover.jpg",
 		"Cover.JPEG",
 		"cover.png",
-		"FOLDER.jpg",
-		"folder.png",
 		"Front.jpeg",
 		"front.png",
 		"LARGE_COVER.JPG",
+		"FOLDER.jpg",
+		"folder.png",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("RankExternalCoverCandidates = %v, want %v", got, want)
 	}
 
-	best, ok := SelectExternalCoverCandidate([]string{"large_cover.jpg", "folder.jpg"})
-	if !ok || best != "folder.jpg" {
-		t.Fatalf("SelectExternalCoverCandidate = (%q, %v), want (folder.jpg, true)", best, ok)
+	best, ok := SelectExternalCoverCandidate([]string{"folder.jpg", "large_cover.jpg"})
+	if !ok || best != "large_cover.jpg" {
+		t.Fatalf("SelectExternalCoverCandidate = (%q, %v), want (large_cover.jpg, true)", best, ok)
 	}
 	if _, ok := SelectExternalCoverCandidate([]string{"readme.txt", "nested/cover.jpg"}); ok {
 		t.Fatal("expected no candidate")

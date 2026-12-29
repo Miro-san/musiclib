@@ -61,8 +61,8 @@ func TestMigration005UpgradeFromV4WithBackup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = upgraded.Close() })
 
-	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 5 {
-		t.Fatalf("SchemaVersion = (%d, %v), want 5", sv, err)
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion = (%d, %v), want %d", sv, err, LatestSchemaVersion)
 	}
 	entries := readDirNames(t, backupDir)
 	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v4-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
@@ -80,10 +80,10 @@ func TestMigration005UpgradeFromV4WithBackup(t *testing.T) {
 
 	// Idempotent re-migrate.
 	if err := Migrate(ctx, upgraded, EmbeddedMigrations()); err != nil {
-		t.Fatalf("idempotent Migrate v5: %v", err)
+		t.Fatalf("idempotent Migrate latest: %v", err)
 	}
-	if n := queryInt(t, upgraded, `SELECT COUNT(*) FROM schema_migrations`); n != 5 {
-		t.Fatalf("schema_migrations count = %d, want 5", n)
+	if n := queryInt(t, upgraded, `SELECT COUNT(*) FROM schema_migrations`); n != LatestSchemaVersion {
+		t.Fatalf("schema_migrations count = %d, want %d", n, LatestSchemaVersion)
 	}
 }
 
@@ -1337,5 +1337,175 @@ func TestLoadGallerySyncSnapshot(t *testing.T) {
 	}
 	if len(single.ExistingLyrics) != 0 {
 		t.Fatalf("expected no lyrics for rel-b, got %+v", single.ExistingLyrics)
+	}
+}
+
+func TestMigration006UpgradeFromV5WithBackup(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v5.db")
+	v5FS := fstest.MapFS{}
+	for _, name := range []string{
+		"001_initial.sql",
+		"002_ledger_decisions.sql",
+		"003_core_k6.sql",
+		"004_asset_tables.sql",
+		"005_gallery_tables.sql",
+	} {
+		data, err := fs.ReadFile(EmbeddedMigrations(), name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		v5FS[name] = &fstest.MapFile{Data: data}
+	}
+
+	raw, err := openRaw(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openRaw v5: %v", err)
+	}
+	if err := Migrate(ctx, raw, v5FS); err != nil {
+		_ = raw.Close()
+		t.Fatalf("migrate v5: %v", err)
+	}
+	insertRelease(t, raw, fixtureRelease1ID, "Existing Album", 2005)
+	mustExec(t, raw,
+		`INSERT INTO gallery_track_lyrics (id, release_id, disc_number, track_number, plain_text, source, updated_at)
+		 VALUES ('lyr-v5', ?, 1, 1, 'Original', 'local_file', ?)`, fixtureRelease1ID, fixtureTimestamp)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close v5: %v", err)
+	}
+
+	backupDir := makeBackupDir(t, dbPath)
+	upgraded, err := OpenWithBackup(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenWithBackup v5->v6: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 6 {
+		t.Fatalf("SchemaVersion = (%d, %v), want 6", sv, err)
+	}
+	entries := readDirNames(t, backupDir)
+	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v5-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
+		t.Fatalf("expected one pre-migration v5 backup, got %v", entries)
+	}
+	if got := tableNames(t, upgraded); !reflect.DeepEqual(got, expectedTables) {
+		t.Fatalf("tables = %v, want %v", got, expectedTables)
+	}
+	if got := queryString(t, upgraded, `SELECT plain_text FROM gallery_track_lyrics WHERE id = 'lyr-v5'`); got != "Original" {
+		t.Fatalf("existing lyrics lost: %q", got)
+	}
+}
+
+func TestTrackLyricTranslationUpsertManualProtectionAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertArtist(t, db, fixtureArtistID, "Hikaru Utada")
+	insertRelease(t, db, fixtureRelease1ID, "First Love", 1999)
+	mustExec(t, db,
+		`INSERT INTO release_artists (release_id, artist_id, position, role, credited_name)
+		 VALUES (?, ?, 1, 'main', 'Utada Hikaru')`, fixtureRelease1ID, fixtureArtistID)
+	insertCollectionItem(t, db, fixtureItem1ID, fixtureRelease1ID, "digital")
+	insertRelease(t, db, fixtureRelease2ID, "Goldberg Variations", 1981)
+	insertCollectionItem(t, db, fixtureItem2ID, fixtureRelease2ID, "physical")
+	mustExec(t, db,
+		`INSERT INTO external_identities (id, provider, entity_type, entity_id, external_id, status, first_seen_at, created_at, updated_at)
+		 VALUES ('ext-mb-1', 'musicbrainz', 'release', ?, 'mb-rel-1111', 'active', ?, ?, ?)`,
+		fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, db,
+		`INSERT INTO external_identities (id, provider, entity_type, entity_id, external_id, status, first_seen_at, created_at, updated_at)
+		 VALUES ('ext-dg-1', 'discogs', 'release', ?, '12345', 'active', ?, ?, ?)`,
+		fixtureRelease2ID, fixtureTimestamp, fixtureTimestamp, fixtureTimestamp)
+
+	store := NewGalleryStore(db)
+	if _, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-1", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1, PlainText: "最後のキスは", Source: "lrclib",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Blank translation rejected by CHECK.
+	if _, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-bad", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-Hans", PlainText: "  \n ", Provider: "openai_compat", SourceHash: "h1",
+	}); err == nil {
+		t.Fatal("expected blank translation CHECK error")
+	}
+
+	// Insert openai_compat translation then update on source_hash change.
+	tr1, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-1", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-Hans", SourceLang: "ja", PlainText: "最后的吻 v1", SyncedLRC: "[00:01.00]最后的吻 v1",
+		Provider: "openai_compat", Model: "gpt-test", SourceHash: "hash-v1",
+	})
+	if err != nil || tr1.PlainText != "最后的吻 v1" || tr1.SourceHash != "hash-v1" {
+		t.Fatalf("insert tr1 = (%+v, %v)", tr1, err)
+	}
+	tr2, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-2", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-Hans", SourceLang: "ja", PlainText: "最后的吻 v2", SyncedLRC: "[00:01.00]最后的吻 v2",
+		Provider: "openai_compat", Model: "gpt-test", SourceHash: "hash-v2",
+	})
+	if err != nil || tr2.PlainText != "最后的吻 v2" || tr2.SourceHash != "hash-v2" {
+		t.Fatalf("update openai_compat tr2 = (%+v, %v)", tr2, err)
+	}
+
+	// Manual translation overwrites openai_compat, and openai_compat CANNOT overwrite manual.
+	manual, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-m", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-Hans", SourceLang: "ja", PlainText: "人工精译",
+		Provider: "manual", SourceHash: "hash-v2",
+	})
+	if err != nil || manual.Provider != "manual" || manual.PlainText != "人工精译" {
+		t.Fatalf("manual upsert = (%+v, %v)", manual, err)
+	}
+	blocked, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-overwrite", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-Hans", SourceLang: "ja", PlainText: "被覆盖",
+		Provider: "openai_compat", Model: "gpt-test", SourceHash: "hash-v3",
+	})
+	if err != nil || blocked.Provider != "manual" || blocked.PlainText != "人工精译" || blocked.SourceHash != "hash-v2" {
+		t.Fatalf("manual translation was overwritten: (%+v, %v)", blocked, err)
+	}
+
+	// Second target language on same track is counted as 1 distinct translated track in status.
+	if _, err := store.UpsertTrackLyricTranslation(ctx, GalleryTrackLyricTranslationRow{
+		ID: "tr-en", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "en", SourceLang: "ja", PlainText: "The last kiss",
+		Provider: "openai_compat", Model: "gpt-test", SourceHash: "hash-v2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.GetGalleryIngestStatus(ctx)
+	if err != nil || st.TranslatedLyricTracks != 1 {
+		t.Fatalf("GetGalleryIngestStatus TranslatedLyricTracks = (%+v, %v), want 1", st, err)
+	}
+
+	// Batch snapshot loads external IDs, lyrics, and translations in one read-only tx.
+	snap, err := store.LoadGalleryEnrichBatchSnapshot(ctx, "", "zh-Hans")
+	if err != nil {
+		t.Fatalf("LoadGalleryEnrichBatchSnapshot: %v", err)
+	}
+	if len(snap.Releases) != 2 {
+		t.Fatalf("expected 2 active releases, got %d", len(snap.Releases))
+	}
+	if snap.Releases[0].MusicBrainzReleaseID != "mb-rel-1111" || snap.Releases[0].PrimaryArtistName != "Utada Hikaru" || snap.Releases[0].CanonicalArtistName != "Hikaru Utada" {
+		t.Fatalf("unexpected rel1 in snapshot: %+v", snap.Releases[0])
+	}
+	if snap.Releases[1].DiscogsReleaseID != 12345 {
+		t.Fatalf("unexpected rel2 discogs ID: %+v", snap.Releases[1])
+	}
+	meta := snap.ExistingTranslations[fixtureRelease1ID][GalleryLyricTrackKey{DiscNumber: 1, TrackNumber: 1}]
+	if meta.Provider != "manual" || meta.SourceHash != "hash-v2" {
+		t.Fatalf("unexpected translation meta: %+v", meta)
+	}
+
+	// ClearCachedTrackLyricTranslations deletes only non-manual rows.
+	deleted, err := store.ClearCachedTrackLyricTranslations(ctx, fixtureRelease1ID)
+	if err != nil || deleted != 1 {
+		t.Fatalf("ClearCachedTrackLyricTranslations = (%d, %v), want (1, nil)", deleted, err)
+	}
+	rem, err := store.ListTrackLyricTranslations(ctx, fixtureRelease1ID, "")
+	if err != nil || len(rem) != 1 || rem[0].Provider != "manual" {
+		t.Fatalf("remaining translations = (%+v, %v), want 1 manual", rem, err)
 	}
 }
