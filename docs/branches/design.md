@@ -1,7 +1,7 @@
 # B3 分支设计：MusicLib 前端产品与工程总纲（唯一权威基线）
 
-> **状态**：P0 原型 + `musiclib-b3-compare.patch` 已从 `527569c` 单独摘取到 `#34` 主线（未带入 `#32` 后端），`npm ci`、`npm run build`、`node --experimental-strip-types --test test/collection.test.mjs` 均已通过；**本稿已整理为下一轮前端设计审定简报，供 Owner 带去 Gemini App 继续打磨。**
-> **最后更新**：2026-12-28
+> **状态**：Mobile Pop Gallery V3.0、实时 `serve` HTTP API 与 `005_gallery_tables.sql`（schema v5）已合入 `main`（`#36` / `#40` / `#41`，详见 [gallery.md](./gallery.md)）；本文继续作为更广泛的 PC 案头 / 书脊 / 展卡统一设计参考基线。
+> **最后更新**：2026-12-29
 > **文档定位**：本文件为 B3 前端的**唯一权威设计文档**，整合了 Core/API/部署基线、V2「案头与私人痕迹」体验框架、以及 2026-12-28 代码审查给出的产品与视觉建议。
 > **文档关系说明**：
 > - 对齐基线：[CORE.md](../CORE.md)（K1–K9）、[PRODUCT.md](../PRODUCT.md)（R-01 / R-02）、[ARCHITECTURE.md](../ARCHITECTURE.md)、[archive.md](./archive.md)（B1）、[asset.md](./asset.md)（B2）。

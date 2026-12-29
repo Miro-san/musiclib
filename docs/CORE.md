@@ -84,10 +84,10 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 内核表 | 【现状】`001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（13 表 / 18 索引 / 23 触发器，schema v3） |
+| 内核表 | 【现状】内核表固定在 `001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（13 表 / 18 索引 / 23 触发器，内核 schema 稳定在 v3）；连同分支迁移（`004_asset_tables.sql` + `005_gallery_tables.sql`）当前全库为 schema v5（27 表 / 32 显式索引 / 25 触发器，内核表零引用分支表） |
 | 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询、`LedgerStore` |
 | 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（含纯函数单测） |
-| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（K-1～K-5 已合入，K-6 分支 `feat/core-k6` 待审计） |
+| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（K-1～K-6 已全部合入 `main`，含 `#33` 修复与 `#40` 恢复校验加固） |
 | `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描（`scan.go`）、匹配（`match.go`）、ID（`id.go`）与账本规则（`ledger.go`） |
 | core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文/全角标点（由 `TestCoreNoChineseText` 强制） |
 | 收藏入库 / 版次确认 / 撤销 / 修订审计表 | 【现状】`002_ledger_decisions.sql` + `003_core_k6.sql`（与分支无关的追加式 `ledger_decisions` 表） |

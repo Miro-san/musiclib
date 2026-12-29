@@ -46,7 +46,8 @@ make sample         # 生成合成测试专辑
 | [docs/FILE-STANDARD.md](docs/FILE-STANDARD.md) | 文件命名、体检规则（`H-xxx`）、审批哈希校验与中断恢复契约 |
 | [docs/branches/archive.md](docs/branches/archive.md) | 分支 B1：数字归档整理 |
 | [docs/branches/asset.md](docs/branches/asset.md) | 分支 B2：数字资产与备份状态 |
-| [docs/branches/design.md](docs/branches/design.md) | 分支 B3：前端产品与工程总纲（含 Gemini App 下一轮设计审问清单） |
+| [docs/branches/gallery.md](docs/branches/gallery.md) | 分支 B3：展厅与唱片墙（`gallery_*` 表、`serve` API、`gallery` CLI） |
+| [docs/branches/design.md](docs/branches/design.md) | 分支 B3：前端产品与工程总纲（PC 案头/书脊/展卡参考基线） |
 | [docs/branches/b4-external-sources.md](docs/branches/b4-external-sources.md) | 分支 B4：只读外部候选源（MusicBrainz / Discogs） |
 | [docs/catalog-snapshot-v1.md](docs/catalog-snapshot-v1.md) | 只读收藏快照导出格式 `catalog_snapshot/v1` |
 | [docs/DEV-MACOS.md](docs/DEV-MACOS.md) | macOS 开发环境 |
@@ -54,3 +55,7 @@ make sample         # 生成合成测试专辑
 ## 模块路径
 
 `github.com/Miro-san/musiclib`（已于 T3 从占位路径更新）。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)。
