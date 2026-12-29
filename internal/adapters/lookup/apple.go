@@ -21,13 +21,14 @@ const (
 
 var defaultCountries = []string{"cn", "tw", "us"}
 
-// Options configures an AppleClient. Zero values select safe production defaults.
+// Options configures a lookup client. Zero values select safe production defaults.
 type Options struct {
 	BaseURL     string
 	CacheDir    string
 	CacheTTL    time.Duration
 	HTTPClient  *http.Client
-	MinInterval time.Duration // default 4s (<= 15 req/min); set < 0 to disable in tests
+	MinInterval time.Duration // Apple default 4s (<0 disables). Other providers enforce a minimum.
+	Offline     bool          // Only serve fresh cache entries.
 	RetryBase   time.Duration // default 1s; set < 0 to disable in tests
 	MaxRetries  int           // default 2
 	Now         func() time.Time
@@ -36,6 +37,7 @@ type Options struct {
 // AppleClient queries the public Apple Music / iTunes Search & Lookup API
 // read-only with rate limiting and standalone local JSON caching.
 type AppleClient struct {
+	offline    bool
 	baseURL    string
 	httpClient *http.Client
 	cache      *fileCache
@@ -90,6 +92,7 @@ func NewAppleClient(opts Options) (*AppleClient, error) {
 		nowFn = time.Now
 	}
 	return &AppleClient{
+		offline:    opts.Offline,
 		baseURL:    base,
 		httpClient: hc,
 		cache:      &fileCache{dir: cacheDir, ttl: ttl, now: nowFn},
@@ -181,6 +184,9 @@ func (c *AppleClient) LookupAlbum(ctx context.Context, q Query) (Result, error) 
 func (c *AppleClient) fetchCached(ctx context.Context, rawURL string) (body []byte, fetchedAt time.Time, payloadHash string, fromCache bool, err error) {
 	if e, ok := c.cache.get(ProviderApple, rawURL); ok {
 		return e.RawBody, e.FetchedAt, e.PayloadSHA256, true, nil
+	}
+	if c.offline {
+		return nil, time.Time{}, "", false, ErrOfflineOrUnavailable
 	}
 	var lastErr error
 	for attempt := 0; attempt <= c.maxRetries; attempt++ {

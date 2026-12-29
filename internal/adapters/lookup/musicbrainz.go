@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -16,72 +14,20 @@ import (
 const (
 	defaultMusicBrainzBaseURL = "https://musicbrainz.org"
 	defaultMBMinInterval      = 1100 * time.Millisecond
-	musicBrainzUserAgent      = "MusicLib/0.1 (+https://github.com/Miro-san/musiclib)"
+	lookupUserAgent           = "MusicLib/0.1 (+https://github.com/Miro-san/musiclib)"
 )
 
-// MusicBrainzClient queries the public MusicBrainz WS/2 release search API
-// read-only with strict >= 1.1s rate limiting and standalone local caching.
-type MusicBrainzClient struct {
-	baseURL    string
-	httpClient *http.Client
-	cache      *fileCache
-	limiter    *rateLimiter
-	retryBase  time.Duration
-	maxRetries int
-	now        func() time.Time
-}
+// Both tidy searches and B4 requests share this per-process budget.
+var musicBrainzLimit = &rateLimiter{minInterval: defaultMBMinInterval}
 
-// NewMusicBrainzClient builds a MusicBrainzClient with standalone file cache.
+type MusicBrainzClient struct{ *sourceClient }
+
 func NewMusicBrainzClient(opts Options) (*MusicBrainzClient, error) {
-	base := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	if base == "" {
-		base = defaultMusicBrainzBaseURL
+	c, err := newSource(opts, ProviderMusicBrainz, defaultMusicBrainzBaseURL, musicBrainzLimit)
+	if err != nil {
+		return nil, err
 	}
-	cacheDir := strings.TrimSpace(opts.CacheDir)
-	if cacheDir == "" {
-		d, err := defaultCacheDir()
-		if err != nil {
-			return nil, err
-		}
-		cacheDir = d
-	}
-	ttl := opts.CacheTTL
-	if ttl <= 0 {
-		ttl = defaultCacheTTL
-	}
-	hc := opts.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: defaultHTTPTimeout}
-	}
-	minInterval := opts.MinInterval
-	if minInterval == 0 {
-		minInterval = defaultMBMinInterval
-	} else if minInterval < 0 {
-		minInterval = 0
-	}
-	retryBase := opts.RetryBase
-	if retryBase == 0 {
-		retryBase = defaultRetryBase
-	} else if retryBase < 0 {
-		retryBase = 0
-	}
-	maxRetries := opts.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = defaultMaxRetries
-	}
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-	return &MusicBrainzClient{
-		baseURL:    base,
-		httpClient: hc,
-		cache:      &fileCache{dir: cacheDir, ttl: ttl, now: nowFn},
-		limiter:    &rateLimiter{minInterval: minInterval},
-		retryBase:  retryBase,
-		maxRetries: maxRetries,
-		now:        nowFn,
-	}, nil
+	return &MusicBrainzClient{c}, nil
 }
 
 // LookupAlbum searches MusicBrainz releases read-only for q. Any network,
@@ -95,18 +41,19 @@ func (c *MusicBrainzClient) LookupAlbum(ctx context.Context, q Query) (Result, e
 	var lastAmbiguous *Result
 	for _, lucene := range queries {
 		u := c.baseURL + "/ws/2/release/?query=" + url.QueryEscape(lucene) + "&fmt=json&limit=10"
-		raw, fetchedAt, payloadHash, fromCache, err := c.fetchCached(ctx, u)
+		var cands []AlbumCandidate
+		ev, err := c.fetch(ctx, u, func(raw []byte) error {
+			var err error
+			cands, err = parseMusicBrainzResponse(raw)
+			return err
+		})
 		if err != nil {
 			return Result{}, err
-		}
-		cands, err := parseMusicBrainzResponse(raw)
-		if err != nil {
-			return Result{}, fmt.Errorf("lookup: parse musicbrainz response: %w", err)
 		}
 		if len(cands) == 0 {
 			continue
 		}
-		res := buildMBResult(cands, q, fetchedAt, fromCache, payloadHash)
+		res := buildMBResult(cands, q, ev.FetchedAt, ev.FromCache, ev.PayloadSHA256)
 		if res.Status == StatusUnique {
 			return res, nil
 		}
@@ -119,56 +66,6 @@ func (c *MusicBrainzClient) LookupAlbum(ctx context.Context, q Query) (Result, e
 		return *lastAmbiguous, nil
 	}
 	return Result{Provider: ProviderMusicBrainz, Status: StatusNotFound, FetchedAt: c.now().UTC()}, nil
-}
-
-func (c *MusicBrainzClient) fetchCached(ctx context.Context, rawURL string) (body []byte, fetchedAt time.Time, payloadHash string, fromCache bool, err error) {
-	if e, ok := c.cache.get(ProviderMusicBrainz, rawURL); ok {
-		return e.RawBody, e.FetchedAt, e.PayloadSHA256, true, nil
-	}
-	var lastErr error
-	for attempt := 0; attempt <= c.maxRetries; attempt++ {
-		if attempt > 0 {
-			backoff := c.retryBase * time.Duration(1<<(attempt-1))
-			if serr := sleepWithContext(ctx, backoff); serr != nil {
-				return nil, time.Time{}, "", false, fmt.Errorf("%w: %v", ErrOfflineOrUnavailable, serr)
-			}
-		}
-		if werr := c.limiter.wait(ctx); werr != nil {
-			return nil, time.Time{}, "", false, fmt.Errorf("%w: %v", ErrOfflineOrUnavailable, werr)
-		}
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-		if rerr != nil {
-			return nil, time.Time{}, "", false, fmt.Errorf("%w: %v", ErrOfflineOrUnavailable, rerr)
-		}
-		req.Header.Set("User-Agent", musicBrainzUserAgent)
-		req.Header.Set("Accept", "application/json")
-
-		resp, herr := c.httpClient.Do(req)
-		if herr != nil {
-			lastErr = herr
-			continue
-		}
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		if len(data) > maxResponseBytes {
-			return nil, time.Time{}, "", false, fmt.Errorf("%w: response exceeded %d bytes", ErrOfflineOrUnavailable, maxResponseBytes)
-		}
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, time.Time{}, "", false, fmt.Errorf("%w: unexpected HTTP %d", ErrOfflineOrUnavailable, resp.StatusCode)
-		}
-		now := c.now().UTC()
-		hash, _ := c.cache.put(ProviderMusicBrainz, rawURL, data, now)
-		return data, now, hash, false, nil
-	}
-	return nil, time.Time{}, "", false, fmt.Errorf("%w: %v", ErrOfflineOrUnavailable, lastErr)
 }
 
 func escapeLucenePhrase(s string) string {
@@ -229,6 +126,9 @@ func parseMusicBrainzResponse(raw []byte) ([]AlbumCandidate, error) {
 	var parsed mbSearchResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
+	}
+	if parsed.Releases == nil {
+		return nil, fmt.Errorf("missing releases")
 	}
 	out := make([]AlbumCandidate, 0, len(parsed.Releases))
 	for _, r := range parsed.Releases {

@@ -72,7 +72,10 @@ func (c *fileCache) get(provider, key string) (cacheEntry, bool) {
 	if c.now != nil {
 		now = c.now
 	}
-	if e.FetchedAt.IsZero() || now().Sub(e.FetchedAt) > ttl {
+	age := now().Sub(e.FetchedAt)
+	sum := sha256.Sum256(e.RawBody)
+	if e.Provider != provider || e.PayloadSHA256 != hex.EncodeToString(sum[:]) ||
+		e.FetchedAt.IsZero() || age < 0 || age >= ttl {
 		return cacheEntry{}, false
 	}
 	return e, true

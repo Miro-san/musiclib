@@ -1,5 +1,5 @@
 // Package lookup performs strictly read-only external metadata queries
-// (currently Apple Music / iTunes Search & Lookup) with built-in rate
+// (Apple, MusicBrainz and Discogs) with built-in rate
 // limiting, backoff retries, and a standalone local file cache separate from
 // the SQLite ledger. It never modifies audio files, never confirms releases,
 // and never writes to the collection ledger (K1/K3/K5).
@@ -14,6 +14,7 @@ import (
 const (
 	ProviderApple       = "apple"
 	ProviderMusicBrainz = "musicbrainz"
+	ProviderDiscogs     = "discogs"
 )
 
 // EnvCacheDir optionally overrides the standalone lookup cache directory.
