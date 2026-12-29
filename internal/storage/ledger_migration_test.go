@@ -349,8 +349,8 @@ func TestMigration004UpgradeFromV3WithBackup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = upgraded.Close() })
 
-	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 4 {
-		t.Fatalf("SchemaVersion = (%d, %v), want 4", sv, err)
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion = (%d, %v), want %d", sv, err, LatestSchemaVersion)
 	}
 	entries := readDirNames(t, backupDir)
 	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v3-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
