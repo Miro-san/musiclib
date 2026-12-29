@@ -15,19 +15,21 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-28，基线 `main` `2fd7475` + 分支 `feat/b3-p1-readonly-api`）
+## 1. 当前状态（2026-12-29，基线 `main` `4f34eba`）
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v4：18 表 / 23 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `#33`（#28 v3→v4 升级前备份校验）+ B2 迁移 `004_asset_tables.sql`（含 `physical_identity`）已整合验证 |
+| SQLite 账本 schema（v5：27 表 / 32 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）已合入 `#40`，补齐 stage-then-publish 恢复、FK 校验与连续迁移前缀校验 |
 | **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含 `#33` #30 版次/目录号冲突保守匹配与 `--choose-reason` 强约束） |
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
-| **B1 数字归档整理**：旧 `plan`/`apply`（只读零写入，含 `#33` #31 碟号越界拦截）+ `#34` 主线 `tidy <plan\|apply\|resume>` 写入闭环 | ✅ 已整合三份评审补丁、修完剩余 P0/P1，并已移植 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签自动清理、`H-109` `--strip-privacy` 可选清理）；`#32` 写入引擎已停用 |
-| **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已修完 P0（逐份数字拷贝核验备份、拒绝同目录/符号链接别名/硬链接副本、拆开显示文件一致性/存储独立性/上次验证时间）并下推单件 SQL 筛选 |
-| **B3-P1 只读 HTTP API 与 `web/` 真实账本绑定** | 🚧 已在 `feat/b3-p1-readonly-api` 实现 `musiclib serve` 只读 JSON API（`meta` / `copies` / `copies/{id}` / `stats`，强制 `#27` 撤销过滤、诚实透出 B2 六项状态、`embedweb` 构建标签可选嵌入 `web/dist`），并跑通 `web/` 探测回退与 R8 诚实字段绑定（视觉布局打磨留待下一轮） |
-| 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| B1 多图无损改写与 H-010 大文件回归 | ✅ 已实现主图定点替换、完整块回读、FLAC 流式暂存。合成 30 MB 样本覆盖前置 ID3v2 与 64 KiB 尾部。真实 NAS 批量验收仍待执行。 |
-| 后续优先级：B3 视觉与排版打磨 / `#29` 唱片店查版 → NAS 实机验收 | ⏳ 待推进 |
+| **B1 数字归档整理**：`tidy <plan\|apply\|resume>` 写入闭环 + `#38` 多图无损改写与 H-010 流式清洗 | ✅ 已实现 FLAC / ID3v2.3&2.4 / MP4 主图定点替换、完整块回读、RFC 9639 边界验证与零重编码流式暂存（30 MB 合成样本与 `-race` CI 全绿）；真实 NAS 批量验收待执行 |
+| **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已完成并合入 `#40` 列表态 SQL 批量聚合下推（不再全量加载 `asset_files` 路径与哈希） |
+| **B3 Mobile Pop Gallery V3.0 与 `musiclib serve` API** | ✅ 已合入 `#40`：默认只读 + `--gallery-state` 读写双池隔离、HTTP 503 `DATABASE_BUSY` 映射、首屏 O(1) 批量查询、移动端 V3.0 全套实时联调与 `PopLyricSheet` 歌词浮层 |
+| **B4 外部候选源（只读）** | ✅ 已合入 `#37` + `#39`：MusicBrainz 实体图谱与 Discogs 版次/证据（含 `MasterID`、限流与离线缓存），严守零写入边界 |
+| **B3 展厅离线入库与同步 CLI** | ✅ 已合入 `#41`：`musiclib gallery <cover-register\|lyrics-import\|enrich\|status\|sync>`（离线批量封面/主色缓存、`ffprobe` 含 `stream_tags` 曲目表、双路歌词优先级 `manual > local_file > embedded_tag > lrclib`、可选 `--link-works`），严守零内核写入 |
+| **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（如 CrateScout）接入 |
+| 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、关键三包 `-race`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
+| 后续优先级：`musiclib gallery enrich-batch`（批量在线补全 + 可选 LRCLIB）→ 本地实体条码/目录号快录 → PC 展厅前端 → iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -58,8 +60,8 @@ flowchart LR
 | --- | --- | --- |
 | **B1 数字归档整理** | ✅ 已选 `#34` 为唯一写入主线，合入 `#33` 修复、评审补丁与 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签清理、`H-109` `--strip-privacy` 隐私原子清理、FLAC 前置 ID3v2 / 64 KiB 尾部扫描）。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
 | **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4，含 `physical_identity`）、逐份数字拷贝备份核验、同目录/符号链接/硬链接拒绝、一致性/独立性/验证时间分离输出、单件 SQL 下推查询及 `musiclib asset` CLI 已实现并验证。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
-| **B3 录入与唱片墙** | 🚧 P0 原型（`main` `2fd7475`）已接入 `musiclib serve` 只读 HTTP API（`feat/b3-p1-readonly-api`），落实 `#27` 撤销过滤、B2 状态诚实透出与 R8 字段映射，`embedweb` 构建标签可选嵌入 `web/dist`；视觉排版打磨与 `#29` 唱片店查版留待下一轮 | Slice 2 |
-| **B4 外部候选源** | MusicBrainz / Discogs，只提供候选与证据 | Slice 6 前置 |
+| **B3 录入与唱片墙** | 🚧 Mobile Pop Gallery V3.0（`#40`）与 `musiclib gallery` 离线入库/批量同步 CLI（`#41`）已合入 `main`；下一步为 `gallery enrich-batch` 批量在线补全、本地实体条码快录与 PC 展厅前端落地 | Slice 2 |
+| **B4 外部候选源** | ✅ 只读 MusicBrainz 图谱与 Discogs 版次/证据（含 `MasterID`）已合入 `main`（`#37`、`#39`），只提供候选与证据，不自动写内核 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
 | **B6 AI 淘碟** | 条码/目录号 → 单张图片 → 整箱识别 | Slice 6–7 |
 | **B7 播放器适配** | Navidrome / Roon、功放链路 | 后续 |
