@@ -536,16 +536,35 @@ func (s *GalleryStore) EnsureAlbumDefaultRecording(ctx context.Context, workID s
 		return GalleryRecordingRow{}, cause
 	}
 
+	rec, created, err := s.ensureAlbumDefaultRecordingTx(ctx, conn, workID)
+	if err != nil {
+		return rollback(err)
+	}
+	if !created {
+		inTx = false
+		if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+			discardConn(conn)
+		}
+		return rec, nil
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit default recording tx: %w", err))
+	}
+	inTx = false
+	return rec, nil
+}
+
+func (s *GalleryStore) ensureAlbumDefaultRecordingTx(ctx context.Context, conn *sql.Conn, workID string) (GalleryRecordingRow, bool, error) {
 	var kind string
-	err = conn.QueryRowContext(ctx, `SELECT kind FROM gallery_works WHERE id = ?`, workID).Scan(&kind)
+	err := conn.QueryRowContext(ctx, `SELECT kind FROM gallery_works WHERE id = ?`, workID).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return rollback(fmt.Errorf("%w: gallery_work %q", core.ErrNotFound, workID))
+		return GalleryRecordingRow{}, false, fmt.Errorf("%w: gallery_work %q", core.ErrNotFound, workID)
 	}
 	if err != nil {
-		return rollback(fmt.Errorf("storage: read gallery_work %q kind: %w", workID, err))
+		return GalleryRecordingRow{}, false, fmt.Errorf("storage: read gallery_work %q kind: %w", workID, err)
 	}
 	if kind != "album" {
-		return rollback(fmt.Errorf("%w: work %q has kind %q, expected album", core.ErrInvalidInput, workID, kind))
+		return GalleryRecordingRow{}, false, fmt.Errorf("%w: work %q has kind %q, expected album", core.ErrInvalidInput, workID, kind)
 	}
 
 	existingRow := conn.QueryRowContext(ctx,
@@ -556,19 +575,15 @@ func (s *GalleryStore) EnsureAlbumDefaultRecording(ctx context.Context, workID s
 		  LIMIT 1`, workID)
 	existing, err := scanGalleryRecordingInto(existingRow.Scan)
 	if err == nil {
-		inTx = false
-		if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
-			discardConn(conn)
-		}
-		return existing, nil
+		return existing, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return rollback(fmt.Errorf("storage: query existing gallery_recordings for work %q: %w", workID, err))
+		return GalleryRecordingRow{}, false, fmt.Errorf("storage: query existing gallery_recordings for work %q: %w", workID, err)
 	}
 
 	recID, err := core.NewUUIDv4()
 	if err != nil {
-		return rollback(fmt.Errorf("storage: generate default recording id: %w", err))
+		return GalleryRecordingRow{}, false, fmt.Errorf("storage: generate default recording id: %w", err)
 	}
 	now := s.nowRFC3339()
 	if _, err := conn.ExecContext(ctx,
@@ -577,13 +592,8 @@ func (s *GalleryStore) EnsureAlbumDefaultRecording(ctx context.Context, workID s
 		     recording_venue, audio_channel, is_live, is_excerpt, excerpt_note, sung_language, created_at, updated_at)
 		 VALUES (?, ?, '[]', NULL, NULL, NULL, 'unknown', 0, 0, NULL, NULL, ?, ?)`,
 		recID, workID, now, now); err != nil {
-		return rollback(fmt.Errorf("storage: insert default gallery_recording for work %q: %w", workID, err))
+		return GalleryRecordingRow{}, false, fmt.Errorf("storage: insert default gallery_recording for work %q: %w", workID, err)
 	}
-
-	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
-		return rollback(fmt.Errorf("storage: commit default recording tx: %w", err))
-	}
-	inTx = false
 	return GalleryRecordingRow{
 		ID:                 recID,
 		WorkID:             workID,
@@ -593,16 +603,17 @@ func (s *GalleryStore) EnsureAlbumDefaultRecording(ctx context.Context, workID s
 		AudioChannel:       "unknown",
 		CreatedAt:          now,
 		UpdatedAt:          now,
-	}, nil
+	}, true, nil
 }
 
 // --- gallery_release_contents ---
 
-// UpsertReleaseContent inserts or updates a content slot by primary key (id).
-// It intentionally conflicts on id (not (release_id, position)) so duplicate
-// positions on the same release are rejected by the UNIQUE constraint.
-func (s *GalleryStore) UpsertReleaseContent(ctx context.Context, row GalleryReleaseContentRow) (GalleryReleaseContentRow, error) {
-	_, err := s.db.ExecContext(ctx,
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func upsertReleaseContentExec(ctx context.Context, exec sqlExecer, row GalleryReleaseContentRow) error {
+	_, err := exec.ExecContext(ctx,
 		`INSERT INTO gallery_release_contents
 		    (id, release_id, recording_id, position, disc_start, track_start, disc_end, track_end)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -617,9 +628,211 @@ func (s *GalleryStore) UpsertReleaseContent(ctx context.Context, row GalleryRele
 		row.ID, row.ReleaseID, row.RecordingID, row.Position,
 		nullInt(row.DiscStart), nullInt(row.TrackStart), nullInt(row.DiscEnd), nullInt(row.TrackEnd))
 	if err != nil {
-		return GalleryReleaseContentRow{}, fmt.Errorf("storage: upsert gallery_release_content %q: %w", row.ID, err)
+		return fmt.Errorf("storage: upsert gallery_release_content %q: %w", row.ID, err)
+	}
+	return nil
+}
+
+// UpsertReleaseContent inserts or updates a content slot by primary key (id).
+// It intentionally conflicts on id (not (release_id, position)) so duplicate
+// positions on the same release are rejected by the UNIQUE constraint.
+func (s *GalleryStore) UpsertReleaseContent(ctx context.Context, row GalleryReleaseContentRow) (GalleryReleaseContentRow, error) {
+	if err := upsertReleaseContentExec(ctx, s.db, row); err != nil {
+		return GalleryReleaseContentRow{}, err
 	}
 	return s.GetReleaseContent(ctx, row.ID)
+}
+
+// LinkReleaseAlbumWorkParams supplies the metadata used to find or create an
+// album-kind gallery_works row when linking an unlinked release.
+type LinkReleaseAlbumWorkParams struct {
+	ReleaseID        string
+	Title            string
+	PrimaryArtistID  string
+	FirstReleaseYear *int
+	FirstReleaseDate string
+}
+
+// LinkReleaseAlbumWorkResult summarizes the work, default recording, and
+// content slot bound to a release.
+type LinkReleaseAlbumWorkResult struct {
+	Work          GalleryWorkRow           `json:"work"`
+	Recording     GalleryRecordingRow      `json:"recording"`
+	Content       GalleryReleaseContentRow `json:"content"`
+	AlreadyLinked bool                     `json:"already_linked"`
+	WorkCreated   bool                     `json:"work_created"`
+}
+
+// LinkReleaseToAlbumWork atomically binds releaseID to an album-kind
+// gallery_works row (reusing an existing match by normalized title and primary
+// artist, or creating a new one), ensures a default gallery_recordings row with
+// NULL recording years, and inserts a position=1 gallery_release_contents row.
+// If the release already has any gallery_release_contents row, it is left
+// unchanged and AlreadyLinked is true.
+func (s *GalleryStore) LinkReleaseToAlbumWork(ctx context.Context, params LinkReleaseAlbumWorkParams) (LinkReleaseAlbumWorkResult, error) {
+	releaseID := strings.TrimSpace(params.ReleaseID)
+	title := strings.TrimSpace(params.Title)
+	artistID := strings.TrimSpace(params.PrimaryArtistID)
+	if releaseID == "" {
+		return LinkReleaseAlbumWorkResult{}, fmt.Errorf("%w: release_id is required", core.ErrInvalidInput)
+	}
+	if title == "" {
+		return LinkReleaseAlbumWorkResult{}, fmt.Errorf("%w: title is required", core.ErrInvalidInput)
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return LinkReleaseAlbumWorkResult{}, fmt.Errorf("storage: acquire connection for link album work: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return LinkReleaseAlbumWorkResult{}, fmt.Errorf("storage: begin link album work tx: %w", err)
+	}
+	inTx := true
+	defer func() {
+		if inTx {
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+			}
+		}
+	}()
+	rollback := func(cause error) (LinkReleaseAlbumWorkResult, error) {
+		if inTx {
+			inTx = false
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+				return LinkReleaseAlbumWorkResult{}, errors.Join(cause, fmt.Errorf("storage: rollback link album work tx: %w", rbErr))
+			}
+		}
+		return LinkReleaseAlbumWorkResult{}, cause
+	}
+
+	// 1. Check if release is already linked.
+	var existingContent GalleryReleaseContentRow
+	var ds, ts, de, te sql.NullInt64
+	err = conn.QueryRowContext(ctx,
+		`SELECT id, release_id, recording_id, position, disc_start, track_start, disc_end, track_end
+		   FROM gallery_release_contents
+		  WHERE release_id = ?
+		  ORDER BY position ASC, id ASC
+		  LIMIT 1`, releaseID).
+		Scan(&existingContent.ID, &existingContent.ReleaseID, &existingContent.RecordingID, &existingContent.Position, &ds, &ts, &de, &te)
+	if err == nil {
+		existingContent.DiscStart = intPtrFromNull(ds)
+		existingContent.TrackStart = intPtrFromNull(ts)
+		existingContent.DiscEnd = intPtrFromNull(de)
+		existingContent.TrackEnd = intPtrFromNull(te)
+
+		recRow := conn.QueryRowContext(ctx, `SELECT `+galleryRecordingCols+` FROM gallery_recordings WHERE id = ?`, existingContent.RecordingID)
+		rec, rerr := scanGalleryRecordingInto(recRow.Scan)
+		if rerr != nil {
+			return rollback(fmt.Errorf("storage: load linked recording %q: %w", existingContent.RecordingID, rerr))
+		}
+		workRow := conn.QueryRowContext(ctx, `SELECT `+galleryWorkCols+` FROM gallery_works WHERE id = ?`, rec.WorkID)
+		work, werr := scanGalleryWorkInto(workRow.Scan)
+		if werr != nil {
+			return rollback(fmt.Errorf("storage: load linked work %q: %w", rec.WorkID, werr))
+		}
+		inTx = false
+		if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+			discardConn(conn)
+		}
+		return LinkReleaseAlbumWorkResult{
+			Work:          work,
+			Recording:     rec,
+			Content:       existingContent,
+			AlreadyLinked: true,
+		}, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return rollback(fmt.Errorf("storage: check existing gallery_release_contents for %q: %w", releaseID, err))
+	}
+
+	// 2. Reuse matching album work by normalized title + primary_artist_id.
+	var (
+		work        GalleryWorkRow
+		workCreated bool
+	)
+	var workQuery *sql.Row
+	if artistID != "" {
+		workQuery = conn.QueryRowContext(ctx,
+			`SELECT `+galleryWorkCols+` FROM gallery_works
+			  WHERE kind = 'album'
+			    AND LOWER(TRIM(title)) = LOWER(TRIM(?))
+			    AND primary_artist_id = ?
+			  ORDER BY created_at, id
+			  LIMIT 1`, title, artistID)
+	} else {
+		workQuery = conn.QueryRowContext(ctx,
+			`SELECT `+galleryWorkCols+` FROM gallery_works
+			  WHERE kind = 'album'
+			    AND LOWER(TRIM(title)) = LOWER(TRIM(?))
+			    AND primary_artist_id IS NULL
+			  ORDER BY created_at, id
+			  LIMIT 1`, title)
+	}
+	work, err = scanGalleryWorkInto(workQuery.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		workID, idErr := core.NewUUIDv4()
+		if idErr != nil {
+			return rollback(fmt.Errorf("storage: generate gallery_work id: %w", idErr))
+		}
+		now := s.nowRFC3339()
+		if _, insErr := conn.ExecContext(ctx,
+			`INSERT INTO gallery_works
+			    (id, kind, title, primary_artist_id, first_release_year, first_release_date, vinyl_available, created_at, updated_at)
+			 VALUES (?, 'album', ?, ?, ?, ?, 1, ?, ?)`,
+			workID, title, nullString(artistID), nullInt(params.FirstReleaseYear), nullString(params.FirstReleaseDate), now, now); insErr != nil {
+			return rollback(fmt.Errorf("storage: insert gallery_work %q: %w", workID, insErr))
+		}
+		work = GalleryWorkRow{
+			ID:               workID,
+			Kind:             "album",
+			Title:            title,
+			PrimaryArtistID:  artistID,
+			FirstReleaseYear: params.FirstReleaseYear,
+			FirstReleaseDate: strings.TrimSpace(params.FirstReleaseDate),
+			VinylAvailable:   true,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		}
+		workCreated = true
+	} else if err != nil {
+		return rollback(fmt.Errorf("storage: find matching gallery_work for %q: %w", title, err))
+	}
+
+	// 3. Ensure default album recording (recording_year_start/end stay NULL).
+	rec, _, err := s.ensureAlbumDefaultRecordingTx(ctx, conn, work.ID)
+	if err != nil {
+		return rollback(err)
+	}
+
+	// 4. Bind release -> recording at position 1.
+	contentID, err := core.NewUUIDv4()
+	if err != nil {
+		return rollback(fmt.Errorf("storage: generate gallery_release_content id: %w", err))
+	}
+	content := GalleryReleaseContentRow{
+		ID:          contentID,
+		ReleaseID:   releaseID,
+		RecordingID: rec.ID,
+		Position:    1,
+	}
+	if err := upsertReleaseContentExec(ctx, conn, content); err != nil {
+		return rollback(err)
+	}
+
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit link album work tx: %w", err))
+	}
+	inTx = false
+	return LinkReleaseAlbumWorkResult{
+		Work:        work,
+		Recording:   rec,
+		Content:     content,
+		WorkCreated: workCreated,
+	}, nil
 }
 
 func (s *GalleryStore) GetReleaseContent(ctx context.Context, id string) (GalleryReleaseContentRow, error) {
@@ -890,6 +1103,223 @@ func (s *GalleryStore) CreateCover(ctx context.Context, row GalleryCoverRow) (Ga
 		return GalleryCoverRow{}, fmt.Errorf("storage: create gallery_cover %q: %w", row.ID, err)
 	}
 	return row, nil
+}
+
+// UpsertCoverByTargetAndSHA256 idempotently registers or updates a cover row
+// scoped to exactly one target (either release_id or work_id) and its SHA-256.
+// If a matching row already exists for that target and digest, its metadata is
+// updated in place and created is false; otherwise a new row is inserted.
+func (s *GalleryStore) UpsertCoverByTargetAndSHA256(ctx context.Context, row GalleryCoverRow) (GalleryCoverRow, bool, error) {
+	relID := strings.TrimSpace(row.ReleaseID)
+	workID := strings.TrimSpace(row.WorkID)
+	if (relID == "") == (workID == "") {
+		return GalleryCoverRow{}, false, fmt.Errorf("%w: exactly one of release_id or work_id is required", core.ErrInvalidInput)
+	}
+	relPath := strings.TrimSpace(row.RelPath)
+	mimeType := strings.TrimSpace(row.MimeType)
+	sha := strings.TrimSpace(row.SHA256)
+	if relPath == "" || mimeType == "" || sha == "" {
+		return GalleryCoverRow{}, false, fmt.Errorf("%w: rel_path, mime_type, and sha256 are required", core.ErrInvalidInput)
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return GalleryCoverRow{}, false, fmt.Errorf("storage: acquire connection for cover upsert: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return GalleryCoverRow{}, false, fmt.Errorf("storage: begin cover upsert tx: %w", err)
+	}
+	inTx := true
+	defer func() {
+		if inTx {
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+			}
+		}
+	}()
+	rollback := func(cause error) (GalleryCoverRow, bool, error) {
+		if inTx {
+			inTx = false
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+				return GalleryCoverRow{}, false, errors.Join(cause, fmt.Errorf("storage: rollback cover upsert tx: %w", rbErr))
+			}
+		}
+		return GalleryCoverRow{}, false, cause
+	}
+
+	var existingID, existingCreatedAt string
+	var findErr error
+	if relID != "" {
+		findErr = conn.QueryRowContext(ctx,
+			`SELECT id, created_at FROM gallery_covers
+			  WHERE release_id = ? AND work_id IS NULL AND sha256 = ?
+			  ORDER BY created_at, id LIMIT 1`, relID, sha).Scan(&existingID, &existingCreatedAt)
+	} else {
+		findErr = conn.QueryRowContext(ctx,
+			`SELECT id, created_at FROM gallery_covers
+			  WHERE work_id = ? AND release_id IS NULL AND sha256 = ?
+			  ORDER BY created_at, id LIMIT 1`, workID, sha).Scan(&existingID, &existingCreatedAt)
+	}
+
+	if findErr == nil {
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE gallery_covers
+			    SET rel_path = ?, mime_type = ?, width = ?, height = ?, dominant_rgb = ?
+			  WHERE id = ?`,
+			relPath, mimeType, nullInt(row.Width), nullInt(row.Height), nullString(row.DominantRGB), existingID); err != nil {
+			return rollback(fmt.Errorf("storage: update gallery_cover %q: %w", existingID, err))
+		}
+		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+			return rollback(fmt.Errorf("storage: commit cover update tx: %w", err))
+		}
+		inTx = false
+		return GalleryCoverRow{
+			ID:          existingID,
+			WorkID:      workID,
+			ReleaseID:   relID,
+			RelPath:     relPath,
+			MimeType:    mimeType,
+			Width:       row.Width,
+			Height:      row.Height,
+			DominantRGB: strings.TrimSpace(row.DominantRGB),
+			SHA256:      sha,
+			CreatedAt:   existingCreatedAt,
+		}, false, nil
+	}
+	if !errors.Is(findErr, sql.ErrNoRows) {
+		return rollback(fmt.Errorf("storage: lookup existing gallery_cover: %w", findErr))
+	}
+
+	id := strings.TrimSpace(row.ID)
+	if id == "" {
+		id, err = core.NewUUIDv4()
+		if err != nil {
+			return rollback(fmt.Errorf("storage: generate gallery_cover id: %w", err))
+		}
+	}
+	createdAt := s.nowRFC3339()
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO gallery_covers
+		    (id, work_id, release_id, rel_path, mime_type, width, height, dominant_rgb, sha256, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, nullString(workID), nullString(relID),
+		relPath, mimeType, nullInt(row.Width), nullInt(row.Height),
+		nullString(row.DominantRGB), sha, createdAt); err != nil {
+		return rollback(fmt.Errorf("storage: insert gallery_cover %q: %w", id, err))
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit cover insert tx: %w", err))
+	}
+	inTx = false
+	return GalleryCoverRow{
+		ID:          id,
+		WorkID:      workID,
+		ReleaseID:   relID,
+		RelPath:     relPath,
+		MimeType:    mimeType,
+		Width:       row.Width,
+		Height:      row.Height,
+		DominantRGB: strings.TrimSpace(row.DominantRGB),
+		SHA256:      sha,
+		CreatedAt:   createdAt,
+	}, true, nil
+}
+
+// GalleryIngestStatus summarizes gallery readiness across all active releases.
+type GalleryIngestStatus struct {
+	ActiveReleases          int `json:"active_releases"`
+	LinkedWorkReleases      int `json:"linked_work_releases"`
+	ReleasesWithCover       int `json:"releases_with_cover"`
+	ReleasesWithDominantRGB int `json:"releases_with_dominant_rgb"`
+	ReleasesWithTracklist   int `json:"releases_with_tracklist"`
+	ReleasesWithCredits     int `json:"releases_with_credits"`
+	ReleasesWithLyrics      int `json:"releases_with_lyrics"`
+	LyricTracks             int `json:"lyric_tracks"`
+}
+
+// GetGalleryIngestStatus computes gallery coverage counts over active releases
+// inside a single read-only transaction.
+func (s *GalleryStore) GetGalleryIngestStatus(ctx context.Context) (GalleryIngestStatus, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return GalleryIngestStatus{}, fmt.Errorf("storage: begin read-only tx for gallery ingest status: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var st GalleryIngestStatus
+	err = tx.QueryRowContext(ctx, `
+		WITH active_rels AS (
+			SELECT DISTINCT release_id
+			  FROM collection_items
+			 WHERE status = 'active'
+		)
+		SELECT
+			(SELECT COUNT(*) FROM active_rels),
+			(SELECT COUNT(DISTINCT rc.release_id)
+			   FROM gallery_release_contents rc
+			   JOIN active_rels ar ON ar.release_id = rc.release_id),
+			(SELECT COUNT(*) FROM active_rels ar
+			  WHERE EXISTS (
+				SELECT 1 FROM gallery_covers c WHERE c.release_id = ar.release_id
+			  ) OR EXISTS (
+				SELECT 1 FROM gallery_release_contents rc
+				  JOIN gallery_recordings r ON r.id = rc.recording_id
+				  JOIN gallery_covers c ON c.work_id = r.work_id
+				 WHERE rc.release_id = ar.release_id
+			  )),
+			(SELECT COUNT(*) FROM active_rels ar
+			  WHERE EXISTS (
+				SELECT 1 FROM gallery_covers c
+				 WHERE c.release_id = ar.release_id AND length(trim(coalesce(c.dominant_rgb, ''))) > 0
+			  ) OR EXISTS (
+				SELECT 1 FROM gallery_release_contents rc
+				  JOIN gallery_recordings r ON r.id = rc.recording_id
+				  JOIN gallery_covers c ON c.work_id = r.work_id
+				 WHERE rc.release_id = ar.release_id AND length(trim(coalesce(c.dominant_rgb, ''))) > 0
+			  )),
+			(SELECT COUNT(*)
+			   FROM gallery_release_profiles p
+			   JOIN active_rels ar ON ar.release_id = p.release_id
+			  WHERE p.tracklist_json IS NOT NULL
+			    AND json_valid(p.tracklist_json)
+			    AND json_type(p.tracklist_json) = 'array'
+			    AND json_array_length(p.tracklist_json) > 0),
+			(SELECT COUNT(*)
+			   FROM gallery_release_profiles p
+			   JOIN active_rels ar ON ar.release_id = p.release_id
+			  WHERE p.credits_json IS NOT NULL
+			    AND json_valid(p.credits_json)
+			    AND (
+					(json_type(p.credits_json) = 'array' AND json_array_length(p.credits_json) > 0)
+					OR (json_type(p.credits_json) = 'object' AND EXISTS (SELECT 1 FROM json_each(p.credits_json)))
+				)),
+			(SELECT COUNT(DISTINCT tl.release_id)
+			   FROM gallery_track_lyrics tl
+			   JOIN active_rels ar ON ar.release_id = tl.release_id
+			  WHERE length(trim(coalesce(tl.plain_text, ''), ' ' || char(9) || char(10) || char(13))) > 0
+			     OR length(trim(coalesce(tl.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0),
+			(SELECT COUNT(*)
+			   FROM gallery_track_lyrics tl
+			   JOIN active_rels ar ON ar.release_id = tl.release_id
+			  WHERE length(trim(coalesce(tl.plain_text, ''), ' ' || char(9) || char(10) || char(13))) > 0
+			     OR length(trim(coalesce(tl.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0)
+	`).Scan(
+		&st.ActiveReleases,
+		&st.LinkedWorkReleases,
+		&st.ReleasesWithCover,
+		&st.ReleasesWithDominantRGB,
+		&st.ReleasesWithTracklist,
+		&st.ReleasesWithCredits,
+		&st.ReleasesWithLyrics,
+		&st.LyricTracks,
+	)
+	if err != nil {
+		return GalleryIngestStatus{}, fmt.Errorf("storage: query gallery ingest status: %w", err)
+	}
+	return st, nil
 }
 
 func (s *GalleryStore) GetCover(ctx context.Context, id string) (GalleryCoverRow, error) {
