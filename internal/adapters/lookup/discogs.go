@@ -64,6 +64,7 @@ func (q DiscogsQuery) params() (url.Values, error) {
 
 type DiscogsCandidate struct {
 	ID       int64    `json:"id"`
+	MasterID int64    `json:"master_id,omitempty"`
 	Type     string   `json:"type"`
 	Title    string   `json:"title"`
 	Country  string   `json:"country"`
@@ -171,6 +172,7 @@ type DiscogsIdentifier struct {
 }
 type DiscogsRelease struct {
 	ID              int64               `json:"id"`
+	MasterID        int64               `json:"master_id,omitempty"`
 	Title           string              `json:"title"`
 	Artists         []DiscogsCredit     `json:"artists"`
 	Labels          []DiscogsLabel      `json:"labels"`
