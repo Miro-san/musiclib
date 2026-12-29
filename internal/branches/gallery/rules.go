@@ -11,13 +11,13 @@ import (
 const curationWindow = 30 * 24 * time.Hour
 
 // EvaluateArtistBadges evaluates the three studio-album completion badges for an
-// artist. Non-studio works (EP, live, compilation, single, soundtrack) are
-// excluded from all three evaluations.
+// artist. Non-studio works (EP, live, compilation, single, soundtrack) and
+// classical compositions are excluded from all three evaluations.
 func EvaluateArtistBadges(input ArtistBadgeInput) ArtistBadgeState {
 	var state ArtistBadgeState
 	studioKnown := 0
 	for _, w := range input.Works {
-		if w.ReleaseType != ReleaseTypeStudio {
+		if w.Kind == WorkKindComposition || w.ReleaseType != ReleaseTypeStudio {
 			continue
 		}
 		studioKnown++
@@ -278,6 +278,68 @@ func ParseCreditsJSON(raw string) ([]CreditEntry, error) {
 	default:
 		return nil, fmt.Errorf("%w: credits json must be an array or object", ErrInvalidGalleryInput)
 	}
+}
+
+// ValidateTrackRange validates optional disc/track start and end bounds on a
+// gallery_release_contents row. It mirrors the table's CHECK constraints.
+func ValidateTrackRange(discStart, trackStart, discEnd, trackEnd *int) error {
+	for _, item := range []struct {
+		name string
+		val  *int
+	}{
+		{"disc_start", discStart},
+		{"track_start", trackStart},
+		{"disc_end", discEnd},
+		{"track_end", trackEnd},
+	} {
+		if item.val != nil && *item.val < 1 {
+			return fmt.Errorf("%w: %s must be >= 1", ErrInvalidGalleryInput, item.name)
+		}
+	}
+
+	if discStart != nil && trackStart != nil && discEnd != nil && trackEnd != nil {
+		if *discEnd < *discStart || (*discEnd == *discStart && *trackEnd < *trackStart) {
+			return fmt.Errorf("%w: track range end precedes start", ErrInvalidGalleryInput)
+		}
+		return nil
+	}
+	if (discStart == nil || discEnd == nil) && trackStart != nil && trackEnd != nil {
+		if *trackEnd < *trackStart {
+			return fmt.Errorf("%w: track_end must be >= track_start", ErrInvalidGalleryInput)
+		}
+	}
+	if discStart != nil && discEnd != nil && (trackStart == nil || trackEnd == nil) {
+		if *discEnd < *discStart {
+			return fmt.Errorf("%w: disc_end must be >= disc_start", ErrInvalidGalleryInput)
+		}
+	}
+	return nil
+}
+
+// ParsePerformersJSON decodes gallery_recordings.performers_json into a
+// normalized slice of Performer entries. Empty or null input returns a non-nil
+// empty slice.
+func ParsePerformersJSON(raw string) ([]Performer, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return []Performer{}, nil
+	}
+	var items []Performer
+	if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+		return nil, fmt.Errorf("%w: invalid performers json: %v", ErrInvalidGalleryInput, err)
+	}
+	out := make([]Performer, 0, len(items))
+	for _, it := range items {
+		it.Name = strings.TrimSpace(it.Name)
+		if !ValidPerformerRole(it.Role) {
+			return nil, fmt.Errorf("%w: invalid performer role %q", ErrInvalidGalleryInput, it.Role)
+		}
+		if it.Name == "" {
+			return nil, fmt.Errorf("%w: performer name is required", ErrInvalidGalleryInput)
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }
 
 func cleanArchiveText(s string) string {

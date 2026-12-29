@@ -9,23 +9,80 @@ import "errors"
 // payload fails validation.
 var ErrInvalidGalleryInput = errors.New("gallery: invalid input")
 
-// Repertoire classifies the musical domain of a gallery work.
+// Repertoire classifies which gallery hall a release belongs to.
 type Repertoire string
 
 const (
 	RepertoirePop       Repertoire = "pop"
 	RepertoireClassical Repertoire = "classical"
-	RepertoireJazz      Repertoire = "jazz"
 	RepertoireOther     Repertoire = "other"
 )
 
 func ValidRepertoire(r Repertoire) bool {
 	switch r {
-	case RepertoirePop, RepertoireClassical, RepertoireJazz, RepertoireOther:
+	case RepertoirePop, RepertoireClassical, RepertoireOther:
 		return true
 	default:
 		return false
 	}
+}
+
+// WorkKind distinguishes album-level works (pop) from compositions (classical).
+type WorkKind string
+
+const (
+	WorkKindAlbum       WorkKind = "album"
+	WorkKindComposition WorkKind = "composition"
+)
+
+func ValidWorkKind(k WorkKind) bool {
+	return k == WorkKindAlbum || k == WorkKindComposition
+}
+
+// AudioChannel classifies the recorded channel layout.
+type AudioChannel string
+
+const (
+	AudioChannelMono    AudioChannel = "mono"
+	AudioChannelStereo  AudioChannel = "stereo"
+	AudioChannelUnknown AudioChannel = "unknown"
+)
+
+func ValidAudioChannel(c AudioChannel) bool {
+	switch c {
+	case AudioChannelMono, AudioChannelStereo, AudioChannelUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+// PerformerRole classifies a performer entry in gallery_recordings.performers_json.
+type PerformerRole string
+
+const (
+	PerformerConductor PerformerRole = "conductor"
+	PerformerOrchestra PerformerRole = "orchestra"
+	PerformerSoloist   PerformerRole = "soloist"
+	PerformerEnsemble  PerformerRole = "ensemble"
+	PerformerVocalist  PerformerRole = "vocalist"
+	PerformerArtist    PerformerRole = "artist"
+)
+
+func ValidPerformerRole(r PerformerRole) bool {
+	switch r {
+	case PerformerConductor, PerformerOrchestra, PerformerSoloist, PerformerEnsemble, PerformerVocalist, PerformerArtist:
+		return true
+	default:
+		return false
+	}
+}
+
+// Performer represents one entry inside gallery_recordings.performers_json.
+type Performer struct {
+	Role     PerformerRole `json:"role"`
+	Name     string        `json:"name"`
+	ArtistID *string       `json:"artist_id"`
 }
 
 // ReleaseType classifies the catalog type of a work or wishlist entry.
@@ -108,6 +165,7 @@ const (
 // artist's completion badges.
 type ArtistWorkBadgeInput struct {
 	WorkID         string      `json:"work_id"`
+	Kind           WorkKind    `json:"kind,omitempty"`
 	ReleaseType    ReleaseType `json:"release_type"`
 	Owned          bool        `json:"owned"`
 	VinylAvailable bool        `json:"vinyl_available"`

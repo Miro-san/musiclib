@@ -94,6 +94,25 @@ func TestEvaluateArtistBadges(t *testing.T) {
 		}
 	})
 
+	t.Run("composition works are excluded from pop studio badges", func(t *testing.T) {
+		got := EvaluateArtistBadges(ArtistBadgeInput{
+			ArtistID: "a1",
+			Works: []ArtistWorkBadgeInput{
+				{WorkID: "s1", Kind: WorkKindAlbum, ReleaseType: ReleaseTypeStudio, Owned: true, VinylAvailable: true, HasVinylCopy: true, PlaybackStatus: "playable", BackupStatus: "backed_up"},
+				{WorkID: "comp-bwv988", Kind: WorkKindComposition, ReleaseType: ReleaseTypeStudio, Owned: false, VinylAvailable: true, HasVinylCopy: false},
+			},
+		})
+		if !got.StudioComplete || got.StudioOwned != 1 || got.StudioTotal != 1 {
+			t.Fatalf("studio badge = %+v, want 1/1 true", got)
+		}
+		if !got.VinylComplete || got.VinylOwned != 1 || got.VinylTotal != 1 {
+			t.Fatalf("vinyl badge = %+v, want 1/1 true", got)
+		}
+		if !got.LosslessVerified {
+			t.Fatalf("lossless badge should be true: %+v", got)
+		}
+	})
+
 	t.Run("unowned studio album does not block losslessVerified for owned set", func(t *testing.T) {
 		got := EvaluateArtistBadges(ArtistBadgeInput{
 			ArtistID: "a1",
@@ -311,5 +330,79 @@ func TestParseCreditsJSON(t *testing.T) {
 	}
 	if _, err := ParseCreditsJSON(`{bad`); !errors.Is(err, ErrInvalidGalleryInput) {
 		t.Fatalf("bad json err = %v, want ErrInvalidGalleryInput", err)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestDomainValidators(t *testing.T) {
+	if !ValidRepertoire(RepertoirePop) || !ValidRepertoire(RepertoireClassical) || !ValidRepertoire(RepertoireOther) {
+		t.Fatal("expected pop/classical/other repertoires to be valid")
+	}
+	if ValidRepertoire("jazz") {
+		t.Fatal("jazz should not be valid in 3-value gallery_release_profiles repertoire enum")
+	}
+	if !ValidWorkKind(WorkKindAlbum) || !ValidWorkKind(WorkKindComposition) || ValidWorkKind("symphony") {
+		t.Fatal("unexpected ValidWorkKind result")
+	}
+	if !ValidAudioChannel(AudioChannelMono) || !ValidAudioChannel(AudioChannelStereo) || !ValidAudioChannel(AudioChannelUnknown) || ValidAudioChannel("surround") {
+		t.Fatal("unexpected ValidAudioChannel result")
+	}
+}
+
+func TestValidateTrackRange(t *testing.T) {
+	valid := []struct {
+		name           string
+		ds, ts, de, te *int
+	}{
+		{"all nil", nil, nil, nil, nil},
+		{"same disc valid", intPtr(1), intPtr(1), intPtr(1), intPtr(10)},
+		{"single track", intPtr(1), intPtr(3), intPtr(1), intPtr(3)},
+		{"cross disc opera d1t5 to d2t3", intPtr(1), intPtr(5), intPtr(2), intPtr(3)},
+		{"track only valid", nil, intPtr(2), nil, intPtr(6)},
+		{"disc only valid", intPtr(1), nil, intPtr(2), nil},
+	}
+	for _, tc := range valid {
+		if err := ValidateTrackRange(tc.ds, tc.ts, tc.de, tc.te); err != nil {
+			t.Fatalf("%s: unexpected error %v", tc.name, err)
+		}
+	}
+
+	invalid := []struct {
+		name           string
+		ds, ts, de, te *int
+	}{
+		{"zero track_start", intPtr(1), intPtr(0), intPtr(1), intPtr(5)},
+		{"negative disc_end", intPtr(1), intPtr(1), intPtr(-1), intPtr(5)},
+		{"reversed cross disc", intPtr(2), intPtr(1), intPtr(1), intPtr(5)},
+		{"reversed same disc", intPtr(1), intPtr(5), intPtr(1), intPtr(2)},
+		{"reversed track only", nil, intPtr(5), nil, intPtr(2)},
+		{"reversed disc only", intPtr(2), nil, intPtr(1), nil},
+	}
+	for _, tc := range invalid {
+		if err := ValidateTrackRange(tc.ds, tc.ts, tc.de, tc.te); !errors.Is(err, ErrInvalidGalleryInput) {
+			t.Fatalf("%s: err = %v, want ErrInvalidGalleryInput", tc.name, err)
+		}
+	}
+}
+
+func TestParsePerformersJSON(t *testing.T) {
+	raw := `[{"role":"conductor","name":"Herbert von Karajan","artist_id":"a-1"},{"role":"orchestra","name":"Berliner Philharmoniker","artist_id":null}]`
+	got, err := ParsePerformersJSON(raw)
+	if err != nil {
+		t.Fatalf("ParsePerformersJSON: %v", err)
+	}
+	if len(got) != 2 || got[0].Role != PerformerConductor || got[0].ArtistID == nil || *got[0].ArtistID != "a-1" || got[1].ArtistID != nil {
+		t.Fatalf("unexpected performers: %+v", got)
+	}
+	empty, err := ParsePerformersJSON("")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("empty = (%#v, %v)", empty, err)
+	}
+	if _, err := ParsePerformersJSON(`[{"role":"dj","name":"X"}]`); !errors.Is(err, ErrInvalidGalleryInput) {
+		t.Fatalf("invalid role err = %v, want ErrInvalidGalleryInput", err)
+	}
+	if _, err := ParsePerformersJSON(`[{"role":"soloist","name":"   "}]`); !errors.Is(err, ErrInvalidGalleryInput) {
+		t.Fatalf("blank name err = %v, want ErrInvalidGalleryInput", err)
 	}
 }

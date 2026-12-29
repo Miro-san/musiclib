@@ -11,25 +11,85 @@ import (
 	"github.com/Miro-san/musiclib/internal/core"
 )
 
-// GalleryWorkRow mirrors one row of gallery_works.
+// GalleryWorkRow mirrors one row of gallery_works (album or composition).
 type GalleryWorkRow struct {
 	ID                 string `json:"id"`
+	Kind               string `json:"kind"`
 	Title              string `json:"title"`
+	TitleAliasesJSON   string `json:"title_aliases_json,omitempty"`
 	PrimaryArtistID    string `json:"primary_artist_id,omitempty"`
-	Repertoire         string `json:"repertoire"`
-	ReleaseType        string `json:"release_type"`
 	FirstReleaseYear   *int   `json:"first_release_year,omitempty"`
 	FirstReleaseDate   string `json:"first_release_date,omitempty"`
+	ReleaseType        string `json:"release_type,omitempty"`
 	VinylAvailable     bool   `json:"vinyl_available"`
 	StudioCatalogOrder *int   `json:"studio_catalog_order,omitempty"`
+	CatalogueSystem    string `json:"catalogue_system,omitempty"`
+	CatalogueNumber    string `json:"catalogue_number,omitempty"`
+	WorkForm           string `json:"work_form,omitempty"`
+	KeySignature       string `json:"key_signature,omitempty"`
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"updated_at"`
 }
 
-// GalleryWorkReleaseRow mirrors one row of gallery_work_releases.
-type GalleryWorkReleaseRow struct {
+// GalleryRecordingRow mirrors one row of gallery_recordings.
+type GalleryRecordingRow struct {
+	ID                 string `json:"id"`
+	WorkID             string `json:"work_id"`
+	PerformersJSON     string `json:"performers_json,omitempty"`
+	RecordingYearStart *int   `json:"recording_year_start,omitempty"`
+	RecordingYearEnd   *int   `json:"recording_year_end,omitempty"`
+	RecordingVenue     string `json:"recording_venue,omitempty"`
+	AudioChannel       string `json:"audio_channel"`
+	IsLive             bool   `json:"is_live"`
+	IsExcerpt          bool   `json:"is_excerpt"`
+	ExcerptNote        string `json:"excerpt_note,omitempty"`
+	SungLanguage       string `json:"sung_language,omitempty"`
+	CreatedAt          string `json:"created_at"`
+	UpdatedAt          string `json:"updated_at"`
+}
+
+// GalleryReleaseContentRow mirrors one row of gallery_release_contents.
+type GalleryReleaseContentRow struct {
+	ID          string `json:"id"`
+	ReleaseID   string `json:"release_id"`
+	RecordingID string `json:"recording_id"`
+	Position    int    `json:"position"`
+	DiscStart   *int   `json:"disc_start,omitempty"`
+	TrackStart  *int   `json:"track_start,omitempty"`
+	DiscEnd     *int   `json:"disc_end,omitempty"`
+	TrackEnd    *int   `json:"track_end,omitempty"`
+}
+
+// GalleryReleaseContentDetail joins one release content slot with its recording
+// and underlying work.
+type GalleryReleaseContentDetail struct {
+	Content   GalleryReleaseContentRow `json:"content"`
+	Recording GalleryRecordingRow      `json:"recording"`
+	Work      GalleryWorkRow           `json:"work"`
+}
+
+// GalleryRecordingReleaseRef links a recording to one release slot that carries it.
+type GalleryRecordingReleaseRef struct {
+	ReleaseID  string `json:"release_id"`
+	ContentID  string `json:"content_id"`
+	Position   int    `json:"position"`
+	DiscStart  *int   `json:"disc_start,omitempty"`
+	TrackStart *int   `json:"track_start,omitempty"`
+	DiscEnd    *int   `json:"disc_end,omitempty"`
+	TrackEnd   *int   `json:"track_end,omitempty"`
+}
+
+// GalleryWorkRecordingDetail represents one distinct recording of a work along
+// with every release slot that contains it.
+type GalleryWorkRecordingDetail struct {
+	Recording GalleryRecordingRow          `json:"recording"`
+	Releases  []GalleryRecordingReleaseRef `json:"releases"`
+}
+
+// GalleryReleaseProfileRow mirrors one row of gallery_release_profiles.
+type GalleryReleaseProfileRow struct {
 	ReleaseID     string `json:"release_id"`
-	WorkID        string `json:"work_id"`
+	Repertoire    string `json:"repertoire"`
 	TracklistJSON string `json:"tracklist_json,omitempty"`
 	CreditsJSON   string `json:"credits_json,omitempty"`
 	LinerNotes    string `json:"liner_notes,omitempty"`
@@ -67,7 +127,7 @@ type GalleryArtistProfileRow struct {
 // GalleryWishlistRow mirrors one row of gallery_wishlist.
 type GalleryWishlistRow struct {
 	ID           string `json:"id"`
-	ArtistID     string `json:"artist_id"`
+	ArtistID     string `json:"artist_id,omitempty"`
 	WorkTitle    string `json:"work_title"`
 	ReleaseYear  *int   `json:"release_year,omitempty"`
 	ReleaseType  string `json:"release_type"`
@@ -103,7 +163,7 @@ type GalleryLyricTrackKey struct {
 	TrackNumber int `json:"track_number"`
 }
 
-// GalleryStore provides read/write access to the Pop Gallery branch tables
+// GalleryStore provides read/write access to the Gallery branch tables
 // (gallery_*). It never writes to core ledger tables.
 type GalleryStore struct {
 	db  *sql.DB
@@ -126,36 +186,96 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+const galleryWorkCols = `id, kind, title, title_aliases_json, primary_artist_id,
+	first_release_year, first_release_date, release_type, vinyl_available, studio_catalog_order,
+	catalogue_system, catalogue_number, work_form, key_signature, created_at, updated_at`
+
+const galleryRecordingCols = `id, work_id, performers_json, recording_year_start, recording_year_end,
+	recording_venue, audio_channel, is_live, is_excerpt, excerpt_note, sung_language, created_at, updated_at`
+
+func scanGalleryWorkInto(scan func(dest ...any) error) (GalleryWorkRow, error) {
+	var r GalleryWorkRow
+	var aliases, artistID, releaseDate, releaseType, catSys, catNum, workForm, keySig sql.NullString
+	var releaseYear, catalogOrder sql.NullInt64
+	var vinylAvail int
+	err := scan(
+		&r.ID, &r.Kind, &r.Title, &aliases, &artistID,
+		&releaseYear, &releaseDate, &releaseType, &vinylAvail, &catalogOrder,
+		&catSys, &catNum, &workForm, &keySig, &r.CreatedAt, &r.UpdatedAt,
+	)
+	if err != nil {
+		return r, err
+	}
+	r.TitleAliasesJSON = aliases.String
+	r.PrimaryArtistID = artistID.String
+	r.FirstReleaseYear = intPtrFromNull(releaseYear)
+	r.FirstReleaseDate = releaseDate.String
+	r.ReleaseType = releaseType.String
+	r.VinylAvailable = vinylAvail != 0
+	r.StudioCatalogOrder = intPtrFromNull(catalogOrder)
+	r.CatalogueSystem = catSys.String
+	r.CatalogueNumber = catNum.String
+	r.WorkForm = workForm.String
+	r.KeySignature = keySig.String
+	return r, nil
+}
+
+func scanGalleryRecordingInto(scan func(dest ...any) error) (GalleryRecordingRow, error) {
+	var r GalleryRecordingRow
+	var performers, venue, excerptNote, sungLang sql.NullString
+	var yrStart, yrEnd sql.NullInt64
+	var isLive, isExcerpt int
+	err := scan(
+		&r.ID, &r.WorkID, &performers, &yrStart, &yrEnd,
+		&venue, &r.AudioChannel, &isLive, &isExcerpt, &excerptNote, &sungLang,
+		&r.CreatedAt, &r.UpdatedAt,
+	)
+	if err != nil {
+		return r, err
+	}
+	r.PerformersJSON = performers.String
+	r.RecordingYearStart = intPtrFromNull(yrStart)
+	r.RecordingYearEnd = intPtrFromNull(yrEnd)
+	r.RecordingVenue = venue.String
+	r.IsLive = isLive != 0
+	r.IsExcerpt = isExcerpt != 0
+	r.ExcerptNote = excerptNote.String
+	r.SungLanguage = sungLang.String
+	return r, nil
+}
+
 // --- gallery_works ---
 
 func (s *GalleryStore) UpsertWork(ctx context.Context, row GalleryWorkRow) (GalleryWorkRow, error) {
 	now := s.nowRFC3339()
-	if row.Repertoire == "" {
-		row.Repertoire = "pop"
-	}
-	if row.ReleaseType == "" {
-		row.ReleaseType = "studio"
-	}
 	row.CreatedAt = now
 	row.UpdatedAt = now
-
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO gallery_works
-		    (id, title, primary_artist_id, repertoire, release_type, first_release_year, first_release_date, vinyl_available, studio_catalog_order, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		    (id, kind, title, title_aliases_json, primary_artist_id,
+		     first_release_year, first_release_date, release_type, vinyl_available, studio_catalog_order,
+		     catalogue_system, catalogue_number, work_form, key_signature, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
+		    kind                 = excluded.kind,
 		    title                = excluded.title,
+		    title_aliases_json   = excluded.title_aliases_json,
 		    primary_artist_id    = excluded.primary_artist_id,
-		    repertoire           = excluded.repertoire,
-		    release_type         = excluded.release_type,
 		    first_release_year   = excluded.first_release_year,
 		    first_release_date   = excluded.first_release_date,
+		    release_type         = excluded.release_type,
 		    vinyl_available      = excluded.vinyl_available,
 		    studio_catalog_order = excluded.studio_catalog_order,
+		    catalogue_system     = excluded.catalogue_system,
+		    catalogue_number     = excluded.catalogue_number,
+		    work_form            = excluded.work_form,
+		    key_signature        = excluded.key_signature,
 		    updated_at           = excluded.updated_at`,
-		row.ID, row.Title, nullString(row.PrimaryArtistID), row.Repertoire, row.ReleaseType,
-		nullInt(row.FirstReleaseYear), nullString(row.FirstReleaseDate),
+		row.ID, row.Kind, row.Title, nullString(row.TitleAliasesJSON), nullString(row.PrimaryArtistID),
+		nullInt(row.FirstReleaseYear), nullString(row.FirstReleaseDate), nullString(row.ReleaseType),
 		boolToInt(row.VinylAvailable), nullInt(row.StudioCatalogOrder),
+		nullString(row.CatalogueSystem), nullString(row.CatalogueNumber),
+		nullString(row.WorkForm), nullString(row.KeySignature),
 		row.CreatedAt, row.UpdatedAt)
 	if err != nil {
 		return GalleryWorkRow{}, fmt.Errorf("storage: upsert gallery_work %q: %w", row.ID, err)
@@ -164,53 +284,54 @@ func (s *GalleryStore) UpsertWork(ctx context.Context, row GalleryWorkRow) (Gall
 }
 
 func (s *GalleryStore) GetWork(ctx context.Context, id string) (GalleryWorkRow, error) {
-	var r GalleryWorkRow
-	var artistID, releaseDate sql.NullString
-	var releaseYear, catalogOrder sql.NullInt64
-	var vinylAvail int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, title, primary_artist_id, repertoire, release_type, first_release_year, first_release_date, vinyl_available, studio_catalog_order, created_at, updated_at
-		   FROM gallery_works WHERE id = ?`, id).
-		Scan(&r.ID, &r.Title, &artistID, &r.Repertoire, &r.ReleaseType,
-			&releaseYear, &releaseDate, &vinylAvail, &catalogOrder,
-			&r.CreatedAt, &r.UpdatedAt)
+	row := s.db.QueryRowContext(ctx, `SELECT `+galleryWorkCols+` FROM gallery_works WHERE id = ?`, id)
+	w, err := scanGalleryWorkInto(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
-		return r, fmt.Errorf("%w: gallery_work %q", core.ErrNotFound, id)
+		return w, fmt.Errorf("%w: gallery_work %q", core.ErrNotFound, id)
 	}
 	if err != nil {
-		return r, fmt.Errorf("storage: get gallery_work %q: %w", id, err)
+		return w, fmt.Errorf("storage: get gallery_work %q: %w", id, err)
 	}
-	r.PrimaryArtistID = artistID.String
-	r.FirstReleaseYear = intPtrFromNull(releaseYear)
-	r.FirstReleaseDate = releaseDate.String
-	r.VinylAvailable = vinylAvail != 0
-	r.StudioCatalogOrder = intPtrFromNull(catalogOrder)
-	return r, nil
+	return w, nil
 }
 
 func (s *GalleryStore) ListWorks(ctx context.Context) ([]GalleryWorkRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, primary_artist_id, repertoire, release_type, first_release_year, first_release_date, vinyl_available, studio_catalog_order, created_at, updated_at
-		   FROM gallery_works
+		`SELECT `+galleryWorkCols+` FROM gallery_works
 		  ORDER BY COALESCE(first_release_year, 9999), COALESCE(studio_catalog_order, 9999), title, id`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_works: %w", err)
 	}
 	defer rows.Close()
-	return scanGalleryWorks(rows)
+	out := []GalleryWorkRow{}
+	for rows.Next() {
+		w, err := scanGalleryWorkInto(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_work: %w", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func (s *GalleryStore) ListWorksByArtist(ctx context.Context, artistID string) ([]GalleryWorkRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, title, primary_artist_id, repertoire, release_type, first_release_year, first_release_date, vinyl_available, studio_catalog_order, created_at, updated_at
-		   FROM gallery_works
+		`SELECT `+galleryWorkCols+` FROM gallery_works
 		  WHERE primary_artist_id = ?
 		  ORDER BY COALESCE(studio_catalog_order, 9999), COALESCE(first_release_year, 9999), title, id`, artistID)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_works by artist %q: %w", artistID, err)
 	}
 	defer rows.Close()
-	return scanGalleryWorks(rows)
+	out := []GalleryWorkRow{}
+	for rows.Next() {
+		w, err := scanGalleryWorkInto(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_work: %w", err)
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func (s *GalleryStore) DeleteWork(ctx context.Context, id string) error {
@@ -224,67 +345,308 @@ func (s *GalleryStore) DeleteWork(ctx context.Context, id string) error {
 	return nil
 }
 
-func scanGalleryWorks(rows *sql.Rows) ([]GalleryWorkRow, error) {
-	out := []GalleryWorkRow{}
+// --- gallery_recordings ---
+
+func (s *GalleryStore) UpsertRecording(ctx context.Context, row GalleryRecordingRow) (GalleryRecordingRow, error) {
+	now := s.nowRFC3339()
+	if strings.TrimSpace(row.PerformersJSON) == "" {
+		row.PerformersJSON = "[]"
+	}
+	if row.AudioChannel == "" {
+		row.AudioChannel = "unknown"
+	}
+	row.CreatedAt = now
+	row.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_recordings
+		    (id, work_id, performers_json, recording_year_start, recording_year_end,
+		     recording_venue, audio_channel, is_live, is_excerpt, excerpt_note, sung_language, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		    work_id              = excluded.work_id,
+		    performers_json      = excluded.performers_json,
+		    recording_year_start = excluded.recording_year_start,
+		    recording_year_end   = excluded.recording_year_end,
+		    recording_venue      = excluded.recording_venue,
+		    audio_channel        = excluded.audio_channel,
+		    is_live              = excluded.is_live,
+		    is_excerpt           = excluded.is_excerpt,
+		    excerpt_note         = excluded.excerpt_note,
+		    sung_language        = excluded.sung_language,
+		    updated_at           = excluded.updated_at`,
+		row.ID, row.WorkID, row.PerformersJSON,
+		nullInt(row.RecordingYearStart), nullInt(row.RecordingYearEnd),
+		nullString(row.RecordingVenue), row.AudioChannel,
+		boolToInt(row.IsLive), boolToInt(row.IsExcerpt),
+		nullString(row.ExcerptNote), nullString(row.SungLanguage),
+		row.CreatedAt, row.UpdatedAt)
+	if err != nil {
+		return GalleryRecordingRow{}, fmt.Errorf("storage: upsert gallery_recording %q: %w", row.ID, err)
+	}
+	return s.GetRecording(ctx, row.ID)
+}
+
+func (s *GalleryStore) GetRecording(ctx context.Context, id string) (GalleryRecordingRow, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+galleryRecordingCols+` FROM gallery_recordings WHERE id = ?`, id)
+	rec, err := scanGalleryRecordingInto(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return rec, fmt.Errorf("%w: gallery_recording %q", core.ErrNotFound, id)
+	}
+	if err != nil {
+		return rec, fmt.Errorf("storage: get gallery_recording %q: %w", id, err)
+	}
+	return rec, nil
+}
+
+// ListRecordingsByWork returns each distinct recording belonging to workID
+// exactly once, each carrying a non-nil slice of all release slots that include it.
+func (s *GalleryStore) ListRecordingsByWork(ctx context.Context, workID string) ([]GalleryWorkRecordingDetail, error) {
+	recRows, err := s.db.QueryContext(ctx,
+		`SELECT `+galleryRecordingCols+` FROM gallery_recordings
+		  WHERE work_id = ?
+		  ORDER BY COALESCE(recording_year_start, 9999), id`, workID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list gallery_recordings for work %q: %w", workID, err)
+	}
+	defer recRows.Close()
+
+	details := []GalleryWorkRecordingDetail{}
+	indexByRecID := map[string]int{}
+	for recRows.Next() {
+		rec, err := scanGalleryRecordingInto(recRows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_recording: %w", err)
+		}
+		indexByRecID[rec.ID] = len(details)
+		details = append(details, GalleryWorkRecordingDetail{
+			Recording: rec,
+			Releases:  []GalleryRecordingReleaseRef{},
+		})
+	}
+	if err := recRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(details) == 0 {
+		return details, nil
+	}
+
+	refRows, err := s.db.QueryContext(ctx,
+		`SELECT rc.recording_id, rc.release_id, rc.id, rc.position,
+		        rc.disc_start, rc.track_start, rc.disc_end, rc.track_end
+		   FROM gallery_release_contents rc
+		   JOIN gallery_recordings r ON r.id = rc.recording_id
+		  WHERE r.work_id = ?
+		  ORDER BY rc.release_id, rc.position, rc.id`, workID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list recording release refs for work %q: %w", workID, err)
+	}
+	defer refRows.Close()
+
+	for refRows.Next() {
+		var recID string
+		var ref GalleryRecordingReleaseRef
+		var ds, ts, de, te sql.NullInt64
+		if err := refRows.Scan(&recID, &ref.ReleaseID, &ref.ContentID, &ref.Position, &ds, &ts, &de, &te); err != nil {
+			return nil, fmt.Errorf("storage: scan recording release ref: %w", err)
+		}
+		ref.DiscStart = intPtrFromNull(ds)
+		ref.TrackStart = intPtrFromNull(ts)
+		ref.DiscEnd = intPtrFromNull(de)
+		ref.TrackEnd = intPtrFromNull(te)
+		if idx, ok := indexByRecID[recID]; ok {
+			details[idx].Releases = append(details[idx].Releases, ref)
+		}
+	}
+	return details, refRows.Err()
+}
+
+func (s *GalleryStore) DeleteRecording(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_recordings WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("storage: delete gallery_recording %q: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: gallery_recording %q", core.ErrNotFound, id)
+	}
+	return nil
+}
+
+// --- gallery_release_contents ---
+
+// UpsertReleaseContent inserts or updates a content slot by primary key (id).
+// It intentionally conflicts on id (not (release_id, position)) so duplicate
+// positions on the same release are rejected by the UNIQUE constraint.
+func (s *GalleryStore) UpsertReleaseContent(ctx context.Context, row GalleryReleaseContentRow) (GalleryReleaseContentRow, error) {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_release_contents
+		    (id, release_id, recording_id, position, disc_start, track_start, disc_end, track_end)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET
+		    release_id   = excluded.release_id,
+		    recording_id = excluded.recording_id,
+		    position     = excluded.position,
+		    disc_start   = excluded.disc_start,
+		    track_start  = excluded.track_start,
+		    disc_end     = excluded.disc_end,
+		    track_end    = excluded.track_end`,
+		row.ID, row.ReleaseID, row.RecordingID, row.Position,
+		nullInt(row.DiscStart), nullInt(row.TrackStart), nullInt(row.DiscEnd), nullInt(row.TrackEnd))
+	if err != nil {
+		return GalleryReleaseContentRow{}, fmt.Errorf("storage: upsert gallery_release_content %q: %w", row.ID, err)
+	}
+	return s.GetReleaseContent(ctx, row.ID)
+}
+
+func (s *GalleryStore) GetReleaseContent(ctx context.Context, id string) (GalleryReleaseContentRow, error) {
+	var r GalleryReleaseContentRow
+	var ds, ts, de, te sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, release_id, recording_id, position, disc_start, track_start, disc_end, track_end
+		   FROM gallery_release_contents WHERE id = ?`, id).
+		Scan(&r.ID, &r.ReleaseID, &r.RecordingID, &r.Position, &ds, &ts, &de, &te)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, fmt.Errorf("%w: gallery_release_content %q", core.ErrNotFound, id)
+	}
+	if err != nil {
+		return r, fmt.Errorf("storage: get gallery_release_content %q: %w", id, err)
+	}
+	r.DiscStart = intPtrFromNull(ds)
+	r.TrackStart = intPtrFromNull(ts)
+	r.DiscEnd = intPtrFromNull(de)
+	r.TrackEnd = intPtrFromNull(te)
+	return r, nil
+}
+
+// ListContentsByRelease returns all content slots for releaseID ordered by
+// position ASC, joined with their recording and underlying work rows.
+func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID string) ([]GalleryReleaseContentDetail, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT rc.id, rc.release_id, rc.recording_id, rc.position,
+		        rc.disc_start, rc.track_start, rc.disc_end, rc.track_end,
+		        r.id, r.work_id, r.performers_json, r.recording_year_start, r.recording_year_end,
+		        r.recording_venue, r.audio_channel, r.is_live, r.is_excerpt, r.excerpt_note, r.sung_language,
+		        r.created_at, r.updated_at,
+		        w.id, w.kind, w.title, w.title_aliases_json, w.primary_artist_id,
+		        w.first_release_year, w.first_release_date, w.release_type, w.vinyl_available, w.studio_catalog_order,
+		        w.catalogue_system, w.catalogue_number, w.work_form, w.key_signature, w.created_at, w.updated_at
+		   FROM gallery_release_contents rc
+		   JOIN gallery_recordings r ON r.id = rc.recording_id
+		   JOIN gallery_works w ON w.id = r.work_id
+		  WHERE rc.release_id = ?
+		  ORDER BY rc.position ASC, rc.id ASC`, releaseID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list gallery_release_contents for release %q: %w", releaseID, err)
+	}
+	defer rows.Close()
+
+	out := []GalleryReleaseContentDetail{}
 	for rows.Next() {
-		var r GalleryWorkRow
-		var artistID, releaseDate sql.NullString
+		var item GalleryReleaseContentDetail
+		var ds, ts, de, te sql.NullInt64
+		var performers, venue, excerptNote, sungLang sql.NullString
+		var yrStart, yrEnd sql.NullInt64
+		var isLive, isExcerpt int
+		var aliases, artistID, releaseDate, releaseType, catSys, catNum, workForm, keySig sql.NullString
 		var releaseYear, catalogOrder sql.NullInt64
 		var vinylAvail int
-		if err := rows.Scan(&r.ID, &r.Title, &artistID, &r.Repertoire, &r.ReleaseType,
-			&releaseYear, &releaseDate, &vinylAvail, &catalogOrder,
-			&r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("storage: scan gallery_work: %w", err)
+
+		if err := rows.Scan(
+			&item.Content.ID, &item.Content.ReleaseID, &item.Content.RecordingID, &item.Content.Position,
+			&ds, &ts, &de, &te,
+			&item.Recording.ID, &item.Recording.WorkID, &performers, &yrStart, &yrEnd,
+			&venue, &item.Recording.AudioChannel, &isLive, &isExcerpt, &excerptNote, &sungLang,
+			&item.Recording.CreatedAt, &item.Recording.UpdatedAt,
+			&item.Work.ID, &item.Work.Kind, &item.Work.Title, &aliases, &artistID,
+			&releaseYear, &releaseDate, &releaseType, &vinylAvail, &catalogOrder,
+			&catSys, &catNum, &workForm, &keySig, &item.Work.CreatedAt, &item.Work.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_release_content detail: %w", err)
 		}
-		r.PrimaryArtistID = artistID.String
-		r.FirstReleaseYear = intPtrFromNull(releaseYear)
-		r.FirstReleaseDate = releaseDate.String
-		r.VinylAvailable = vinylAvail != 0
-		r.StudioCatalogOrder = intPtrFromNull(catalogOrder)
-		out = append(out, r)
+
+		item.Content.DiscStart = intPtrFromNull(ds)
+		item.Content.TrackStart = intPtrFromNull(ts)
+		item.Content.DiscEnd = intPtrFromNull(de)
+		item.Content.TrackEnd = intPtrFromNull(te)
+
+		item.Recording.PerformersJSON = performers.String
+		item.Recording.RecordingYearStart = intPtrFromNull(yrStart)
+		item.Recording.RecordingYearEnd = intPtrFromNull(yrEnd)
+		item.Recording.RecordingVenue = venue.String
+		item.Recording.IsLive = isLive != 0
+		item.Recording.IsExcerpt = isExcerpt != 0
+		item.Recording.ExcerptNote = excerptNote.String
+		item.Recording.SungLanguage = sungLang.String
+
+		item.Work.TitleAliasesJSON = aliases.String
+		item.Work.PrimaryArtistID = artistID.String
+		item.Work.FirstReleaseYear = intPtrFromNull(releaseYear)
+		item.Work.FirstReleaseDate = releaseDate.String
+		item.Work.ReleaseType = releaseType.String
+		item.Work.VinylAvailable = vinylAvail != 0
+		item.Work.StudioCatalogOrder = intPtrFromNull(catalogOrder)
+		item.Work.CatalogueSystem = catSys.String
+		item.Work.CatalogueNumber = catNum.String
+		item.Work.WorkForm = workForm.String
+		item.Work.KeySignature = keySig.String
+
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
-// --- gallery_work_releases ---
+func (s *GalleryStore) DeleteReleaseContent(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_release_contents WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("storage: delete gallery_release_content %q: %w", id, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: gallery_release_content %q", core.ErrNotFound, id)
+	}
+	return nil
+}
 
-func (s *GalleryStore) UpsertWorkRelease(ctx context.Context, row GalleryWorkReleaseRow) (GalleryWorkReleaseRow, error) {
+// --- gallery_release_profiles ---
+
+func (s *GalleryStore) UpsertReleaseProfile(ctx context.Context, row GalleryReleaseProfileRow) (GalleryReleaseProfileRow, error) {
 	now := s.nowRFC3339()
+	if row.Repertoire == "" {
+		row.Repertoire = "pop"
+	}
 	row.CreatedAt = now
 	row.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO gallery_work_releases
-		    (release_id, work_id, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at)
+		`INSERT INTO gallery_release_profiles
+		    (release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(release_id) DO UPDATE SET
-		    work_id        = excluded.work_id,
+		    repertoire     = excluded.repertoire,
 		    tracklist_json = excluded.tracklist_json,
 		    credits_json   = excluded.credits_json,
 		    liner_notes    = excluded.liner_notes,
 		    archive_source = excluded.archive_source,
 		    updated_at     = excluded.updated_at`,
-		row.ReleaseID, row.WorkID,
+		row.ReleaseID, row.Repertoire,
 		nullString(row.TracklistJSON), nullString(row.CreditsJSON),
 		nullString(row.LinerNotes), nullString(row.ArchiveSource),
 		row.CreatedAt, row.UpdatedAt)
 	if err != nil {
-		return GalleryWorkReleaseRow{}, fmt.Errorf("storage: upsert gallery_work_release %q: %w", row.ReleaseID, err)
+		return GalleryReleaseProfileRow{}, fmt.Errorf("storage: upsert gallery_release_profile %q: %w", row.ReleaseID, err)
 	}
-	return s.GetWorkRelease(ctx, row.ReleaseID)
+	return s.GetReleaseProfile(ctx, row.ReleaseID)
 }
 
-func (s *GalleryStore) GetWorkRelease(ctx context.Context, releaseID string) (GalleryWorkReleaseRow, error) {
-	var r GalleryWorkReleaseRow
+func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) (GalleryReleaseProfileRow, error) {
+	var r GalleryReleaseProfileRow
 	var tracklist, credits, notes, source sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT release_id, work_id, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
-		   FROM gallery_work_releases WHERE release_id = ?`, releaseID).
-		Scan(&r.ReleaseID, &r.WorkID, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt)
+		`SELECT release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		   FROM gallery_release_profiles WHERE release_id = ?`, releaseID).
+		Scan(&r.ReleaseID, &r.Repertoire, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return r, fmt.Errorf("%w: gallery_work_release %q", core.ErrNotFound, releaseID)
+		return r, fmt.Errorf("%w: gallery_release_profile %q", core.ErrNotFound, releaseID)
 	}
 	if err != nil {
-		return r, fmt.Errorf("storage: get gallery_work_release %q: %w", releaseID, err)
+		return r, fmt.Errorf("storage: get gallery_release_profile %q: %w", releaseID, err)
 	}
 	r.TracklistJSON = tracklist.String
 	r.CreditsJSON = credits.String
@@ -293,39 +655,13 @@ func (s *GalleryStore) GetWorkRelease(ctx context.Context, releaseID string) (Ga
 	return r, nil
 }
 
-func (s *GalleryStore) ListWorkReleasesByWork(ctx context.Context, workID string) ([]GalleryWorkReleaseRow, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT release_id, work_id, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
-		   FROM gallery_work_releases
-		  WHERE work_id = ?
-		  ORDER BY created_at, release_id`, workID)
+func (s *GalleryStore) DeleteReleaseProfile(ctx context.Context, releaseID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_release_profiles WHERE release_id = ?`, releaseID)
 	if err != nil {
-		return nil, fmt.Errorf("storage: list gallery_work_releases for work %q: %w", workID, err)
-	}
-	defer rows.Close()
-	out := []GalleryWorkReleaseRow{}
-	for rows.Next() {
-		var r GalleryWorkReleaseRow
-		var tracklist, credits, notes, source sql.NullString
-		if err := rows.Scan(&r.ReleaseID, &r.WorkID, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("storage: scan gallery_work_release: %w", err)
-		}
-		r.TracklistJSON = tracklist.String
-		r.CreditsJSON = credits.String
-		r.LinerNotes = notes.String
-		r.ArchiveSource = source.String
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (s *GalleryStore) DeleteWorkRelease(ctx context.Context, releaseID string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_work_releases WHERE release_id = ?`, releaseID)
-	if err != nil {
-		return fmt.Errorf("storage: delete gallery_work_release %q: %w", releaseID, err)
+		return fmt.Errorf("storage: delete gallery_release_profile %q: %w", releaseID, err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: gallery_work_release %q", core.ErrNotFound, releaseID)
+		return fmt.Errorf("%w: gallery_release_profile %q", core.ErrNotFound, releaseID)
 	}
 	return nil
 }
@@ -565,12 +901,33 @@ func (s *GalleryStore) CreateWishlistItem(ctx context.Context, row GalleryWishli
 		`INSERT INTO gallery_wishlist
 		    (id, artist_id, work_title, release_year, release_type, external_mbid, note, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		row.ID, row.ArtistID, row.WorkTitle, nullInt(row.ReleaseYear),
+		row.ID, nullString(row.ArtistID), row.WorkTitle, nullInt(row.ReleaseYear),
 		row.ReleaseType, nullString(row.ExternalMBID), nullString(row.Note), row.CreatedAt)
 	if err != nil {
 		return GalleryWishlistRow{}, fmt.Errorf("storage: create gallery_wishlist %q: %w", row.ID, err)
 	}
 	return row, nil
+}
+
+func (s *GalleryStore) GetWishlistItem(ctx context.Context, id string) (GalleryWishlistRow, error) {
+	var r GalleryWishlistRow
+	var artistID, mbid, note sql.NullString
+	var releaseYear sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, artist_id, work_title, release_year, release_type, external_mbid, note, created_at
+		   FROM gallery_wishlist WHERE id = ?`, id).
+		Scan(&r.ID, &artistID, &r.WorkTitle, &releaseYear, &r.ReleaseType, &mbid, &note, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, fmt.Errorf("%w: gallery_wishlist %q", core.ErrNotFound, id)
+	}
+	if err != nil {
+		return r, fmt.Errorf("storage: get gallery_wishlist %q: %w", id, err)
+	}
+	r.ArtistID = artistID.String
+	r.ReleaseYear = intPtrFromNull(releaseYear)
+	r.ExternalMBID = mbid.String
+	r.Note = note.String
+	return r, nil
 }
 
 func (s *GalleryStore) ListWishlistByArtist(ctx context.Context, artistID string) ([]GalleryWishlistRow, error) {
@@ -583,14 +940,31 @@ func (s *GalleryStore) ListWishlistByArtist(ctx context.Context, artistID string
 		return nil, fmt.Errorf("storage: list gallery_wishlist by artist %q: %w", artistID, err)
 	}
 	defer rows.Close()
+	return scanGalleryWishlist(rows)
+}
+
+func (s *GalleryStore) ListAllWishlist(ctx context.Context) ([]GalleryWishlistRow, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, artist_id, work_title, release_year, release_type, external_mbid, note, created_at
+		   FROM gallery_wishlist
+		  ORDER BY COALESCE(release_year, 9999), work_title, id`)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list all gallery_wishlist: %w", err)
+	}
+	defer rows.Close()
+	return scanGalleryWishlist(rows)
+}
+
+func scanGalleryWishlist(rows *sql.Rows) ([]GalleryWishlistRow, error) {
 	out := []GalleryWishlistRow{}
 	for rows.Next() {
 		var r GalleryWishlistRow
+		var artistID, mbid, note sql.NullString
 		var releaseYear sql.NullInt64
-		var mbid, note sql.NullString
-		if err := rows.Scan(&r.ID, &r.ArtistID, &r.WorkTitle, &releaseYear, &r.ReleaseType, &mbid, &note, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &artistID, &r.WorkTitle, &releaseYear, &r.ReleaseType, &mbid, &note, &r.CreatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_wishlist: %w", err)
 		}
+		r.ArtistID = artistID.String
 		r.ReleaseYear = intPtrFromNull(releaseYear)
 		r.ExternalMBID = mbid.String
 		r.Note = note.String
@@ -613,7 +987,8 @@ func (s *GalleryStore) DeleteWishlistItem(ctx context.Context, id string) error 
 // --- gallery_activity ---
 
 // TouchWorkView records a view of workID, atomically inserting view_count=1 or
-// incrementing view_count and updating last_viewed_at.
+// incrementing view_count and updating last_viewed_at on gallery_activity only.
+// gallery_works.updated_at is intentionally untouched.
 func (s *GalleryStore) TouchWorkView(ctx context.Context, workID string) (GalleryActivityRow, error) {
 	now := s.nowRFC3339()
 	_, err := s.db.ExecContext(ctx,
