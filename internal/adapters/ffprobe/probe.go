@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -181,7 +182,7 @@ func (p *Prober) Probe(ctx context.Context, path string) (core.TagProbeResult, e
 	cmd := exec.CommandContext(ctx, p.bin,
 		"-v", "error",
 		"-print_format", "json",
-		"-show_entries", "format=duration:format_tags",
+		"-show_entries", "format=duration:format_tags:stream_tags",
 		arg,
 	)
 	var stdout bytes.Buffer
@@ -236,6 +237,9 @@ type probeJSON struct {
 		Duration string            `json:"duration"`
 		Tags     map[string]string `json:"tags"`
 	} `json:"format"`
+	Streams []struct {
+		Tags map[string]string `json:"tags"`
+	} `json:"streams"`
 }
 
 func parseProbeOutput(data []byte) (core.TagProbeResult, error) {
@@ -244,8 +248,34 @@ func parseProbeOutput(data []byte) (core.TagProbeResult, error) {
 		return core.TagProbeResult{}, fmt.Errorf("parse ffprobe JSON: %w", err)
 	}
 	res := core.TagProbeResult{RawTags: map[string]string{}}
+	populated := make(map[string]bool)
 	for k, v := range out.Format.Tags {
 		res.RawTags[k] = v
+		if strings.TrimSpace(v) != "" {
+			populated[strings.ToLower(strings.TrimSpace(k))] = true
+		}
+	}
+	for _, stream := range out.Streams {
+		if len(stream.Tags) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(stream.Tags))
+		for k := range stream.Tags {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := stream.Tags[k]
+			if strings.TrimSpace(v) == "" {
+				continue
+			}
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "" || populated[lk] {
+				continue
+			}
+			res.RawTags[k] = v
+			populated[lk] = true
+		}
 	}
 	if d := strings.TrimSpace(out.Format.Duration); d != "" {
 		v, err := strconv.ParseFloat(d, 64)

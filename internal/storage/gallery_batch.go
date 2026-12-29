@@ -425,3 +425,129 @@ func loadActiveReleaseWorkIDsTx(ctx context.Context, tx *sql.Tx) (map[string][]s
 	}
 	return out, nil
 }
+
+// ActiveReleasePrimaryAsset pairs an active Core release with its primary local
+// asset directory and existing gallery metadata for batch offline sync.
+type ActiveReleasePrimaryAsset struct {
+	ReleaseID       string
+	Title           string
+	ReleaseYear     *int
+	ReleaseDateText string
+	PrimaryArtistID string
+	RootID          string
+	RelDir          string
+	FileSetID       string
+	Repertoire      string
+	TracklistJSON   string
+	ArchiveSource   string
+	HasLinkedWork   bool
+}
+
+// GallerySyncSnapshot holds the data needed by `musiclib gallery sync`, loaded
+// in a single read-only transaction (no N+1 per-release queries).
+type GallerySyncSnapshot struct {
+	Releases       []ActiveReleasePrimaryAsset
+	ExistingLyrics map[string]map[GalleryLyricTrackKey]string
+}
+
+// LoadGallerySyncSnapshot lists all active releases that have a primary
+// asset_file_sets row (or only releaseID when non-empty), ordered by
+// release_id ASC, together with their existing lyric track sources.
+func (s *GalleryStore) LoadGallerySyncSnapshot(ctx context.Context, releaseID string) (GallerySyncSnapshot, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: begin read-only tx for gallery sync snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	snap := GallerySyncSnapshot{
+		Releases:       []ActiveReleasePrimaryAsset{},
+		ExistingLyrics: make(map[string]map[GalleryLyricTrackKey]string),
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.id, r.title, r.release_year, COALESCE(r.release_date_text, ''),
+		       COALESCE((
+		           SELECT ra.artist_id
+		             FROM release_artists ra
+		            WHERE ra.release_id = r.id
+		            ORDER BY CASE WHEN ra.role = 'main' THEN 0 ELSE 1 END, ra.position ASC, ra.artist_id ASC
+		            LIMIT 1
+		       ), ''),
+		       sl.root_id, fs.rel_dir, fs.id,
+		       COALESCE(p.repertoire, ''), COALESCE(p.tracklist_json, ''), COALESCE(p.archive_source, ''),
+		       EXISTS (SELECT 1 FROM gallery_release_contents rc WHERE rc.release_id = r.id)
+		  FROM releases r
+		  JOIN collection_items ci ON ci.release_id = r.id AND ci.status = 'active'
+		  JOIN asset_digital_copies c ON c.collection_item_id = ci.id
+		  JOIN asset_file_sets fs ON fs.digital_copy_id = c.id AND fs.role = 'primary'
+		  JOIN asset_storage_locations sl ON sl.id = fs.storage_location_id
+		  LEFT JOIN gallery_release_profiles p ON p.release_id = r.id
+		 WHERE (? = '' OR r.id = ?)
+		 ORDER BY r.id ASC, fs.created_at ASC, fs.id ASC`, releaseID, releaseID)
+	if err != nil {
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: query active releases with primary assets: %w", err)
+	}
+	seenRelease := make(map[string]bool)
+	for rows.Next() {
+		var row ActiveReleasePrimaryAsset
+		var year sql.NullInt64
+		var hasLinked int
+		if err := rows.Scan(
+			&row.ReleaseID, &row.Title, &year, &row.ReleaseDateText, &row.PrimaryArtistID,
+			&row.RootID, &row.RelDir, &row.FileSetID,
+			&row.Repertoire, &row.TracklistJSON, &row.ArchiveSource, &hasLinked,
+		); err != nil {
+			_ = rows.Close()
+			return GallerySyncSnapshot{}, fmt.Errorf("storage: scan gallery sync release: %w", err)
+		}
+		if seenRelease[row.ReleaseID] {
+			continue
+		}
+		seenRelease[row.ReleaseID] = true
+		row.ReleaseYear = intPtrFromNull(year)
+		row.HasLinkedWork = hasLinked != 0
+		snap.Releases = append(snap.Releases, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: iterate gallery sync releases: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: close gallery sync releases: %w", err)
+	}
+
+	if len(snap.Releases) == 0 {
+		return snap, nil
+	}
+
+	lRows, err := tx.QueryContext(ctx,
+		`SELECT release_id, disc_number, track_number, source
+		   FROM gallery_track_lyrics
+		  WHERE (? = '' OR release_id = ?)
+		  ORDER BY release_id, disc_number, track_number`, releaseID, releaseID)
+	if err != nil {
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: query existing gallery_track_lyrics sources: %w", err)
+	}
+	for lRows.Next() {
+		var relID, src string
+		var key GalleryLyricTrackKey
+		if err := lRows.Scan(&relID, &key.DiscNumber, &key.TrackNumber, &src); err != nil {
+			_ = lRows.Close()
+			return GallerySyncSnapshot{}, fmt.Errorf("storage: scan gallery_track_lyrics source: %w", err)
+		}
+		if snap.ExistingLyrics[relID] == nil {
+			snap.ExistingLyrics[relID] = make(map[GalleryLyricTrackKey]string)
+		}
+		snap.ExistingLyrics[relID][key] = src
+	}
+	if err := lRows.Err(); err != nil {
+		_ = lRows.Close()
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: iterate gallery_track_lyrics sources: %w", err)
+	}
+	if err := lRows.Close(); err != nil {
+		return GallerySyncSnapshot{}, fmt.Errorf("storage: close gallery_track_lyrics sources: %w", err)
+	}
+
+	return snap, nil
+}
