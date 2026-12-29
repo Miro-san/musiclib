@@ -5,6 +5,7 @@ import { DeskPage } from "./pages/DeskPage";
 import { WallPage } from "./pages/WallPage";
 import { ExhibitPage } from "./pages/ExhibitPage";
 import { CopyDetailPage } from "./pages/CopyDetailPage";
+import { PopGalleryStage } from "./components/pop/PopGalleryStage";
 import type { ApiMeta, DatasetMode, DataSourceMode } from "./types/collection";
 
 /**
@@ -81,7 +82,19 @@ export default function App() {
   }, [location.pathname]);
 
   const isExhibit = location.pathname === "/exhibit";
+  const isPopGallery = location.pathname === "/pop";
   const isSynthetic = dataSource === "synthetic";
+
+  if (isPopGallery) {
+    if (!probeReady) {
+      return (
+        <div className="flex min-h-[100dvh] items-center justify-center bg-[#08090C] text-sm text-[#9CA4B6]">
+          正在连接收藏账本…
+        </div>
+      );
+    }
+    return <PopGalleryStage mode={mode} dataSource={dataSource} />;
+  }
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] font-sans antialiased">
@@ -136,6 +149,13 @@ export default function App() {
               }`}
             >
               P0 展卡
+            </Link>
+
+            <Link
+              to="/pop"
+              className="border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              流行馆
             </Link>
 
             {probeReady && backendMeta && (
