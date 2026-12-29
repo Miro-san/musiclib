@@ -21,6 +21,21 @@ func WriteMP4(ctx context.Context, copyPath string, patch TagPatch, embeddedCove
 	if patch.IsEmpty() && len(embeddedCoverJPEG) == 0 {
 		return nil
 	}
+	if len(embeddedCoverJPEG) > 0 {
+		a, err := rawmeta.ReadArtwork(copyPath)
+		if err != nil {
+			return err
+		}
+		if len(a.Pictures) > 0 {
+			if err = replaceMP4Picture(copyPath, a, embeddedCoverJPEG); err != nil {
+				return err
+			}
+			if patch.IsEmpty() {
+				return nil
+			}
+			embeddedCoverJPEG = nil
+		}
+	}
 	apBin, err := resolveBinary(opts.AtomicParsleyBin, "AtomicParsley")
 	if err != nil {
 		return err
@@ -135,7 +150,7 @@ func WriteMP4(ctx context.Context, copyPath string, patch TagPatch, embeddedCove
 		if err := f.Close(); err != nil {
 			return fmt.Errorf("tagger: close temp cover: %w", err)
 		}
-		args = append(args, "--artwork", "REMOVE_ALL", "--artwork", coverTmp)
+		args = append(args, "--artwork", coverTmp)
 	}
 
 	cmd := exec.CommandContext(ctx, apBin, args...)

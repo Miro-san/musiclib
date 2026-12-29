@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+
+	"github.com/Miro-san/musiclib/internal/adapters/rawmeta"
 )
 
 type id3Frame struct {
@@ -16,63 +17,57 @@ type id3Frame struct {
 	payload []byte
 }
 
-// WriteMP3 updates only the whitelisted ID3v2.4 frames present in patch and
+// WriteMP3 updates only the whitelisted ID3v2.3/2.4 frames present in patch and
 // optionally replaces APIC on a staged MP3 copy using pure Go. All other
 // frames and every MPEG audio byte are preserved verbatim.
 func WriteMP3(copyPath string, patch TagPatch, embeddedCoverJPEG []byte) error {
 	if patch.IsEmpty() && len(embeddedCoverJPEG) == 0 {
 		return nil
 	}
-	raw, err := os.ReadFile(copyPath)
+	a, err := rawmeta.ReadArtwork(copyPath)
 	if err != nil {
-		return fmt.Errorf("tagger: read mp3 %q: %w", copyPath, err)
+		return err
 	}
-
+	ver := a.ID3Version
 	var frames []id3Frame
-	audioStart := 0
-	if len(raw) >= 10 && string(raw[:3]) == "ID3" {
-		ver := raw[3]
-		tagSize := int(decodeSyncsafe(raw[6:10]))
-		if 10+tagSize <= len(raw) && (ver == 3 || ver == 4) {
-			audioStart = 10 + tagSize
-			body := raw[10:audioStart]
-			off := 0
-			if raw[5]&0x40 != 0 && len(body) >= 4 {
-				extSize := int(decodeSyncsafe(body[0:4]))
-				if ver == 3 {
-					extSize = int(binary.BigEndian.Uint32(body[0:4])) + 4
-				}
-				if extSize > 0 && extSize <= len(body) {
-					off = extSize
-				}
+	for _, fr := range a.ID3Frames {
+		frames = append(frames, id3Frame{string(fr[:4]), [2]byte(fr[8:10]), fr[10:]})
+	}
+	if len(embeddedCoverJPEG) > 0 {
+		if len(a.Pictures) == 0 {
+			apic := append([]byte("\x00image/jpeg\x00\x03\x00"), embeddedCoverJPEG...)
+			frames = append(frames, id3Frame{id: "APIC", payload: apic})
+		} else {
+			target, err := a.Primary()
+			if err != nil {
+				return err
 			}
-			for off+10 <= len(body) {
-				id := string(body[off : off+4])
-				if id == "\x00\x00\x00\x00" {
+			pic := a.Pictures[target]
+			for i := range frames {
+				if frames[i].id != "APIC" {
+					continue
+				}
+				if target == 0 {
+					payload := append([]byte{pic.Raw[10]}, "image/jpeg\x00"...)
+					payload = append(payload, byte(pic.Type))
+					payload = append(payload, pic.Description...)
+					frames[i].payload = append(payload, embeddedCoverJPEG...)
 					break
 				}
-				var sz int
-				if ver == 4 {
-					sz = int(decodeSyncsafe(body[off+4 : off+8]))
-				} else {
-					sz = int(binary.BigEndian.Uint32(body[off+4 : off+8]))
-				}
-				flags := [2]byte{body[off+8], body[off+9]}
-				off += 10
-				if sz <= 0 || off+sz > len(body) {
-					break
-				}
-				payload := append([]byte(nil), body[off:off+sz]...)
-				frames = append(frames, id3Frame{id: id, flags: flags, payload: payload})
-				off += sz
+				target--
 			}
 		}
 	}
-
 	setText := func(id, val string) {
 		p := make([]byte, 1+len(val))
 		p[0] = 3 // UTF-8 (ID3v2.4)
 		copy(p[1:], val)
+		if ver == 3 {
+			p = []byte{1, 0xff, 0xfe}
+			for _, c := range utf16.Encode([]rune(val)) {
+				p = binary.LittleEndian.AppendUint16(p, c)
+			}
+		}
 		frames = append(filterOutFrame(frames, id), id3Frame{id: id, payload: p})
 	}
 	if patch.Title != nil {
@@ -88,7 +83,11 @@ func WriteMP3(copyPath string, patch TagPatch, embeddedCoverJPEG []byte) error {
 		setText("TALB", *patch.Album)
 	}
 	if patch.Date != nil {
-		setText("TDRC", *patch.Date)
+		if ver == 3 {
+			setText("TYER", *patch.Date)
+		} else {
+			setText("TDRC", *patch.Date)
+		}
 	}
 	if patch.TrackNumber != nil || patch.TrackTotal != nil {
 		curN, curT := readID3Pair(frames, "TRCK")
@@ -139,64 +138,28 @@ func WriteMP3(copyPath string, patch TagPatch, embeddedCoverJPEG []byte) error {
 			frames = filterOutTXXX(frames, lk)
 		}
 	}
-	if len(embeddedCoverJPEG) > 0 {
-		var apic bytes.Buffer
-		apic.WriteByte(3) // UTF-8
-		apic.WriteString("image/jpeg\x00")
-		apic.WriteByte(3) // Front cover
-		apic.WriteByte(0) // Empty description
-		apic.Write(embeddedCoverJPEG)
-		frames = append(filterOutFrame(frames, "APIC"), id3Frame{id: "APIC", payload: apic.Bytes()})
-	}
-
 	var bodyBuf bytes.Buffer
 	for _, fr := range frames {
 		if len(fr.id) != 4 {
 			continue
 		}
 		bodyBuf.WriteString(fr.id)
-		bodyBuf.Write(encodeSyncsafe(len(fr.payload)))
+		if ver == 3 {
+			bodyBuf.Write(big.AppendUint32(nil, uint32(len(fr.payload))))
+		} else {
+			bodyBuf.Write(encodeSyncsafe(len(fr.payload)))
+		}
 		bodyBuf.Write(fr.flags[:])
 		bodyBuf.Write(fr.payload)
 	}
 	bodyBytes := bodyBuf.Bytes()
 
 	var out bytes.Buffer
-	out.WriteString("ID3\x04\x00\x00")
+	out.WriteString("ID3")
+	out.Write([]byte{ver, 0, 0})
 	out.Write(encodeSyncsafe(len(bodyBytes)))
 	out.Write(bodyBytes)
-	out.Write(raw[audioStart:])
-
-	dir := filepath.Dir(copyPath)
-	tmp, err := os.CreateTemp(dir, ".musiclib-mp3-*")
-	if err != nil {
-		return fmt.Errorf("tagger: create temp mp3: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = tmp.Close()
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(out.Bytes()); err != nil {
-		return fmt.Errorf("tagger: write temp mp3: %w", err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		return fmt.Errorf("tagger: chmod temp mp3: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("tagger: sync temp mp3: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("tagger: close temp mp3: %w", err)
-	}
-	if err := os.Rename(tmpPath, copyPath); err != nil {
-		return fmt.Errorf("tagger: replace staged mp3 %q: %w", copyPath, err)
-	}
-	cleanup = false
-	return nil
+	return splice(copyPath, a, 0, a.AudioStart, out.Bytes(), embeddedCoverJPEG, nil)
 }
 
 func filterOutFrame(frames []id3Frame, id string) []id3Frame {
@@ -232,7 +195,12 @@ func readID3Pair(frames []id3Frame, id string) (n, total int) {
 		if fr.id != id || len(fr.payload) < 2 {
 			continue
 		}
-		txt := strings.TrimSpace(string(bytes.TrimRight(fr.payload[1:], "\x00")))
+		b := fr.payload[1:]
+		if fr.payload[0] == 1 || fr.payload[0] == 2 {
+			b = bytes.ReplaceAll(b, []byte{0}, nil)
+			b = bytes.TrimPrefix(bytes.TrimPrefix(b, []byte{0xff, 0xfe}), []byte{0xfe, 0xff})
+		}
+		txt := strings.TrimSpace(string(bytes.TrimRight(b, "\x00")))
 		parts := strings.SplitN(txt, "/", 2)
 		if v, err := strconv.Atoi(strings.TrimSpace(parts[0])); err == nil && v > 0 {
 			n = v
@@ -245,10 +213,6 @@ func readID3Pair(frames []id3Frame, id string) (n, total int) {
 		return n, total
 	}
 	return 0, 0
-}
-
-func decodeSyncsafe(b []byte) uint32 {
-	return uint32(b[0]&0x7F)<<21 | uint32(b[1]&0x7F)<<14 | uint32(b[2]&0x7F)<<7 | uint32(b[3]&0x7F)
 }
 
 func encodeSyncsafe(n int) []byte {
