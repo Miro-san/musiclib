@@ -20,7 +20,7 @@
 | `asset_storage_locations` | 逻辑存储位置（`primary_library` / `backup` / `inbox` / `portable` / `other`） | `root_id` 唯一 |
 | `asset_digital_copies` | 一次数字来源拷贝（`cd_rip` / `vinyl_rip` / `digital_purchase` / `tidy_archive` / `legacy_import` / `other`） | `collection_item_id REFERENCES collection_items(id) ON DELETE RESTRICT` |
 | `asset_file_sets` | 某个数字拷贝在某一存储位置下的一份目录副本（`primary` / `backup` / `staging` / `other`） | `(storage_location_id, rel_dir)` 唯一；记录 `verify_status`、`physical_identity` |
-| `asset_files` | 文件级元数据与哈希（`sha256`、`pcm_sha256`、`streaminfo_md5`、碟/轨号、曲名） | **暂按待决 Q4 倾向采用 N:1 单一归属**（待 Owner 评审确认） |
+| `asset_files` | 文件级元数据与哈希（`sha256`、`pcm_sha256`、`streaminfo_md5`、碟/轨号、曲名） | N:1 单一归属（已于 [DECISIONS.md](../DECISIONS.md) #22 确认） |
 | `asset_verify_logs` | 追加式校验记录 | `BEFORE UPDATE` / `BEFORE DELETE` 触发器强制只追加 |
 
 ## 3. 调用的内核接口

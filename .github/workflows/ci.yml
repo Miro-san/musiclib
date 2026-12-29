@@ -21,7 +21,7 @@ jobs:
       - name: Run Go check (gofmt, vet, test)
         run: make check
       - name: Race check staged metadata and tidy
-        run: go test -race ./internal/adapters/tagger ./internal/adapters/rawmeta ./internal/branches/tidy
+        run: go test -race ./internal/adapters/tagger ./internal/adapters/rawmeta ./internal/branches/tidy ./internal/storage ./internal/app
       - name: Build Linux binaries (CGO_ENABLED=0)
         run: make build-linux
 
@@ -38,5 +38,5 @@ jobs:
         run: npm --prefix web ci
       - name: Build web frontend
         run: npm --prefix web run build
-      - name: Run web collection relation tests
-        run: cd web && node --experimental-strip-types --test test/collection.test.mjs
+      - name: Run web tests
+        run: npm --prefix web test
