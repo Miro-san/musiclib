@@ -26,7 +26,8 @@ flowchart LR
 | **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已修完 P0（逐份数字拷贝核验备份、拒绝同目录/符号链接别名/硬链接副本、拆开显示文件一致性/存储独立性/上次验证时间）并下推单件 SQL 筛选 |
 | **B3-P1 只读 HTTP API 与 `web/` 真实账本绑定** | 🚧 已在 `feat/b3-p1-readonly-api` 实现 `musiclib serve` 只读 JSON API（`meta` / `copies` / `copies/{id}` / `stats`，强制 `#27` 撤销过滤、诚实透出 B2 六项状态、`embedweb` 构建标签可选嵌入 `web/dist`），并跑通 `web/` 探测回退与 R8 诚实字段绑定（视觉布局打磨留待下一轮） |
 | 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| 后续优先级：B3 视觉与排版打磨 / `#29` 唱片店查版 → 多图无损改写与 H-010 大文件回归 → NAS 实机验收 | ⏳ 待推进 |
+| B1 多图无损改写与 H-010 大文件回归 | ✅ 已实现主图定点替换、完整块回读、FLAC 流式暂存。合成 30 MB 样本覆盖前置 ID3v2 与 64 KiB 尾部。真实 NAS 批量验收仍待执行。 |
+| 后续优先级：B3 视觉与排版打磨 / `#29` 唱片店查版 → NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
