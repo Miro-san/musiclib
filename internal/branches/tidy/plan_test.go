@@ -141,7 +141,7 @@ func TestBuildPlanSingleMultiCompilationAndYearUnknown(t *testing.T) {
 	})
 }
 
-func TestNeverFlattenMultipleEmbeddedPictures(t *testing.T) {
+func TestResizeOnlySelectedDisplayCover(t *testing.T) {
 	for _, ext := range []string{".mp3", ".flac", ".m4a"} {
 		t.Run(ext, func(t *testing.T) {
 			alb := hygiene.AlbumInput{
@@ -155,8 +155,14 @@ func TestNeverFlattenMultipleEmbeddedPictures(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan.Status != PlanStatusBlocked || !strings.Contains(strings.Join(plan.Albums[0].Blockers, " "), "多张内嵌图片") {
-				t.Fatalf("unsafe picture rewrite allowed: %s %v", plan.Status, plan.Albums[0].Blockers)
+			if plan.Status == PlanStatusBlocked || !plan.Albums[0].Tracks[0].ResizeEmbedCover {
+				t.Fatalf("front not scheduled: %+v", plan.Albums[0])
+			}
+			covers := alb.Tracks[0].EmbeddedCovers
+			covers[0], covers[1] = covers[1], covers[0]
+			plan, err = BuildPlan([]AlbumSource{evalSource(t, "/inbox/album", alb)}, BuildOptions{ArchiveRootID: "library", ArchiveRootDir: "/library", Config: hygiene.DefaultConfig()})
+			if err != nil || plan.Albums[0].Tracks[0].ResizeEmbedCover {
+				t.Fatalf("back triggered resize: %v", err)
 			}
 		})
 	}
