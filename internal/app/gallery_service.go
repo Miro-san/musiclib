@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,37 +18,62 @@ import (
 
 // GalleryService orchestrates MusicLib's Pop Gallery read models and
 // opt-in lightweight gallery state writes across LedgerService, AssetService,
-// and storage.GalleryStore. It never writes to Core ledger tables.
+// and storage.GalleryStore. Reads always use readStore (query-only pool in
+// serve); writes go exclusively through writeStore (dedicated single-conn pool
+// when --gallery-state is enabled). It never writes to Core ledger tables.
 type GalleryService struct {
-	ledger *LedgerService
-	assets *AssetService
-	store  *storage.GalleryStore
-	now    func() time.Time
+	ledger     *LedgerService
+	assets     *AssetService
+	readStore  *storage.GalleryStore
+	writeStore *storage.GalleryStore
+	now        func() time.Time
 }
 
-// NewGalleryService builds a GalleryService backed by an open schema >= v5 DB.
+// NewGalleryService builds a GalleryService backed by an open schema >= v5 DB
+// for both reads and writes (convenience constructor for tests and CLI).
 func NewGalleryService(db *sql.DB, ledger *LedgerService, assets *AssetService) *GalleryService {
+	return NewGalleryServiceWithWriter(db, db, ledger, assets)
+}
+
+// NewGalleryServiceWithWriter builds a GalleryService with separated read and
+// write pools. When writeDB is nil, gallery write operations fail closed.
+func NewGalleryServiceWithWriter(readDB, writeDB *sql.DB, ledger *LedgerService, assets *AssetService) *GalleryService {
 	if ledger == nil {
-		ledger = NewLedgerService(db)
+		ledger = NewLedgerService(readDB)
 	}
 	if assets == nil {
-		assets = NewAssetService(db)
+		assets = NewAssetService(readDB)
+	}
+	var writeStore *storage.GalleryStore
+	if writeDB != nil {
+		writeStore = storage.NewGalleryStore(writeDB)
 	}
 	return &GalleryService{
-		ledger: ledger,
-		assets: assets,
-		store:  storage.NewGalleryStore(db),
-		now:    time.Now,
+		ledger:     ledger,
+		assets:     assets,
+		readStore:  storage.NewGalleryStore(readDB),
+		writeStore: writeStore,
+		now:        time.Now,
 	}
 }
 
-// SetClock overrides the clock used by GalleryService and its underlying store.
+// SetClock overrides the clock used by GalleryService and its underlying stores.
 func (s *GalleryService) SetClock(fn func() time.Time) {
 	if fn == nil {
 		return
 	}
 	s.now = fn
-	s.store.SetClock(fn)
+	s.readStore.SetClock(fn)
+	if s.writeStore != nil {
+		s.writeStore.SetClock(fn)
+	}
+}
+
+func (s *GalleryService) requireWriteStore() (*storage.GalleryStore, error) {
+	if s.writeStore == nil {
+		return nil, errors.New("gallery state writes are disabled (read-only mode)")
+	}
+	return s.writeStore, nil
 }
 
 // --- DTOs ---
@@ -165,25 +191,25 @@ type RecordCelebrationResult struct {
 // --- Read orchestration ---
 
 type popLibrarySnapshot struct {
-	albums     []PopAlbumDTO
-	works      []storage.GalleryWorkRow
-	worksByID  map[string]storage.GalleryWorkRow
-	profiles   map[string]storage.GalleryArtistProfileRow
-	activities map[string]storage.GalleryActivityRow
-	workCovers map[string]storage.GalleryCoverRow
-	artists    map[string]core.Artist
+	albums         []PopAlbumDTO
+	albumsByArtist map[string][]PopAlbumDTO
+	worksByArtist  map[string][]storage.GalleryWorkRow
+	profiles       map[string]storage.GalleryArtistProfileRow
+	workCovers     map[string]storage.GalleryCoverRow
+	artists        map[string]storage.ArtistDisplayRow
+	wishlist       []storage.GalleryWishlistRow
 }
 
-func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapshot, error) {
-	items, err := listAllActiveItems(ctx, s.ledger, storage.ItemFilter{})
+func (s *GalleryService) loadPopSnapshot(ctx context.Context, opts storage.PopGalleryBatchOptions) (*popLibrarySnapshot, error) {
+	batch, err := s.ledger.LoadActiveCollectionBatch(ctx)
 	if err != nil {
 		return nil, err
 	}
-	dupCounts, dupIndices := computeDuplicateIndex(items)
+	dupCounts, dupIndices := computeDuplicateIndex(batch.Items)
 
 	statusMap := map[string]asset.ItemAssetStatus{}
 	if s.assets != nil {
-		statuses, _, serr := s.assets.ComputeStatuses(ctx, "")
+		statuses, _, serr := s.assets.ComputeListStatusesFromBatch(ctx, batch.Items, batch.Releases)
 		if serr != nil {
 			return nil, serr
 		}
@@ -192,31 +218,23 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 		}
 	}
 
-	relProfilesList, err := s.store.ListReleaseProfiles(ctx)
+	gBatch, err := s.readStore.LoadPopGalleryBatch(ctx, opts)
 	if err != nil {
 		return nil, err
-	}
-	relProfiles := make(map[string]storage.GalleryReleaseProfileRow, len(relProfilesList))
-	for _, p := range relProfilesList {
-		relProfiles[p.ReleaseID] = p
 	}
 
-	works, err := s.store.ListWorks(ctx)
-	if err != nil {
-		return nil, err
-	}
-	worksByID := make(map[string]storage.GalleryWorkRow, len(works))
-	for _, w := range works {
+	worksByID := make(map[string]storage.GalleryWorkRow, len(gBatch.Works))
+	worksByArtist := make(map[string][]storage.GalleryWorkRow)
+	for _, w := range gBatch.Works {
 		worksByID[w.ID] = w
+		if w.Kind == string(gallery.WorkKindAlbum) && w.PrimaryArtistID != "" {
+			worksByArtist[w.PrimaryArtistID] = append(worksByArtist[w.PrimaryArtistID], w)
+		}
 	}
 
-	covers, err := s.store.ListAllCovers(ctx)
-	if err != nil {
-		return nil, err
-	}
-	workCovers := map[string]storage.GalleryCoverRow{}
-	releaseCovers := map[string]storage.GalleryCoverRow{}
-	for _, c := range covers {
+	workCovers := make(map[string]storage.GalleryCoverRow)
+	releaseCovers := make(map[string]storage.GalleryCoverRow)
+	for _, c := range gBatch.Covers {
 		if c.WorkID != "" {
 			if _, exists := workCovers[c.WorkID]; !exists {
 				workCovers[c.WorkID] = c
@@ -229,28 +247,10 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 		}
 	}
 
-	activitiesList, err := s.store.ListWorkActivities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	activities := make(map[string]storage.GalleryActivityRow, len(activitiesList))
-	for _, a := range activitiesList {
-		activities[a.WorkID] = a
-	}
-
-	artistProfilesList, err := s.store.ListArtistProfiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	artistProfiles := make(map[string]storage.GalleryArtistProfileRow, len(artistProfilesList))
-	for _, p := range artistProfilesList {
-		artistProfiles[p.ArtistID] = p
-	}
-
-	// Group active items by release_id.
-	itemsByRelease := map[string][]core.CollectionItem{}
-	releaseOrder := []string{}
-	for _, it := range items {
+	// Group active items by release_id in deterministic order.
+	itemsByRelease := make(map[string][]core.CollectionItem)
+	releaseOrder := make([]string, 0)
+	for _, it := range batch.Items {
 		if it.Status != core.ItemActive {
 			continue
 		}
@@ -260,12 +260,11 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 		itemsByRelease[it.ReleaseID] = append(itemsByRelease[it.ReleaseID], it)
 	}
 
-	artistCache := map[string]core.Artist{}
-	albumsByKey := map[string]*PopAlbumDTO{}
-	albumKeys := []string{}
+	albumsByKey := make(map[string]*PopAlbumDTO)
+	albumKeys := make([]string, 0)
 
 	for _, relID := range releaseOrder {
-		profile, hasProfile := relProfiles[relID]
+		profile, hasProfile := gBatch.ReleaseProfiles[relID]
 		repertoire := string(gallery.RepertoirePop)
 		if hasProfile && profile.Repertoire != "" {
 			repertoire = profile.Repertoire
@@ -275,11 +274,11 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 			continue
 		}
 
-		rel, err := s.ledger.GetRelease(ctx, relID)
-		if err != nil {
-			return nil, err
+		rel, ok := batch.Releases[relID]
+		if !ok {
+			return nil, fmt.Errorf("%w: release %s referenced by active item missing from batch", core.ErrNotFound, relID)
 		}
-		relDTO := enrichReleaseDTO(ctx, s.ledger, rel, artistCache)
+		relDTO := enrichReleaseDTOFromMap(rel, batch.Artists)
 
 		copyDTOs := make([]apiCopySummaryDTO, 0, len(itemsByRelease[relID]))
 		for _, it := range itemsByRelease[relID] {
@@ -293,18 +292,20 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 			})
 		}
 
-		lyricKeys, err := s.store.ListReleaseLyricTracks(ctx, relID)
-		if err != nil {
-			return nil, err
+		var tracks []PopTrackDTO
+		if opts.IncludeArchiveAndLyrics {
+			lyricKeys := gBatch.LyricTracks[relID]
+			lyricSet := make(map[storage.GalleryLyricTrackKey]bool, len(lyricKeys))
+			for _, k := range lyricKeys {
+				lyricSet[k] = true
+			}
+			tracks = parseTracklistWithLyrics(profile.TracklistJSON, lyricSet)
+		} else {
+			tracks = []PopTrackDTO{}
 		}
-		lyricSet := make(map[storage.GalleryLyricTrackKey]bool, len(lyricKeys))
-		for _, k := range lyricKeys {
-			lyricSet[k] = true
-		}
-		tracks := parseTracklistWithLyrics(profile.TracklistJSON, lyricSet)
 
 		var credits []gallery.CreditEntry
-		if strings.TrimSpace(profile.CreditsJSON) != "" {
+		if opts.IncludeArchiveAndLyrics && strings.TrimSpace(profile.CreditsJSON) != "" {
 			if parsed, perr := gallery.ParseCreditsJSON(profile.CreditsJSON); perr == nil {
 				credits = parsed
 			}
@@ -327,23 +328,7 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 			relAlbumDTO.DominantRGB = relCov.DominantRGB
 		}
 
-		contents, err := s.store.ListContentsByRelease(ctx, relID)
-		if err != nil {
-			return nil, err
-		}
-
-		var linkedWork *storage.GalleryWorkRow
-		for i := range contents {
-			if contents[i].Work.Kind == string(gallery.WorkKindAlbum) {
-				w := contents[i].Work
-				linkedWork = &w
-				break
-			}
-		}
-		if linkedWork == nil && len(contents) > 0 {
-			w := contents[0].Work
-			linkedWork = &w
-		}
+		linkedWork := resolveLinkedWork(gBatch.ReleaseWorkIDs[relID], worksByID)
 
 		groupKey := "release:" + relID
 		if linkedWork != nil {
@@ -356,11 +341,8 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 				primaryArtist := linkedWork.PrimaryArtistID
 				artistDisplay := relDTO.ArtistDisplay
 				if primaryArtist != "" {
-					if a, ok := artistCache[primaryArtist]; ok {
-						artistDisplay = preferredArtistName(a)
-					} else if a, aerr := s.ledger.GetArtist(ctx, primaryArtist); aerr == nil {
-						artistCache[primaryArtist] = a
-						artistDisplay = preferredArtistName(a)
+					if a, found := batch.Artists[primaryArtist]; found {
+						artistDisplay = preferredArtistDisplay(a)
 					}
 				}
 				album = &PopAlbumDTO{
@@ -386,7 +368,7 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 					album.CoverURL = coverURL(wCov.ID)
 					album.DominantRGB = wCov.DominantRGB
 				}
-				if act, ok := activities[linkedWork.ID]; ok {
+				if act, ok := gBatch.Activities[linkedWork.ID]; ok {
 					ts := act.LastViewedAt
 					album.LastViewedAt = &ts
 					album.ViewCount = act.ViewCount
@@ -471,21 +453,50 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context) (*popLibrarySnapsh
 		return albums[i].ID < albums[j].ID
 	})
 
+	albumsByArtist := make(map[string][]PopAlbumDTO)
+	for _, a := range albums {
+		if a.PrimaryArtistID != "" {
+			albumsByArtist[a.PrimaryArtistID] = append(albumsByArtist[a.PrimaryArtistID], a)
+		}
+	}
+
 	return &popLibrarySnapshot{
-		albums:     albums,
-		works:      works,
-		worksByID:  worksByID,
-		profiles:   artistProfiles,
-		activities: activities,
-		workCovers: workCovers,
-		artists:    artistCache,
+		albums:         albums,
+		albumsByArtist: albumsByArtist,
+		worksByArtist:  worksByArtist,
+		profiles:       gBatch.ArtistProfiles,
+		workCovers:     workCovers,
+		artists:        batch.Artists,
+		wishlist:       gBatch.Wishlist,
 	}, nil
+}
+
+func resolveLinkedWork(workIDs []string, worksByID map[string]storage.GalleryWorkRow) *storage.GalleryWorkRow {
+	var first *storage.GalleryWorkRow
+	for _, wID := range workIDs {
+		w, ok := worksByID[wID]
+		if !ok {
+			continue
+		}
+		if w.Kind == string(gallery.WorkKindAlbum) {
+			wCopy := w
+			return &wCopy
+		}
+		if first == nil {
+			wCopy := w
+			first = &wCopy
+		}
+	}
+	return first
 }
 
 // ListPopAlbums returns all active non-classical albums aggregated by Work
 // (or single unlinked release when gallery_release_contents has no mapping).
 func (s *GalleryService) ListPopAlbums(ctx context.Context) (PopAlbumsResponse, error) {
-	snap, err := s.loadPopSnapshot(ctx)
+	snap, err := s.loadPopSnapshot(ctx, storage.PopGalleryBatchOptions{
+		IncludeArchiveAndLyrics: true,
+		IncludeActivity:         true,
+	})
 	if err != nil {
 		return PopAlbumsResponse{}, err
 	}
@@ -495,44 +506,121 @@ func (s *GalleryService) ListPopAlbums(ctx context.Context) (PopAlbumsResponse, 
 	}, nil
 }
 
-// GetPopToday evaluates daily curation strictly from real Pop works,
-// gallery_activity timestamps, and recorded artist celebrations.
+// GetPopToday evaluates daily curation using the lightweight Today batch path:
+// only active release briefs, artist names, gallery_works, gallery_activity,
+// and recorded artist celebrations are read (zero assets, covers, lyrics, or
+// wishlist).
 func (s *GalleryService) GetPopToday(ctx context.Context, now time.Time) (gallery.TodayCuration, error) {
 	if now.IsZero() {
 		now = s.now()
 	}
-	snap, err := s.loadPopSnapshot(ctx)
+	briefs, artists, err := s.ledger.LoadActiveReleaseBriefs(ctx)
+	if err != nil {
+		return gallery.TodayCuration{}, err
+	}
+	tBatch, err := s.readStore.LoadPopTodayBatch(ctx)
 	if err != nil {
 		return gallery.TodayCuration{}, err
 	}
 
-	seenWork := map[string]bool{}
-	workInputs := make([]gallery.WorkCurationInput, 0, len(snap.albums))
-	for _, a := range snap.albums {
-		workID := a.ID
-		if a.WorkID != "" {
-			workID = a.WorkID
-		}
-		seenWork[workID] = true
-		yr := 0
-		if a.FirstReleaseYear != nil {
-			yr = *a.FirstReleaseYear
-		}
-		lastViewed := ""
-		if a.LastViewedAt != nil {
-			lastViewed = *a.LastViewedAt
-		}
-		workInputs = append(workInputs, gallery.WorkCurationInput{
-			WorkID:           workID,
-			Title:            a.Title,
-			ArtistID:         a.PrimaryArtistID,
-			ArtistName:       a.ArtistDisplay,
-			FirstReleaseYear: yr,
-			FirstReleaseDate: a.FirstReleaseDate,
-			LastViewedAt:     lastViewed,
-		})
+	worksByID := make(map[string]storage.GalleryWorkRow, len(tBatch.Works))
+	for _, w := range tBatch.Works {
+		worksByID[w.ID] = w
 	}
-	for _, w := range snap.works {
+
+	type todayGroup struct {
+		input gallery.WorkCurationInput
+		yrSet bool
+		dtSet bool
+	}
+	groups := make(map[string]*todayGroup)
+	groupOrder := make([]string, 0)
+	seenWork := make(map[string]bool)
+
+	for _, rel := range briefs {
+		if tBatch.ClassicalReleaseIDs[rel.ID] {
+			continue
+		}
+		relArtistDisplay := releaseArtistDisplayFromMap(rel.Artists, artists)
+		linkedWork := resolveLinkedWork(tBatch.ReleaseWorkIDs[rel.ID], worksByID)
+
+		groupKey := "release:" + rel.ID
+		if linkedWork != nil {
+			groupKey = linkedWork.ID
+		}
+		grp, exists := groups[groupKey]
+		if !exists {
+			var inp gallery.WorkCurationInput
+			var yrSet, dtSet bool
+			if linkedWork != nil {
+				seenWork[linkedWork.ID] = true
+				artistName := relArtistDisplay
+				if linkedWork.PrimaryArtistID != "" {
+					if a, ok := artists[linkedWork.PrimaryArtistID]; ok {
+						artistName = preferredArtistDisplay(a)
+					}
+				}
+				yr := 0
+				if linkedWork.FirstReleaseYear != nil {
+					yr = *linkedWork.FirstReleaseYear
+					yrSet = true
+				}
+				dt := linkedWork.FirstReleaseDate
+				if dt != "" {
+					dtSet = true
+				}
+				inp = gallery.WorkCurationInput{
+					WorkID:           linkedWork.ID,
+					Title:            linkedWork.Title,
+					ArtistID:         linkedWork.PrimaryArtistID,
+					ArtistName:       artistName,
+					FirstReleaseYear: yr,
+					FirstReleaseDate: dt,
+					LastViewedAt:     tBatch.Activities[linkedWork.ID],
+				}
+			} else {
+				seenWork[groupKey] = true
+				primaryArtist := ""
+				if len(rel.Artists) > 0 {
+					primaryArtist = rel.Artists[0].ArtistID
+				}
+				yr := 0
+				if rel.ReleaseYear != nil {
+					yr = *rel.ReleaseYear
+					yrSet = true
+				}
+				dt := rel.ReleaseDateText
+				if dt != "" {
+					dtSet = true
+				}
+				inp = gallery.WorkCurationInput{
+					WorkID:           groupKey,
+					Title:            rel.Title,
+					ArtistID:         primaryArtist,
+					ArtistName:       relArtistDisplay,
+					FirstReleaseYear: yr,
+					FirstReleaseDate: dt,
+				}
+			}
+			grp = &todayGroup{input: inp, yrSet: yrSet, dtSet: dtSet}
+			groups[groupKey] = grp
+			groupOrder = append(groupOrder, groupKey)
+		}
+		if !grp.yrSet && rel.ReleaseYear != nil {
+			grp.input.FirstReleaseYear = *rel.ReleaseYear
+			grp.yrSet = true
+		}
+		if !grp.dtSet && rel.ReleaseDateText != "" {
+			grp.input.FirstReleaseDate = rel.ReleaseDateText
+			grp.dtSet = true
+		}
+	}
+
+	workInputs := make([]gallery.WorkCurationInput, 0, len(groupOrder)+len(tBatch.Works))
+	for _, k := range groupOrder {
+		workInputs = append(workInputs, groups[k].input)
+	}
+	for _, w := range tBatch.Works {
 		if w.Kind != string(gallery.WorkKindAlbum) || seenWork[w.ID] {
 			continue
 		}
@@ -542,16 +630,9 @@ func (s *GalleryService) GetPopToday(ctx context.Context, now time.Time) (galler
 		}
 		artistName := ""
 		if w.PrimaryArtistID != "" {
-			if a, ok := snap.artists[w.PrimaryArtistID]; ok {
-				artistName = preferredArtistName(a)
-			} else if a, aerr := s.ledger.GetArtist(ctx, w.PrimaryArtistID); aerr == nil {
-				snap.artists[w.PrimaryArtistID] = a
-				artistName = preferredArtistName(a)
+			if a, ok := artists[w.PrimaryArtistID]; ok {
+				artistName = preferredArtistDisplay(a)
 			}
-		}
-		lastViewed := ""
-		if act, ok := snap.activities[w.ID]; ok {
-			lastViewed = act.LastViewedAt
 		}
 		workInputs = append(workInputs, gallery.WorkCurationInput{
 			WorkID:           w.ID,
@@ -560,21 +641,15 @@ func (s *GalleryService) GetPopToday(ctx context.Context, now time.Time) (galler
 			ArtistName:       artistName,
 			FirstReleaseYear: yr,
 			FirstReleaseDate: w.FirstReleaseDate,
-			LastViewedAt:     lastViewed,
+			LastViewedAt:     tBatch.Activities[w.ID],
 		})
 	}
 
-	celebInputs := make([]gallery.ArtistCelebrationInput, 0, len(snap.profiles))
-	for _, p := range snap.profiles {
-		if p.CelebratedStudioAt == "" && p.CelebratedVinylAt == "" && p.CelebratedLosslessAt == "" {
-			continue
-		}
+	celebInputs := make([]gallery.ArtistCelebrationInput, 0, len(tBatch.Celebrations))
+	for _, p := range tBatch.Celebrations {
 		artistName := ""
-		if a, ok := snap.artists[p.ArtistID]; ok {
-			artistName = preferredArtistName(a)
-		} else if a, aerr := s.ledger.GetArtist(ctx, p.ArtistID); aerr == nil {
-			snap.artists[p.ArtistID] = a
-			artistName = preferredArtistName(a)
+		if a, ok := artists[p.ArtistID]; ok {
+			artistName = preferredArtistDisplay(a)
 		}
 		celebInputs = append(celebInputs, gallery.ArtistCelebrationInput{
 			ArtistID:             p.ArtistID,
@@ -591,32 +666,27 @@ func (s *GalleryService) GetPopToday(ctx context.Context, now time.Time) (galler
 // ListPopArtists returns Pop Gallery artist views with evaluated badges,
 // celebration timestamps, wishlist, and works.
 func (s *GalleryService) ListPopArtists(ctx context.Context) (PopArtistsResponse, error) {
-	snap, err := s.loadPopSnapshot(ctx)
+	snap, err := s.loadPopSnapshot(ctx, storage.PopGalleryBatchOptions{
+		IncludeArtistProfiles: true,
+		IncludeWishlist:       true,
+	})
 	if err != nil {
 		return PopArtistsResponse{}, err
 	}
-	allWishlist, err := s.store.ListAllWishlist(ctx)
-	if err != nil {
-		return PopArtistsResponse{}, err
-	}
-	wishlistByArtist := map[string][]storage.GalleryWishlistRow{}
-	artistIDSet := map[string]bool{}
-	for _, wl := range allWishlist {
+	wishlistByArtist := make(map[string][]storage.GalleryWishlistRow)
+	artistIDSet := make(map[string]bool)
+	for _, wl := range snap.wishlist {
 		if wl.ArtistID == "" {
 			continue
 		}
 		wishlistByArtist[wl.ArtistID] = append(wishlistByArtist[wl.ArtistID], wl)
 		artistIDSet[wl.ArtistID] = true
 	}
-	for _, a := range snap.albums {
-		if a.PrimaryArtistID != "" {
-			artistIDSet[a.PrimaryArtistID] = true
-		}
+	for artistID := range snap.albumsByArtist {
+		artistIDSet[artistID] = true
 	}
-	for _, w := range snap.works {
-		if w.Kind == string(gallery.WorkKindAlbum) && w.PrimaryArtistID != "" {
-			artistIDSet[w.PrimaryArtistID] = true
-		}
+	for artistID := range snap.worksByArtist {
+		artistIDSet[artistID] = true
 	}
 	for artistID := range snap.profiles {
 		artistIDSet[artistID] = true
@@ -626,14 +696,16 @@ func (s *GalleryService) ListPopArtists(ctx context.Context) (PopArtistsResponse
 	for artistID := range artistIDSet {
 		art, ok := snap.artists[artistID]
 		if !ok {
-			var aerr error
-			art, aerr = s.ledger.GetArtist(ctx, artistID)
-			if aerr != nil {
-				continue
-			}
-			snap.artists[artistID] = art
+			continue
 		}
-		dto := buildPopArtistDTO(art, snap, wishlistByArtist[artistID])
+		dto := buildPopArtistDTO(
+			art,
+			snap.albumsByArtist[artistID],
+			snap.worksByArtist[artistID],
+			snap.profiles[artistID],
+			snap.workCovers,
+			wishlistByArtist[artistID],
+		)
 		out = append(out, dto)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -663,29 +735,45 @@ func (s *GalleryService) GetPopArtist(ctx context.Context, artistID string) (Pop
 	if err != nil {
 		return PopArtistDTO{}, err
 	}
-	snap, err := s.loadPopSnapshot(ctx)
+	snap, err := s.loadPopSnapshot(ctx, storage.PopGalleryBatchOptions{
+		IncludeArtistProfiles: true,
+	})
 	if err != nil {
 		return PopArtistDTO{}, err
 	}
-	wishlist, err := s.store.ListWishlistByArtist(ctx, artistID)
+	wishlist, err := s.readStore.ListWishlistByArtist(ctx, artistID)
 	if err != nil {
 		return PopArtistDTO{}, err
 	}
-	return buildPopArtistDTO(art, snap, wishlist), nil
+	return buildPopArtistDTO(
+		storage.ArtistDisplayRow{
+			ID:            art.ID,
+			CanonicalName: art.CanonicalName,
+			DisplayName:   art.DisplayName,
+		},
+		snap.albumsByArtist[art.ID],
+		snap.worksByArtist[art.ID],
+		snap.profiles[art.ID],
+		snap.workCovers,
+		wishlist,
+	), nil
 }
 
-func buildPopArtistDTO(art core.Artist, snap *popLibrarySnapshot, wishlist []storage.GalleryWishlistRow) PopArtistDTO {
+func buildPopArtistDTO(
+	art storage.ArtistDisplayRow,
+	artistAlbums []PopAlbumDTO,
+	artistGalleryWorks []storage.GalleryWorkRow,
+	prof storage.GalleryArtistProfileRow,
+	workCovers map[string]storage.GalleryCoverRow,
+	wishlist []storage.GalleryWishlistRow,
+) PopArtistDTO {
 	if wishlist == nil {
 		wishlist = []storage.GalleryWishlistRow{}
 	}
-	prof := snap.profiles[art.ID]
 
-	ownedAlbumsByWork := map[string]PopAlbumDTO{}
-	unlinkedAlbums := []PopAlbumDTO{}
-	for _, a := range snap.albums {
-		if a.PrimaryArtistID != art.ID {
-			continue
-		}
+	ownedAlbumsByWork := make(map[string]PopAlbumDTO, len(artistAlbums))
+	unlinkedAlbums := make([]PopAlbumDTO, 0)
+	for _, a := range artistAlbums {
 		if a.WorkID != "" {
 			ownedAlbumsByWork[a.WorkID] = a
 		} else {
@@ -693,8 +781,8 @@ func buildPopArtistDTO(art core.Artist, snap *popLibrarySnapshot, wishlist []sto
 		}
 	}
 
-	badgeWorks := []gallery.ArtistWorkBadgeInput{}
-	artistWorks := []PopArtistWorkDTO{}
+	badgeWorks := make([]gallery.ArtistWorkBadgeInput, 0, len(artistGalleryWorks)+len(artistAlbums))
+	artistWorks := make([]PopArtistWorkDTO, 0, len(artistGalleryWorks)+len(artistAlbums))
 
 	addWork := func(workID, title, releaseType string, year *int, date string, vinylAvail bool, order *int, covURL, rgb string, owned bool, album *PopAlbumDTO) {
 		hasVinyl := false
@@ -757,16 +845,13 @@ func buildPopArtistDTO(art core.Artist, snap *popLibrarySnapshot, wishlist []sto
 		})
 	}
 
-	seenWork := map[string]bool{}
-	for _, w := range snap.works {
-		if w.Kind != string(gallery.WorkKindAlbum) || w.PrimaryArtistID != art.ID {
-			continue
-		}
+	seenWork := make(map[string]bool, len(artistGalleryWorks))
+	for _, w := range artistGalleryWorks {
 		seenWork[w.ID] = true
 		var albumPtr *PopAlbumDTO
 		owned := false
 		covURL, rgb := "", ""
-		if cov, ok := snap.workCovers[w.ID]; ok {
+		if cov, ok := workCovers[w.ID]; ok {
 			covURL = coverURL(cov.ID)
 			rgb = cov.DominantRGB
 		}
@@ -847,7 +932,7 @@ func (s *GalleryService) GetArtistProfile(ctx context.Context, artistID string) 
 	if artistID == "" {
 		return storage.GalleryArtistProfileRow{}, fmt.Errorf("%w: artist_id is required", core.ErrInvalidInput)
 	}
-	return s.store.GetArtistProfile(ctx, artistID)
+	return s.readStore.GetArtistProfile(ctx, artistID)
 }
 
 // GetTrackLyrics lazy-loads one track's lyrics row (returns core.ErrNotFound if absent).
@@ -856,7 +941,7 @@ func (s *GalleryService) GetTrackLyrics(ctx context.Context, releaseID string, d
 	if releaseID == "" || disc < 1 || track < 1 {
 		return storage.GalleryTrackLyricsRow{}, fmt.Errorf("%w: release_id is required and disc/track must be >= 1", core.ErrInvalidInput)
 	}
-	return s.store.GetTrackLyrics(ctx, releaseID, disc, track)
+	return s.readStore.GetTrackLyrics(ctx, releaseID, disc, track)
 }
 
 // GetCover fetches cover metadata by ID (returns core.ErrNotFound if absent).
@@ -865,7 +950,7 @@ func (s *GalleryService) GetCover(ctx context.Context, coverID string) (storage.
 	if coverID == "" {
 		return storage.GalleryCoverRow{}, fmt.Errorf("%w: cover id is required", core.ErrInvalidInput)
 	}
-	return s.store.GetCover(ctx, coverID)
+	return s.readStore.GetCover(ctx, coverID)
 }
 
 // --- Catalog & lightweight state write orchestration ---
@@ -873,12 +958,16 @@ func (s *GalleryService) GetCover(ctx context.Context, coverID string) (storage.
 // UpsertWork writes a gallery_works row and, when kind == "album", automatically
 // ensures 1 default gallery_recordings row exists (reusing an existing one).
 func (s *GalleryService) UpsertWork(ctx context.Context, row storage.GalleryWorkRow) (storage.GalleryWorkRow, error) {
-	saved, err := s.store.UpsertWork(ctx, row)
+	ws, err := s.requireWriteStore()
+	if err != nil {
+		return storage.GalleryWorkRow{}, err
+	}
+	saved, err := ws.UpsertWork(ctx, row)
 	if err != nil {
 		return storage.GalleryWorkRow{}, err
 	}
 	if saved.Kind == string(gallery.WorkKindAlbum) {
-		if _, err := s.EnsureAlbumDefaultRecording(ctx, saved.ID); err != nil {
+		if _, err := ws.EnsureAlbumDefaultRecording(ctx, saved.ID); err != nil {
 			return saved, err
 		}
 	}
@@ -894,19 +983,28 @@ func (s *GalleryService) EnsureAlbumDefaultRecording(ctx context.Context, workID
 	if workID == "" {
 		return storage.GalleryRecordingRow{}, fmt.Errorf("%w: work_id is required", core.ErrInvalidInput)
 	}
-	return s.store.EnsureAlbumDefaultRecording(ctx, workID)
+	ws, err := s.requireWriteStore()
+	if err != nil {
+		return storage.GalleryRecordingRow{}, err
+	}
+	return ws.EnsureAlbumDefaultRecording(ctx, workID)
 }
 
 // RecordWorkView records a view in gallery_activity without modifying gallery_works.
+// Errors (including busy timeouts or uncertain outcomes) are never auto-retried.
 func (s *GalleryService) RecordWorkView(ctx context.Context, workID string) (storage.GalleryActivityRow, error) {
 	workID = strings.TrimSpace(workID)
 	if workID == "" {
 		return storage.GalleryActivityRow{}, fmt.Errorf("%w: work_id is required", core.ErrInvalidInput)
 	}
-	if _, err := s.store.GetWork(ctx, workID); err != nil {
+	ws, err := s.requireWriteStore()
+	if err != nil {
 		return storage.GalleryActivityRow{}, err
 	}
-	return s.store.TouchWorkView(ctx, workID)
+	if _, err := s.readStore.GetWork(ctx, workID); err != nil {
+		return storage.GalleryActivityRow{}, err
+	}
+	return ws.TouchWorkView(ctx, workID)
 }
 
 // UpsertWishlistItem validates and upserts a user wishlist entry.
@@ -925,6 +1023,10 @@ func (s *GalleryService) UpsertWishlistItem(ctx context.Context, req UpsertWishl
 	if req.ReleaseYear != nil && (*req.ReleaseYear < 1000 || *req.ReleaseYear > 2100) {
 		return storage.GalleryWishlistRow{}, fmt.Errorf("%w: release_year must be between 1000 and 2100", core.ErrInvalidInput)
 	}
+	ws, err := s.requireWriteStore()
+	if err != nil {
+		return storage.GalleryWishlistRow{}, err
+	}
 	artistID := strings.TrimSpace(req.ArtistID)
 	if artistID != "" {
 		if _, err := s.ledger.GetArtist(ctx, artistID); err != nil {
@@ -939,7 +1041,7 @@ func (s *GalleryService) UpsertWishlistItem(ctx context.Context, req UpsertWishl
 			return storage.GalleryWishlistRow{}, err
 		}
 	}
-	return s.store.UpsertWishlistItem(ctx, storage.GalleryWishlistRow{
+	return ws.UpsertWishlistItem(ctx, storage.GalleryWishlistRow{
 		ID:           id,
 		ArtistID:     artistID,
 		WorkTitle:    title,
@@ -956,7 +1058,11 @@ func (s *GalleryService) DeleteWishlistItem(ctx context.Context, id string) erro
 	if id == "" {
 		return fmt.Errorf("%w: wishlist id is required", core.ErrInvalidInput)
 	}
-	return s.store.DeleteWishlistItem(ctx, id)
+	ws, err := s.requireWriteStore()
+	if err != nil {
+		return err
+	}
+	return ws.DeleteWishlistItem(ctx, id)
 }
 
 // RecordArtistCelebration idempotently records a badge celebration timestamp.
@@ -969,10 +1075,14 @@ func (s *GalleryService) RecordArtistCelebration(ctx context.Context, artistID, 
 	if !gallery.ValidCelebrationKind(gallery.CelebrationKind(badge)) {
 		return RecordCelebrationResult{}, fmt.Errorf("%w: invalid badge %q (use studio, vinyl, or lossless)", core.ErrInvalidInput, badge)
 	}
+	ws, err := s.requireWriteStore()
+	if err != nil {
+		return RecordCelebrationResult{}, err
+	}
 	if _, err := s.ledger.GetArtist(ctx, artistID); err != nil {
 		return RecordCelebrationResult{}, err
 	}
-	ts, newly, err := s.store.RecordCelebration(ctx, artistID, badge)
+	ts, newly, err := ws.RecordCelebration(ctx, artistID, badge)
 	if err != nil {
 		return RecordCelebrationResult{}, err
 	}
@@ -990,7 +1100,7 @@ func coverURL(coverID string) string {
 	return "/api/v1/gallery/covers/" + coverID
 }
 
-func preferredArtistName(a core.Artist) string {
+func preferredArtistDisplay(a storage.ArtistDisplayRow) string {
 	if a.DisplayName != "" {
 		return a.DisplayName
 	}

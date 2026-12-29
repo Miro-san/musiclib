@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -885,5 +886,102 @@ func TestGalleryEnsureAlbumDefaultRecordingConcurrencyAndNilYears(t *testing.T) 
 	}
 	if recs[0].Recording.RecordingYearStart != nil || recs[0].Recording.RecordingYearEnd != nil {
 		t.Fatalf("stored default recording has non-nil years: %+v", recs[0].Recording)
+	}
+}
+
+func TestTouchWorkViewReturningAndCelebrationConcurrency(t *testing.T) {
+	ctx := context.Background()
+	db, dbPath := openFixtureDB(t)
+	insertArtist(t, db, fixtureArtistID, "David Tao")
+	store := NewGalleryStore(db)
+	if _, err := store.UpsertWork(ctx, GalleryWorkRow{
+		ID: "w-conc-1", Kind: "album", Title: "Concurrent Album", PrimaryArtistID: fixtureArtistID, ReleaseType: "studio",
+	}); err != nil {
+		t.Fatalf("UpsertWork: %v", err)
+	}
+
+	// OpenGalleryWriter refuses missing files without creating them.
+	missingPath := filepath.Join(t.TempDir(), "missing.db")
+	if _, err := OpenGalleryWriter(ctx, missingPath); err == nil {
+		t.Fatal("OpenGalleryWriter succeeded on missing file")
+	}
+	if _, err := os.Stat(missingPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenGalleryWriter created missing file: %v", err)
+	}
+
+	writer, err := OpenGalleryWriter(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenGalleryWriter: %v", err)
+	}
+	defer writer.Close()
+	wStore := NewGalleryStore(writer)
+
+	const workers = 20
+	start := make(chan struct{})
+	viewCounts := make([]int, workers)
+	viewErrs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers * 2)
+
+	type celRes struct {
+		ts    string
+		newly bool
+		err   error
+	}
+	celResults := make([]celRes, workers)
+
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			row, err := wStore.TouchWorkView(ctx, "w-conc-1")
+			viewCounts[idx] = row.ViewCount
+			viewErrs[idx] = err
+		}(i)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			ts, newly, err := wStore.RecordCelebration(ctx, fixtureArtistID, "studio")
+			celResults[idx] = celRes{ts: ts, newly: newly, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	seen := make(map[int]bool, workers)
+	for i := 0; i < workers; i++ {
+		if viewErrs[i] != nil {
+			t.Fatalf("TouchWorkView worker %d error: %v", i, viewErrs[i])
+		}
+		if viewCounts[i] < 1 || viewCounts[i] > workers {
+			t.Fatalf("TouchWorkView worker %d returned out-of-range count %d", i, viewCounts[i])
+		}
+		if seen[viewCounts[i]] {
+			t.Fatalf("duplicate view_count %d returned by RETURNING", viewCounts[i])
+		}
+		seen[viewCounts[i]] = true
+	}
+	act, err := store.GetWorkActivity(ctx, "w-conc-1")
+	if err != nil || act.ViewCount != workers {
+		t.Fatalf("final view_count = (%+v, %v), want %d", act, err, workers)
+	}
+
+	newlyCount := 0
+	var firstTS string
+	for i, res := range celResults {
+		if res.err != nil {
+			t.Fatalf("RecordCelebration worker %d error: %v", i, res.err)
+		}
+		if res.newly {
+			newlyCount++
+		}
+		if firstTS == "" {
+			firstTS = res.ts
+		} else if res.ts != firstTS {
+			t.Fatalf("celebration timestamp mismatch: got %q want %q", res.ts, firstTS)
+		}
+	}
+	if newlyCount != 1 {
+		t.Fatalf("newlyRecorded count = %d, want exactly 1", newlyCount)
 	}
 }

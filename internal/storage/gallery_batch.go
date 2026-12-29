@@ -1,0 +1,427 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// PopGalleryBatchOptions selects which optional gallery_* tables/columns are
+// included in LoadPopGalleryBatch so each endpoint reads only what it needs.
+type PopGalleryBatchOptions struct {
+	IncludeArchiveAndLyrics bool
+	IncludeActivity         bool
+	IncludeArtistProfiles   bool
+	IncludeWishlist         bool
+}
+
+// PopGalleryBatch holds the narrow gallery_* data loaded in a single short
+// read-only transaction.
+type PopGalleryBatch struct {
+	ReleaseProfiles map[string]GalleryReleaseProfileRow
+	Works           []GalleryWorkRow
+	Covers          []GalleryCoverRow
+	Activities      map[string]GalleryActivityRow
+	ArtistProfiles  map[string]GalleryArtistProfileRow
+	LyricTracks     map[string][]GalleryLyricTrackKey
+	ReleaseWorkIDs  map[string][]string
+	Wishlist        []GalleryWishlistRow
+}
+
+// LoadPopGalleryBatch loads gallery_* branch tables needed by Pop Gallery list
+// and artist endpoints in one short read-only transaction.
+func (s *GalleryStore) LoadPopGalleryBatch(ctx context.Context, opts PopGalleryBatchOptions) (PopGalleryBatch, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return PopGalleryBatch{}, fmt.Errorf("storage: begin read-only tx for gallery batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	batch := PopGalleryBatch{
+		ReleaseProfiles: make(map[string]GalleryReleaseProfileRow),
+		Works:           []GalleryWorkRow{},
+		Covers:          []GalleryCoverRow{},
+		Activities:      make(map[string]GalleryActivityRow),
+		ArtistProfiles:  make(map[string]GalleryArtistProfileRow),
+		LyricTracks:     make(map[string][]GalleryLyricTrackKey),
+		ReleaseWorkIDs:  make(map[string][]string),
+		Wishlist:        []GalleryWishlistRow{},
+	}
+
+	// 1. gallery_release_profiles (narrow when archive/lyrics are not needed).
+	if opts.IncludeArchiveAndLyrics {
+		pRows, err := tx.QueryContext(ctx,
+			`SELECT release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source
+			   FROM gallery_release_profiles`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_release_profiles batch: %w", err)
+		}
+		for pRows.Next() {
+			var r GalleryReleaseProfileRow
+			var tracklist, credits, notes, source sql.NullString
+			if err := pRows.Scan(&r.ReleaseID, &r.Repertoire, &tracklist, &credits, &notes, &source); err != nil {
+				_ = pRows.Close()
+				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_release_profile batch: %w", err)
+			}
+			r.TracklistJSON = tracklist.String
+			r.CreditsJSON = credits.String
+			r.LinerNotes = notes.String
+			r.ArchiveSource = source.String
+			batch.ReleaseProfiles[r.ReleaseID] = r
+		}
+		if err := pRows.Err(); err != nil {
+			_ = pRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_release_profiles batch: %w", err)
+		}
+		if err := pRows.Close(); err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_release_profiles batch: %w", err)
+		}
+	} else {
+		pRows, err := tx.QueryContext(ctx,
+			`SELECT release_id, repertoire FROM gallery_release_profiles`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_release_profiles repertoire batch: %w", err)
+		}
+		for pRows.Next() {
+			var r GalleryReleaseProfileRow
+			if err := pRows.Scan(&r.ReleaseID, &r.Repertoire); err != nil {
+				_ = pRows.Close()
+				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_release_profile repertoire batch: %w", err)
+			}
+			batch.ReleaseProfiles[r.ReleaseID] = r
+		}
+		if err := pRows.Err(); err != nil {
+			_ = pRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_release_profiles repertoire batch: %w", err)
+		}
+		if err := pRows.Close(); err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_release_profiles repertoire batch: %w", err)
+		}
+	}
+
+	// 2. gallery_works.
+	wRows, err := tx.QueryContext(ctx,
+		`SELECT `+galleryWorkCols+` FROM gallery_works
+		  ORDER BY COALESCE(first_release_year, 9999), COALESCE(studio_catalog_order, 9999), title, id`)
+	if err != nil {
+		return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_works batch: %w", err)
+	}
+	for wRows.Next() {
+		w, err := scanGalleryWorkInto(wRows.Scan)
+		if err != nil {
+			_ = wRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_work batch: %w", err)
+		}
+		batch.Works = append(batch.Works, w)
+	}
+	if err := wRows.Err(); err != nil {
+		_ = wRows.Close()
+		return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_works batch: %w", err)
+	}
+	if err := wRows.Close(); err != nil {
+		return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_works batch: %w", err)
+	}
+
+	// 3. gallery_covers (narrow fields).
+	covRows, err := tx.QueryContext(ctx,
+		`SELECT id, work_id, release_id, dominant_rgb
+		   FROM gallery_covers ORDER BY created_at, id`)
+	if err != nil {
+		return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_covers batch: %w", err)
+	}
+	for covRows.Next() {
+		var c GalleryCoverRow
+		var workID, releaseID, rgb sql.NullString
+		if err := covRows.Scan(&c.ID, &workID, &releaseID, &rgb); err != nil {
+			_ = covRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_cover batch: %w", err)
+		}
+		c.WorkID = workID.String
+		c.ReleaseID = releaseID.String
+		c.DominantRGB = rgb.String
+		batch.Covers = append(batch.Covers, c)
+	}
+	if err := covRows.Err(); err != nil {
+		_ = covRows.Close()
+		return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_covers batch: %w", err)
+	}
+	if err := covRows.Close(); err != nil {
+		return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_covers batch: %w", err)
+	}
+
+	// 4. gallery_release_contents -> work_id mapping for active releases.
+	rcMap, err := loadActiveReleaseWorkIDsTx(ctx, tx)
+	if err != nil {
+		return PopGalleryBatch{}, err
+	}
+	batch.ReleaseWorkIDs = rcMap
+
+	// 5. Optional non-empty lyric track keys for active releases.
+	if opts.IncludeArchiveAndLyrics {
+		lRows, err := tx.QueryContext(ctx,
+			`SELECT tl.release_id, tl.disc_number, tl.track_number
+			   FROM gallery_track_lyrics tl
+			  WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = tl.release_id AND ci.status = 'active')
+			    AND (length(trim(coalesce(tl.plain_text, ''), ' ' || char(9) || char(10) || char(13))) > 0
+			         OR length(trim(coalesce(tl.synced_lrc, ''), ' ' || char(9) || char(10) || char(13))) > 0)
+			  ORDER BY tl.release_id, tl.disc_number, tl.track_number`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_track_lyrics keys batch: %w", err)
+		}
+		for lRows.Next() {
+			var relID string
+			var k GalleryLyricTrackKey
+			if err := lRows.Scan(&relID, &k.DiscNumber, &k.TrackNumber); err != nil {
+				_ = lRows.Close()
+				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_track_lyrics key batch: %w", err)
+			}
+			batch.LyricTracks[relID] = append(batch.LyricTracks[relID], k)
+		}
+		if err := lRows.Err(); err != nil {
+			_ = lRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_track_lyrics keys batch: %w", err)
+		}
+		if err := lRows.Close(); err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_track_lyrics keys batch: %w", err)
+		}
+	}
+
+	// 6. Optional gallery_activity.
+	if opts.IncludeActivity {
+		aRows, err := tx.QueryContext(ctx,
+			`SELECT work_id, last_viewed_at, view_count, updated_at FROM gallery_activity`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_activity batch: %w", err)
+		}
+		for aRows.Next() {
+			var r GalleryActivityRow
+			if err := aRows.Scan(&r.WorkID, &r.LastViewedAt, &r.ViewCount, &r.UpdatedAt); err != nil {
+				_ = aRows.Close()
+				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_activity batch: %w", err)
+			}
+			batch.Activities[r.WorkID] = r
+		}
+		if err := aRows.Err(); err != nil {
+			_ = aRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_activity batch: %w", err)
+		}
+		if err := aRows.Close(); err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_activity batch: %w", err)
+		}
+	}
+
+	// 7. Optional gallery_artist_profiles.
+	if opts.IncludeArtistProfiles {
+		apRows, err := tx.QueryContext(ctx,
+			`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short,
+			        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
+			   FROM gallery_artist_profiles`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_artist_profiles batch: %w", err)
+		}
+		for apRows.Next() {
+			var r GalleryArtistProfileRow
+			var override sql.NullInt64
+			var hero, bio, cStudio, cVinyl, cLossless sql.NullString
+			if err := apRows.Scan(&r.ArtistID, &override, &hero, &bio, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
+				_ = apRows.Close()
+				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_artist_profile batch: %w", err)
+			}
+			r.StudioTotalOverride = intPtrFromNull(override)
+			r.HeroImageRelPath = hero.String
+			r.BioShort = bio.String
+			r.CelebratedStudioAt = cStudio.String
+			r.CelebratedVinylAt = cVinyl.String
+			r.CelebratedLosslessAt = cLossless.String
+			batch.ArtistProfiles[r.ArtistID] = r
+		}
+		if err := apRows.Err(); err != nil {
+			_ = apRows.Close()
+			return PopGalleryBatch{}, fmt.Errorf("storage: iterate gallery_artist_profiles batch: %w", err)
+		}
+		if err := apRows.Close(); err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: close gallery_artist_profiles batch: %w", err)
+		}
+	}
+
+	// 8. Optional gallery_wishlist.
+	if opts.IncludeWishlist {
+		wlRows, err := tx.QueryContext(ctx,
+			`SELECT id, artist_id, work_title, release_year, release_type, external_mbid, note, created_at
+			   FROM gallery_wishlist
+			  ORDER BY COALESCE(release_year, 9999), work_title, id`)
+		if err != nil {
+			return PopGalleryBatch{}, fmt.Errorf("storage: load gallery_wishlist batch: %w", err)
+		}
+		wl, err := scanGalleryWishlist(wlRows)
+		_ = wlRows.Close()
+		if err != nil {
+			return PopGalleryBatch{}, err
+		}
+		batch.Wishlist = wl
+	}
+
+	return batch, nil
+}
+
+// PopTodayBatch holds the lightweight gallery_* rows needed by /api/v1/pop/today
+// without loading assets, covers, lyrics, wishlist, or release archive blobs.
+type PopTodayBatch struct {
+	ClassicalReleaseIDs map[string]bool
+	Works               []GalleryWorkRow
+	Activities          map[string]string
+	Celebrations        []GalleryArtistProfileRow
+	ReleaseWorkIDs      map[string][]string
+}
+
+// LoadPopTodayBatch loads only classical exclusions, narrow work metadata,
+// activity last_viewed_at timestamps, recorded artist celebrations, and active
+// release-to-work mappings in one short read-only transaction.
+func (s *GalleryStore) LoadPopTodayBatch(ctx context.Context) (PopTodayBatch, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: begin read-only tx for pop today batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	batch := PopTodayBatch{
+		ClassicalReleaseIDs: make(map[string]bool),
+		Works:               []GalleryWorkRow{},
+		Activities:          make(map[string]string),
+		Celebrations:        []GalleryArtistProfileRow{},
+		ReleaseWorkIDs:      make(map[string][]string),
+	}
+
+	cRows, err := tx.QueryContext(ctx,
+		`SELECT release_id FROM gallery_release_profiles WHERE repertoire = 'classical'`)
+	if err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: load classical release ids: %w", err)
+	}
+	for cRows.Next() {
+		var relID string
+		if err := cRows.Scan(&relID); err != nil {
+			_ = cRows.Close()
+			return PopTodayBatch{}, fmt.Errorf("storage: scan classical release id: %w", err)
+		}
+		batch.ClassicalReleaseIDs[relID] = true
+	}
+	if err := cRows.Err(); err != nil {
+		_ = cRows.Close()
+		return PopTodayBatch{}, fmt.Errorf("storage: iterate classical release ids: %w", err)
+	}
+	if err := cRows.Close(); err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: close classical release ids: %w", err)
+	}
+
+	wRows, err := tx.QueryContext(ctx,
+		`SELECT id, kind, title, primary_artist_id, first_release_year, first_release_date
+		   FROM gallery_works
+		  ORDER BY COALESCE(first_release_year, 9999), COALESCE(studio_catalog_order, 9999), title, id`)
+	if err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: load today works batch: %w", err)
+	}
+	for wRows.Next() {
+		var w GalleryWorkRow
+		var artistID, releaseDate sql.NullString
+		var releaseYear sql.NullInt64
+		if err := wRows.Scan(&w.ID, &w.Kind, &w.Title, &artistID, &releaseYear, &releaseDate); err != nil {
+			_ = wRows.Close()
+			return PopTodayBatch{}, fmt.Errorf("storage: scan today work batch: %w", err)
+		}
+		w.PrimaryArtistID = artistID.String
+		w.FirstReleaseYear = intPtrFromNull(releaseYear)
+		w.FirstReleaseDate = releaseDate.String
+		batch.Works = append(batch.Works, w)
+	}
+	if err := wRows.Err(); err != nil {
+		_ = wRows.Close()
+		return PopTodayBatch{}, fmt.Errorf("storage: iterate today works batch: %w", err)
+	}
+	if err := wRows.Close(); err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: close today works batch: %w", err)
+	}
+
+	aRows, err := tx.QueryContext(ctx,
+		`SELECT work_id, last_viewed_at FROM gallery_activity`)
+	if err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: load today activity batch: %w", err)
+	}
+	for aRows.Next() {
+		var workID, lastViewed string
+		if err := aRows.Scan(&workID, &lastViewed); err != nil {
+			_ = aRows.Close()
+			return PopTodayBatch{}, fmt.Errorf("storage: scan today activity batch: %w", err)
+		}
+		batch.Activities[workID] = lastViewed
+	}
+	if err := aRows.Err(); err != nil {
+		_ = aRows.Close()
+		return PopTodayBatch{}, fmt.Errorf("storage: iterate today activity batch: %w", err)
+	}
+	if err := aRows.Close(); err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: close today activity batch: %w", err)
+	}
+
+	celRows, err := tx.QueryContext(ctx,
+		`SELECT artist_id, celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at
+		   FROM gallery_artist_profiles
+		  WHERE coalesce(celebrated_studio_at, '') <> ''
+		     OR coalesce(celebrated_vinyl_at, '') <> ''
+		     OR coalesce(celebrated_lossless_at, '') <> ''`)
+	if err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: load today celebrations batch: %w", err)
+	}
+	for celRows.Next() {
+		var r GalleryArtistProfileRow
+		var cStudio, cVinyl, cLossless sql.NullString
+		if err := celRows.Scan(&r.ArtistID, &cStudio, &cVinyl, &cLossless); err != nil {
+			_ = celRows.Close()
+			return PopTodayBatch{}, fmt.Errorf("storage: scan today celebration batch: %w", err)
+		}
+		r.CelebratedStudioAt = cStudio.String
+		r.CelebratedVinylAt = cVinyl.String
+		r.CelebratedLosslessAt = cLossless.String
+		batch.Celebrations = append(batch.Celebrations, r)
+	}
+	if err := celRows.Err(); err != nil {
+		_ = celRows.Close()
+		return PopTodayBatch{}, fmt.Errorf("storage: iterate today celebrations batch: %w", err)
+	}
+	if err := celRows.Close(); err != nil {
+		return PopTodayBatch{}, fmt.Errorf("storage: close today celebrations batch: %w", err)
+	}
+
+	rcMap, err := loadActiveReleaseWorkIDsTx(ctx, tx)
+	if err != nil {
+		return PopTodayBatch{}, err
+	}
+	batch.ReleaseWorkIDs = rcMap
+
+	return batch, nil
+}
+
+func loadActiveReleaseWorkIDsTx(ctx context.Context, tx *sql.Tx) (map[string][]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT rc.release_id, r.work_id
+		   FROM gallery_release_contents rc
+		   JOIN gallery_recordings r ON r.id = rc.recording_id
+		  WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = rc.release_id AND ci.status = 'active')
+		  ORDER BY rc.release_id ASC, rc.position ASC, rc.id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("storage: load active release work mappings: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]string)
+	for rows.Next() {
+		var relID, workID string
+		if err := rows.Scan(&relID, &workID); err != nil {
+			return nil, fmt.Errorf("storage: scan active release work mapping: %w", err)
+		}
+		out[relID] = append(out[relID], workID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: iterate active release work mappings: %w", err)
+	}
+	return out, nil
+}

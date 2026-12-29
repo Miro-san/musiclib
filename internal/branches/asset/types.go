@@ -250,3 +250,20 @@ type LibraryAssetSummary struct {
 	AttentionRequired  int `json:"attention_required"`
 	NoFiles            int `json:"no_files"`
 }
+
+// FileSetAggregate pairs a FileSet with pre-aggregated file counts/size so
+// list endpoints can derive R-01 statuses without loading every asset_files row.
+type FileSetAggregate struct {
+	FileSet    FileSet
+	AudioFiles int
+	TotalFiles int
+	TotalBytes int64
+}
+
+// BackupCoveragePair records that BackupFileSetID (verified backup on a
+// different storage location) contains every file in PrimaryFileSetID with
+// matching size_bytes and case-insensitive non-empty sha256.
+type BackupCoveragePair struct {
+	PrimaryFileSetID string
+	BackupFileSetID  string
+}

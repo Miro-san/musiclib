@@ -1073,40 +1073,64 @@ func (s *GalleryStore) RecordCelebration(ctx context.Context, artistID, kind str
 		return "", false, fmt.Errorf("%w: invalid celebration kind %q", core.ErrInvalidInput, kind)
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	conn, err := s.db.Conn(ctx)
 	if err != nil {
+		return "", false, fmt.Errorf("storage: acquire connection for celebration: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return "", false, fmt.Errorf("storage: begin record celebration tx: %w", err)
 	}
-	defer tx.Rollback()
+	inTx := true
+	defer func() {
+		if inTx {
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+			}
+		}
+	}()
+	rollback := func(cause error) (string, bool, error) {
+		if inTx {
+			inTx = false
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+				return "", false, errors.Join(cause, fmt.Errorf("storage: rollback record celebration tx: %w", rbErr))
+			}
+		}
+		return "", false, cause
+	}
 
 	now := s.nowRFC3339()
-	if _, err := tx.ExecContext(ctx,
+	if _, err := conn.ExecContext(ctx,
 		`INSERT OR IGNORE INTO gallery_artist_profiles (artist_id, updated_at) VALUES (?, ?)`,
 		artistID, now); err != nil {
-		return "", false, fmt.Errorf("storage: ensure gallery_artist_profile %q: %w", artistID, err)
+		return rollback(fmt.Errorf("storage: ensure gallery_artist_profile %q: %w", artistID, err))
 	}
 
 	var existing sql.NullString
-	if err := tx.QueryRowContext(ctx,
+	if err := conn.QueryRowContext(ctx,
 		fmt.Sprintf(`SELECT %s FROM gallery_artist_profiles WHERE artist_id = ?`, col),
 		artistID).Scan(&existing); err != nil {
-		return "", false, fmt.Errorf("storage: read celebration %s for artist %q: %w", kind, artistID, err)
+		return rollback(fmt.Errorf("storage: read celebration %s for artist %q: %w", kind, artistID, err))
 	}
 	if strings.TrimSpace(existing.String) != "" {
-		if err := tx.Commit(); err != nil {
-			return "", false, fmt.Errorf("storage: commit record celebration tx: %w", err)
+		if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+			return rollback(fmt.Errorf("storage: commit record celebration tx: %w", err))
 		}
+		inTx = false
 		return existing.String, false, nil
 	}
 
-	if _, err := tx.ExecContext(ctx,
+	if _, err := conn.ExecContext(ctx,
 		fmt.Sprintf(`UPDATE gallery_artist_profiles SET %s = ?, updated_at = ? WHERE artist_id = ?`, col),
 		now, now, artistID); err != nil {
-		return "", false, fmt.Errorf("storage: update celebration %s for artist %q: %w", kind, artistID, err)
+		return rollback(fmt.Errorf("storage: update celebration %s for artist %q: %w", kind, artistID, err))
 	}
-	if err := tx.Commit(); err != nil {
-		return "", false, fmt.Errorf("storage: commit record celebration tx: %w", err)
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit record celebration tx: %w", err))
 	}
+	inTx = false
 	return now, true, nil
 }
 
@@ -1234,21 +1258,26 @@ func (s *GalleryStore) DeleteWishlistItem(ctx context.Context, id string) error 
 
 // TouchWorkView records a view of workID, atomically inserting view_count=1 or
 // incrementing view_count and updating last_viewed_at on gallery_activity only.
-// gallery_works.updated_at is intentionally untouched.
+// It uses SQLite RETURNING so the caller receives the exact row written by this
+// statement even under concurrent writers, and gallery_works.updated_at is
+// intentionally untouched.
 func (s *GalleryStore) TouchWorkView(ctx context.Context, workID string) (GalleryActivityRow, error) {
 	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx,
+	var r GalleryActivityRow
+	err := s.db.QueryRowContext(ctx,
 		`INSERT INTO gallery_activity (work_id, last_viewed_at, view_count, updated_at)
 		 VALUES (?, ?, 1, ?)
 		 ON CONFLICT(work_id) DO UPDATE SET
 		    last_viewed_at = excluded.last_viewed_at,
 		    view_count     = gallery_activity.view_count + 1,
-		    updated_at     = excluded.updated_at`,
-		workID, now, now)
+		    updated_at     = excluded.updated_at
+		 RETURNING work_id, last_viewed_at, view_count, updated_at`,
+		workID, now, now).
+		Scan(&r.WorkID, &r.LastViewedAt, &r.ViewCount, &r.UpdatedAt)
 	if err != nil {
 		return GalleryActivityRow{}, fmt.Errorf("storage: touch gallery_activity %q: %w", workID, err)
 	}
-	return s.GetWorkActivity(ctx, workID)
+	return r, nil
 }
 
 func (s *GalleryStore) GetWorkActivity(ctx context.Context, workID string) (GalleryActivityRow, error) {

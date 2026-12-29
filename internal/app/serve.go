@@ -41,6 +41,7 @@ type ServeOptions struct {
 	AppVersion      string
 	CoverDir        string
 	GalleryWritable bool
+	GalleryWriteDB  *sql.DB
 	Now             func() time.Time
 }
 
@@ -201,6 +202,16 @@ func writeHTTPError(w http.ResponseWriter, status int, code, message, hint strin
 	})
 }
 
+func writeReadError(w http.ResponseWriter, err error) {
+	if storage.IsBusyError(err) {
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable, "DATABASE_BUSY",
+			err.Error(), "database is busy; please retry shortly")
+		return
+	}
+	writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+}
+
 func listAllActiveItems(ctx context.Context, ledger *LedgerService, f storage.ItemFilter) ([]core.CollectionItem, error) {
 	// Issue #27 gate: strictly restrict to active items regardless of caller input.
 	f.Status = core.ItemActive
@@ -230,7 +241,7 @@ func listAllActiveItems(ctx context.Context, ledger *LedgerService, f storage.It
 	return out, nil
 }
 
-func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Release, artistCache map[string]core.Artist) apiReleaseDTO {
+func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Release, artistCache map[string]core.Artist) (apiReleaseDTO, error) {
 	artists := make([]apiReleaseArtistDTO, 0, len(rel.Artists))
 	displayParts := make([]string, 0, len(rel.Artists))
 	for _, ra := range rel.Artists {
@@ -243,8 +254,59 @@ func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Relea
 		if a, ok := artistCache[ra.ArtistID]; ok {
 			dto.CanonicalName = a.CanonicalName
 			dto.DisplayName = a.DisplayName
-		} else if a, err := ledger.GetArtist(ctx, ra.ArtistID); err == nil {
-			artistCache[ra.ArtistID] = a
+		} else {
+			a, err := ledger.GetArtist(ctx, ra.ArtistID)
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				return apiReleaseDTO{}, err
+			}
+			if err == nil {
+				artistCache[ra.ArtistID] = a
+				dto.CanonicalName = a.CanonicalName
+				dto.DisplayName = a.DisplayName
+			}
+		}
+		switch {
+		case dto.DisplayName != "":
+			displayParts = append(displayParts, dto.DisplayName)
+		case dto.CreditedName != "":
+			displayParts = append(displayParts, dto.CreditedName)
+		case dto.CanonicalName != "":
+			displayParts = append(displayParts, dto.CanonicalName)
+		}
+		artists = append(artists, dto)
+	}
+	return apiReleaseDTO{
+		ID:              rel.ID,
+		Title:           rel.Title,
+		Label:           rel.Label,
+		CatalogNumber:   rel.CatalogNumber,
+		Barcode:         rel.Barcode,
+		ReleaseYear:     rel.ReleaseYear,
+		YearPrecision:   rel.YearPrecision,
+		ReleaseDateText: rel.ReleaseDateText,
+		Country:         rel.Country,
+		Format:          rel.Format,
+		Status:          rel.Status,
+		Notes:           rel.Notes,
+		ArtistDisplay:   strings.Join(displayParts, " / "),
+		Artists:         artists,
+		Version:         rel.Version,
+		CreatedAt:       rel.CreatedAt,
+		UpdatedAt:       rel.UpdatedAt,
+	}, nil
+}
+
+func enrichReleaseDTOFromMap(rel core.Release, artistMap map[string]storage.ArtistDisplayRow) apiReleaseDTO {
+	artists := make([]apiReleaseArtistDTO, 0, len(rel.Artists))
+	displayParts := make([]string, 0, len(rel.Artists))
+	for _, ra := range rel.Artists {
+		dto := apiReleaseArtistDTO{
+			ArtistID:     ra.ArtistID,
+			Position:     ra.Position,
+			Role:         ra.Role,
+			CreditedName: ra.CreditedName,
+		}
+		if a, ok := artistMap[ra.ArtistID]; ok {
 			dto.CanonicalName = a.CanonicalName
 			dto.DisplayName = a.DisplayName
 		}
@@ -279,6 +341,26 @@ func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Relea
 	}
 }
 
+func releaseArtistDisplayFromMap(ras []core.ReleaseArtist, artistMap map[string]storage.ArtistDisplayRow) string {
+	displayParts := make([]string, 0, len(ras))
+	for _, ra := range ras {
+		var displayName, canonicalName string
+		if a, ok := artistMap[ra.ArtistID]; ok {
+			displayName = a.DisplayName
+			canonicalName = a.CanonicalName
+		}
+		switch {
+		case displayName != "":
+			displayParts = append(displayParts, displayName)
+		case ra.CreditedName != "":
+			displayParts = append(displayParts, ra.CreditedName)
+		case canonicalName != "":
+			displayParts = append(displayParts, canonicalName)
+		}
+	}
+	return strings.Join(displayParts, " / ")
+}
+
 func computeDuplicateIndex(items []core.CollectionItem) (counts map[string]int, indices map[string]int) {
 	counts = make(map[string]int)
 	indices = make(map[string]int, len(items))
@@ -297,7 +379,16 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		appVer = defaultAppVer
 	}
 
-	gallerySvc := NewGalleryService(ledger.db, ledger, assets)
+	var galleryWriteDB *sql.DB
+	if opts.GalleryWritable {
+		galleryWriteDB = opts.GalleryWriteDB
+		if galleryWriteDB == nil {
+			// Single-DB fallback for unit tests that construct the handler with
+			// one writable *sql.DB. RunServe always supplies a dedicated writer pool.
+			galleryWriteDB = ledger.db
+		}
+	}
+	gallerySvc := NewGalleryServiceWithWriter(ledger.db, galleryWriteDB, ledger, assets)
 	if opts.Now != nil {
 		gallerySvc.SetClock(opts.Now)
 	}
@@ -307,7 +398,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	mux.HandleFunc("/api/v1/meta", func(w http.ResponseWriter, r *http.Request) {
 		schemaVer, err := ledger.SchemaVersion(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, apiMetaResponse{
@@ -323,7 +414,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, r *http.Request) {
 		stats, err := ledger.Stats(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, stats)
@@ -352,30 +443,27 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			filter.ReleaseStatus = rs
 		}
 
-		items, err := listAllActiveItems(ctx, ledger, filter)
+		batch, err := ledger.LoadActiveCollectionBatch(ctx)
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
-
-		// Compute duplicate counts across all active items in the ledger so
-		// filtered queries still report true active duplicate counts.
-		dupItems := items
+		items := batch.Items
 		if filter.Query != "" || filter.Kind != "" || filter.ReleaseStatus != "" {
-			allActive, aerr := listAllActiveItems(ctx, ledger, storage.ItemFilter{})
-			if aerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", aerr.Error(), "")
+			filtered, ferr := listAllActiveItems(ctx, ledger, filter)
+			if ferr != nil {
+				writeReadError(w, ferr)
 				return
 			}
-			dupItems = allActive
+			items = filtered
 		}
-		dupCounts, dupIndices := computeDuplicateIndex(dupItems)
+		dupCounts, dupIndices := computeDuplicateIndex(batch.Items)
 
 		statusMap := map[string]asset.ItemAssetStatus{}
 		if assets != nil {
-			statuses, _, serr := assets.ComputeStatuses(ctx, "")
+			statuses, _, serr := assets.ComputeListStatusesFromBatch(ctx, items, batch.Releases)
 			if serr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", serr.Error(), "")
+				writeReadError(w, serr)
 				return
 			}
 			for _, st := range statuses {
@@ -383,8 +471,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 		}
 
-		releaseCache := map[string]apiReleaseDTO{}
-		artistCache := map[string]core.Artist{}
+		releaseCache := make(map[string]apiReleaseDTO, len(batch.Releases))
 		copies := make([]apiCopySummaryDTO, 0, len(items))
 		for _, it := range items {
 			if it.Status != core.ItemActive {
@@ -392,12 +479,13 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 			relDTO, ok := releaseCache[it.ReleaseID]
 			if !ok {
-				rel, rerr := ledger.GetRelease(ctx, it.ReleaseID)
-				if rerr != nil {
-					writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", rerr.Error(), "")
+				rel, found := batch.Releases[it.ReleaseID]
+				if !found {
+					writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR",
+						fmt.Sprintf("release %s referenced by active item missing from batch", it.ReleaseID), "")
 					return
 				}
-				relDTO = enrichReleaseDTO(ctx, ledger, rel, artistCache)
+				relDTO = enrichReleaseDTOFromMap(rel, batch.Artists)
 				releaseCache[it.ReleaseID] = relDTO
 			}
 			st, hasSt := statusMap[it.ID]
@@ -430,7 +518,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		// Issue #27 gate: revoked copies must return 404.
@@ -440,11 +528,15 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 
 		artistCache := map[string]core.Artist{}
-		relDTO := enrichReleaseDTO(ctx, ledger, detail.Release, artistCache)
+		relDTO, err := enrichReleaseDTO(ctx, ledger, detail.Release, artistCache)
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
 
 		sameReleaseActive, err := listAllActiveItems(ctx, ledger, storage.ItemFilter{ReleaseID: detail.Item.ReleaseID})
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		dupCounts, dupIndices := computeDuplicateIndex(sameReleaseActive)
@@ -464,7 +556,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 			rels, rerr := ledger.FindReleaseCandidates(ctx, storage.ReleaseFilter{ArtistID: ra.ArtistID})
 			if rerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", rerr.Error(), "")
+				writeReadError(w, rerr)
 				return
 			}
 			for _, rel := range rels {
@@ -485,14 +577,19 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		for _, rel := range relatedCandidates {
 			owned, oerr := listAllActiveItems(ctx, ledger, storage.ItemFilter{ReleaseID: rel.ID})
 			if oerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", oerr.Error(), "")
+				writeReadError(w, oerr)
 				return
 			}
 			if len(owned) == 0 {
 				continue
 			}
+			relItemDTO, err := enrichReleaseDTO(ctx, ledger, rel, artistCache)
+			if err != nil {
+				writeReadError(w, err)
+				return
+			}
 			related = append(related, apiRelatedReleaseDTO{
-				Release:     enrichReleaseDTO(ctx, ledger, rel, artistCache),
+				Release:     relItemDTO,
 				OwnedCopies: owned,
 			})
 		}
@@ -502,7 +599,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		if assets != nil {
 			statuses, _, serr := assets.ComputeStatuses(ctx, detail.Item.ID)
 			if serr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", serr.Error(), "")
+				writeReadError(w, serr)
 				return
 			}
 			if len(statuses) > 0 {
@@ -527,7 +624,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	mux.HandleFunc("/api/v1/pop/albums", func(w http.ResponseWriter, r *http.Request) {
 		res, err := gallerySvc.ListPopAlbums(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, res)
@@ -540,7 +637,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 		res, err := gallerySvc.GetPopToday(r.Context(), now)
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, res)
@@ -549,7 +646,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	mux.HandleFunc("/api/v1/pop/artists", func(w http.ResponseWriter, r *http.Request) {
 		res, err := gallerySvc.ListPopArtists(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, res)
@@ -571,7 +668,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, res)
@@ -609,7 +706,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, row)
@@ -632,7 +729,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		fullPath, code, msg := resolveSafeCoverPath(coverDir, cov.RelPath)
@@ -690,7 +787,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		if strings.TrimSpace(prof.HeroImageRelPath) == "" {
@@ -881,6 +978,10 @@ func writeGalleryWriteResult(w http.ResponseWriter, okStatus int, payload any, e
 		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", err.Error(), "")
 	case errors.Is(err, core.ErrConflict):
 		writeHTTPError(w, http.StatusConflict, "CONFLICT", err.Error(), "")
+	case storage.IsBusyError(err):
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable, "DATABASE_BUSY",
+			err.Error(), "database is busy; please retry shortly")
 	default:
 		writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
 	}
@@ -1019,26 +1120,25 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var db *sql.DB
-	var err error
-	if galleryState {
-		info, statErr := os.Stat(dbPath)
-		if statErr != nil || !info.Mode().IsRegular() {
-			return writeCLIError(stderr, false, "INVALID_INPUT",
-				fmt.Sprintf("database %q does not exist or is not a regular file", dbPath),
-				"serve 不会自动新建数据库，请先执行 musiclib init", ExitUsage)
-		}
-		db, err = storage.OpenNoMigrate(ctx, dbPath)
-	} else {
-		db, err = storage.OpenQueryOnly(ctx, dbPath)
-	}
+	// Read side always opens a strictly read-only pool so Core tables are
+	// read-only at the DB connection layer and long write locks never block reads.
+	readDB, err := storage.OpenQueryOnly(ctx, dbPath)
 	if err != nil {
 		return mapLedgerError(stderr, false, err)
 	}
-	defer db.Close()
+	defer readDB.Close()
 
-	ledger := NewLedgerService(db)
-	assets := NewAssetService(db)
+	var writeDB *sql.DB
+	if galleryState {
+		writeDB, err = storage.OpenGalleryWriter(ctx, dbPath)
+		if err != nil {
+			return mapLedgerError(stderr, false, err)
+		}
+		defer writeDB.Close()
+	}
+
+	ledger := NewLedgerService(readDB)
+	assets := NewAssetService(readDB)
 	schemaVer, err := ledger.SchemaVersion(ctx)
 	if err != nil {
 		return mapLedgerError(stderr, false, err)
@@ -1051,6 +1151,7 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 			AppVersion:      defaultAppVer,
 			CoverDir:        coverDir,
 			GalleryWritable: galleryState,
+			GalleryWriteDB:  writeDB,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,

@@ -370,50 +370,124 @@ func (s *AssetService) RecordVerifyResult(ctx context.Context, idemKey, fileSetI
 	}, status, summary)
 }
 
+// ComputeListStatusesFromBatch derives R-01 statuses for the supplied active
+// collection items using pre-loaded releases and a narrow B2 aggregate batch
+// (4 SELECTs max), avoiding duplicate item/release reads and avoiding loading
+// every asset_files path/hash row.
+func (s *AssetService) ComputeListStatusesFromBatch(
+	ctx context.Context,
+	items []core.CollectionItem,
+	releases map[string]core.Release,
+) ([]asset.ItemAssetStatus, asset.LibraryAssetSummary, error) {
+	batch, err := s.store.LoadListStatusBatch(ctx)
+	if err != nil {
+		return nil, asset.LibraryAssetSummary{}, err
+	}
+
+	locs := make(map[string]asset.StorageLocation, len(batch.Locations))
+	for _, l := range batch.Locations {
+		locs[l.ID] = asset.StorageLocation{
+			ID:     l.ID,
+			RootID: l.RootID,
+			Name:   l.Name,
+			Kind:   asset.LocationKind(l.Kind),
+		}
+	}
+
+	copiesByItem := make(map[string][]asset.DigitalCopy, len(batch.Copies))
+	copyIDToItem := make(map[string]string, len(batch.Copies))
+	for _, c := range batch.Copies {
+		copiesByItem[c.CollectionItemID] = append(copiesByItem[c.CollectionItemID], asset.DigitalCopy{
+			ID:               c.ID,
+			CollectionItemID: c.CollectionItemID,
+		})
+		copyIDToItem[c.ID] = c.CollectionItemID
+	}
+
+	setsByItem := make(map[string][]asset.FileSetAggregate, len(batch.Copies))
+	for _, fs := range batch.FileSets {
+		itemID := copyIDToItem[fs.DigitalCopyID]
+		if itemID == "" {
+			continue
+		}
+		setsByItem[itemID] = append(setsByItem[itemID], asset.FileSetAggregate{
+			FileSet: asset.FileSet{
+				ID:                fs.ID,
+				DigitalCopyID:     fs.DigitalCopyID,
+				StorageLocationID: fs.StorageLocationID,
+				RelDir:            fs.RelDir,
+				Role:              asset.FileSetRole(fs.Role),
+				VerifyStatus:      asset.VerifyStatus(fs.VerifyStatus),
+				LastVerifiedAt:    fs.LastVerifiedAt,
+				PhysicalIdentity:  fs.PhysicalIdentity,
+			},
+			AudioFiles: fs.AudioFiles,
+			TotalFiles: fs.TotalFiles,
+			TotalBytes: fs.TotalBytes,
+		})
+	}
+
+	var matchedBackups map[string]map[string]bool
+	if len(batch.MatchedPairs) > 0 {
+		matchedBackups = make(map[string]map[string]bool)
+		for _, pair := range batch.MatchedPairs {
+			if matchedBackups[pair.PrimaryFileSetID] == nil {
+				matchedBackups[pair.PrimaryFileSetID] = make(map[string]bool)
+			}
+			matchedBackups[pair.PrimaryFileSetID][pair.BackupFileSetID] = true
+		}
+	}
+
+	statuses := make([]asset.ItemAssetStatus, 0, len(items))
+	for _, it := range items {
+		rel := releases[it.ReleaseID]
+		var artistNames []string
+		for _, a := range rel.Artists {
+			if a.CreditedName != "" {
+				artistNames = append(artistNames, a.CreditedName)
+			}
+		}
+		artistDisplay := strings.Join(artistNames, " / ")
+		st := asset.DeriveItemStatusFromAggregates(
+			it,
+			rel.Title,
+			artistDisplay,
+			copiesByItem[it.ID],
+			setsByItem[it.ID],
+			matchedBackups,
+			locs,
+		)
+		statuses = append(statuses, st)
+	}
+	return statuses, asset.SummarizeLibraryStatus(statuses), nil
+}
+
 // ComputeStatuses loads active ledger items plus asset_* rows and derives
 // R-01 statuses purely via internal/branches/asset. When filterItemID is set,
 // queries are pushed down to SQL so only that item is loaded.
 func (s *AssetService) ComputeStatuses(ctx context.Context, filterItemID string) ([]asset.ItemAssetStatus, asset.LibraryAssetSummary, error) {
 	filterItemID = strings.TrimSpace(filterItemID)
-	var allItems []core.CollectionItem
-	releaseCache := map[string]core.Release{}
-	var snap storage.AssetSnapshot
-	var err error
+	if filterItemID == "" {
+		batch, err := s.ledger.LoadActiveCollectionBatch(ctx)
+		if err != nil {
+			return nil, asset.LibraryAssetSummary{}, err
+		}
+		return s.ComputeListStatusesFromBatch(ctx, batch.Items, batch.Releases)
+	}
 
-	if filterItemID != "" {
-		detail, gerr := s.ledger.GetItem(ctx, filterItemID)
-		if errors.Is(gerr, core.ErrNotFound) {
-			return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
-		}
-		if gerr != nil {
-			return nil, asset.LibraryAssetSummary{}, gerr
-		}
-		if detail.Item.Status != core.ItemActive {
-			return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
-		}
-		allItems = []core.CollectionItem{detail.Item}
-		releaseCache[detail.Item.ReleaseID] = detail.Release
-		snap, err = s.store.LoadSnapshotForItem(ctx, filterItemID)
-		if err != nil {
-			return nil, asset.LibraryAssetSummary{}, err
-		}
-	} else {
-		cursor := ""
-		for {
-			page, lerr := s.ledger.ListItems(ctx, storage.ItemFilter{Limit: 500, Cursor: cursor})
-			if lerr != nil {
-				return nil, asset.LibraryAssetSummary{}, lerr
-			}
-			allItems = append(allItems, page.Items...)
-			if page.NextCursor == "" {
-				break
-			}
-			cursor = page.NextCursor
-		}
-		snap, err = s.store.LoadSnapshot(ctx)
-		if err != nil {
-			return nil, asset.LibraryAssetSummary{}, err
-		}
+	detail, gerr := s.ledger.GetItem(ctx, filterItemID)
+	if errors.Is(gerr, core.ErrNotFound) {
+		return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
+	}
+	if gerr != nil {
+		return nil, asset.LibraryAssetSummary{}, gerr
+	}
+	if detail.Item.Status != core.ItemActive {
+		return []asset.ItemAssetStatus{}, asset.LibraryAssetSummary{}, nil
+	}
+	snap, err := s.store.LoadSnapshotForItem(ctx, filterItemID)
+	if err != nil {
+		return nil, asset.LibraryAssetSummary{}, err
 	}
 
 	locs := make(map[string]asset.StorageLocation, len(snap.Locations))
@@ -485,33 +559,22 @@ func (s *AssetService) ComputeStatuses(ctx context.Context, filterItemID string)
 		})
 	}
 
-	statuses := make([]asset.ItemAssetStatus, 0, len(allItems))
-	for _, it := range allItems {
-		rel, ok := releaseCache[it.ReleaseID]
-		if !ok {
-			if r, rerr := s.ledger.GetRelease(ctx, it.ReleaseID); rerr == nil {
-				rel = r
-			}
-			releaseCache[it.ReleaseID] = rel
+	var artistNames []string
+	for _, a := range detail.Release.Artists {
+		if a.CreditedName != "" {
+			artistNames = append(artistNames, a.CreditedName)
 		}
-		var artistNames []string
-		for _, a := range rel.Artists {
-			if a.CreditedName != "" {
-				artistNames = append(artistNames, a.CreditedName)
-			}
-		}
-		artistDisplay := strings.Join(artistNames, " / ")
-		st := asset.DeriveItemStatus(
-			it,
-			rel.Title,
-			artistDisplay,
-			copiesByItem[it.ID],
-			setsByItem[it.ID],
-			filesBySet,
-			locs,
-		)
-		statuses = append(statuses, st)
 	}
+	st := asset.DeriveItemStatus(
+		detail.Item,
+		detail.Release.Title,
+		strings.Join(artistNames, " / "),
+		copiesByItem[detail.Item.ID],
+		setsByItem[detail.Item.ID],
+		filesBySet,
+		locs,
+	)
+	statuses := []asset.ItemAssetStatus{st}
 	return statuses, asset.SummarizeLibraryStatus(statuses), nil
 }
 
