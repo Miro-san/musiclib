@@ -92,6 +92,93 @@ func DeriveItemStatus(
 	filesBySet map[string][]AssetFile,
 	locs map[string]StorageLocation,
 ) ItemAssetStatus {
+	setAggs := make([]FileSetAggregate, 0, len(sets))
+	primaries := make([]FileSet, 0)
+	backups := make([]FileSet, 0)
+	for _, fs := range sets {
+		files := filesBySet[fs.ID]
+		audioCount := 0
+		var totalBytes int64
+		for _, f := range files {
+			totalBytes += f.SizeBytes
+			if f.FileRole == FileRoleAudio {
+				audioCount++
+			}
+		}
+		setAggs = append(setAggs, FileSetAggregate{
+			FileSet:    fs,
+			AudioFiles: audioCount,
+			TotalFiles: len(files),
+			TotalBytes: totalBytes,
+		})
+		if fs.Role == RolePrimary && len(files) > 0 {
+			primaries = append(primaries, fs)
+		} else if fs.Role == RoleBackup && fs.VerifyStatus == VerifyVerified {
+			backups = append(backups, fs)
+		}
+	}
+
+	var matchedBackups map[string]map[string]bool
+	if len(primaries) > 0 && len(backups) > 0 {
+		for _, primary := range primaries {
+			pFiles := filesBySet[primary.ID]
+			for _, backup := range backups {
+				if backup.DigitalCopyID != primary.DigitalCopyID || backup.StorageLocationID == primary.StorageLocationID {
+					continue
+				}
+				bFiles := filesBySet[backup.ID]
+				indexed := make(map[string]AssetFile, len(bFiles))
+				for _, f := range bFiles {
+					indexed[f.RelPath] = f
+				}
+				match := true
+				for _, f := range pFiles {
+					b, ok := indexed[f.RelPath]
+					if !ok || f.SHA256 == "" || f.SizeBytes != b.SizeBytes || !strings.EqualFold(f.SHA256, b.SHA256) {
+						match = false
+						break
+					}
+				}
+				if match {
+					if matchedBackups == nil {
+						matchedBackups = make(map[string]map[string]bool)
+					}
+					if matchedBackups[primary.ID] == nil {
+						matchedBackups[primary.ID] = make(map[string]bool)
+					}
+					matchedBackups[primary.ID][backup.ID] = true
+				}
+			}
+		}
+	}
+
+	return deriveItemStatusCore(item, releaseTitle, artistDisplay, copies, setAggs, matchedBackups, locs)
+}
+
+// DeriveItemStatusFromAggregates derives the exact same R-01 ItemAssetStatus as
+// DeriveItemStatus using pre-aggregated file counts/sizes and SQL-computed
+// primary-to-backup coverage matches, avoiding loading every asset_files row.
+func DeriveItemStatusFromAggregates(
+	item core.CollectionItem,
+	releaseTitle string,
+	artistDisplay string,
+	copies []DigitalCopy,
+	setAggs []FileSetAggregate,
+	matchedBackups map[string]map[string]bool,
+	locs map[string]StorageLocation,
+) ItemAssetStatus {
+	return deriveItemStatusCore(item, releaseTitle, artistDisplay, copies, setAggs, matchedBackups, locs)
+}
+
+func deriveItemStatusCore(
+	item core.CollectionItem,
+	releaseTitle string,
+	artistDisplay string,
+	copies []DigitalCopy,
+	setAggs []FileSetAggregate,
+	matchedBackups map[string]map[string]bool,
+	locs map[string]StorageLocation,
+) ItemAssetStatus {
 	st := ItemAssetStatus{
 		ItemID:              item.ID,
 		ReleaseID:           item.ReleaseID,
@@ -102,33 +189,27 @@ func DeriveItemStatus(
 		BackupStatus:        BackupNoFiles,
 		StorageIndependence: StorageIndependenceUnknown,
 		CopyCount:           len(copies),
-		FileSetCount:        len(sets),
+		FileSetCount:        len(setAggs),
 	}
 
-	if len(sets) == 0 {
+	if len(setAggs) == 0 {
 		return st
 	}
 
 	distinctLocs := map[string]bool{}
 	verifiedLocs := map[string]bool{}
 	byCopy := make(map[string][]FileSet)
+	totalFilesBySet := make(map[string]int, len(setAggs))
 	hasFailed := false
 	hasAudio := false
 	hasPrimaryPlayable := false
 
-	summaries := make([]FileSetSummary, 0, len(sets))
-	for _, fs := range sets {
+	summaries := make([]FileSetSummary, 0, len(setAggs))
+	for _, agg := range setAggs {
+		fs := agg.FileSet
 		loc := locs[fs.StorageLocationID]
-		files := filesBySet[fs.ID]
-		audioCount := 0
-		var totalBytes int64
-		for _, f := range files {
-			totalBytes += f.SizeBytes
-			if f.FileRole == FileRoleAudio {
-				audioCount++
-			}
-		}
-		if audioCount > 0 {
+		totalFilesBySet[fs.ID] = agg.TotalFiles
+		if agg.AudioFiles > 0 {
 			hasAudio = true
 		}
 		if fs.VerifyStatus == VerifyFailed {
@@ -140,7 +221,7 @@ func DeriveItemStatus(
 				verifiedLocs[fs.StorageLocationID] = true
 			}
 			byCopy[fs.DigitalCopyID] = append(byCopy[fs.DigitalCopyID], fs)
-			if fs.Role == RolePrimary && fs.VerifyStatus != VerifyFailed && audioCount > 0 {
+			if fs.Role == RolePrimary && fs.VerifyStatus != VerifyFailed && agg.AudioFiles > 0 {
 				hasPrimaryPlayable = true
 			}
 		}
@@ -154,9 +235,9 @@ func DeriveItemStatus(
 			RelDir:         fs.RelDir,
 			VerifyStatus:   fs.VerifyStatus,
 			LastVerifiedAt: fs.LastVerifiedAt,
-			AudioFiles:     audioCount,
-			TotalFiles:     len(files),
-			TotalBytes:     totalBytes,
+			AudioFiles:     agg.AudioFiles,
+			TotalFiles:     agg.TotalFiles,
+			TotalBytes:     agg.TotalBytes,
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {
@@ -182,7 +263,8 @@ func DeriveItemStatus(
 	// so stale backups are never masked by a fresher primary verification.
 	var oldestVerified string
 	allNonStagingVerified := len(distinctLocs) > 0
-	for _, fs := range sets {
+	for _, agg := range setAggs {
+		fs := agg.FileSet
 		if fs.Role == RoleStaging {
 			continue
 		}
@@ -197,7 +279,7 @@ func DeriveItemStatus(
 	st.LastVerifiedAt = oldestVerified
 	st.ConsistencyVerified = allNonStagingVerified
 
-	protected, independence := evaluateCopiesProtection(copies, byCopy, filesBySet)
+	protected, independence := evaluateCopiesProtectionCore(copies, byCopy, totalFilesBySet, matchedBackups)
 	if len(distinctLocs) >= 2 && independence != "" {
 		st.StorageIndependence = independence
 	}
@@ -293,7 +375,12 @@ func PhysicalAliasReason(primary, backup PhysicalIdentity) (bool, string) {
 
 // Never let two different rips, two root labels on one physical directory,
 // symlink aliases, or hardlinked copies add up to a verified backup.
-func evaluateCopiesProtection(copies []DigitalCopy, byCopy map[string][]FileSet, files map[string][]AssetFile) (bool, string) {
+func evaluateCopiesProtectionCore(
+	copies []DigitalCopy,
+	byCopy map[string][]FileSet,
+	totalFilesBySet map[string]int,
+	matchedBackups map[string]map[string]bool,
+) (bool, string) {
 	if len(copies) == 0 || len(byCopy) != len(copies) {
 		return false, StorageIndependenceUnknown
 	}
@@ -317,7 +404,7 @@ func evaluateCopiesProtection(copies []DigitalCopy, byCopy map[string][]FileSet,
 				primary = set
 			}
 		}
-		if primary.ID == "" || len(files[primary.ID]) == 0 {
+		if primary.ID == "" || totalFilesBySet[primary.ID] == 0 {
 			allProtected = false
 			continue
 		}
@@ -332,18 +419,7 @@ func evaluateCopiesProtection(copies []DigitalCopy, byCopy map[string][]FileSet,
 				sawAlias = true
 				continue
 			}
-			indexed := make(map[string]AssetFile, len(files[set.ID]))
-			for _, f := range files[set.ID] {
-				indexed[f.RelPath] = f
-			}
-			match := true
-			for _, f := range files[primary.ID] {
-				b, ok := indexed[f.RelPath]
-				if !ok || f.SHA256 == "" || f.SizeBytes != b.SizeBytes || !strings.EqualFold(f.SHA256, b.SHA256) {
-					match = false
-					break
-				}
-			}
+			match := matchedBackups[primary.ID][set.ID]
 			if match && set.VerifyStatus == VerifyVerified {
 				covered = true
 				switch {

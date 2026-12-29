@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,7 +21,7 @@ import (
 var migrationFiles embed.FS
 
 // LatestSchemaVersion is the highest schema migration version embedded in this build.
-const LatestSchemaVersion = 4
+const LatestSchemaVersion = 5
 
 // SchemaVersion returns the current applied schema version (0 when empty).
 func SchemaVersion(ctx context.Context, db *sql.DB) (int, error) {
@@ -39,6 +40,11 @@ var (
 	// ErrMigrationChecksumMismatch is returned when an already-applied
 	// migration's file content no longer matches its recorded SHA-256 checksum.
 	ErrMigrationChecksumMismatch = errors.New("storage: migration checksum mismatch")
+
+	// ErrMigrationHistoryCorrupt is returned when schema_migrations is not a
+	// strict contiguous prefix of the embedded migrations (e.g., version 004
+	// is missing while 005 is recorded).
+	ErrMigrationHistoryCorrupt = errors.New("storage: migration history is corrupt")
 
 	// ErrInvalidMigration is returned when embedded migration filenames or
 	// their versions violate the NNN_name.sql convention.
@@ -156,13 +162,11 @@ func planMigrations(ctx context.Context, db DBTX, fsys fs.FS) (migrationPlan, er
 		return migrationPlan{}, err
 	}
 
-	appliedByVersion := make(map[int]appliedMigration, len(applied))
 	maxApplied := 0
 	for _, a := range applied {
 		if a.version > maxApplied {
 			maxApplied = a.version
 		}
-		appliedByVersion[a.version] = a
 	}
 
 	if maxApplied > maxSupported {
@@ -186,14 +190,126 @@ func planMigrations(ctx context.Context, db DBTX, fsys fs.FS) (migrationPlan, er
 		}
 	}
 
-	pending := make([]migration, 0, len(migs)-len(applied))
-	for _, m := range migs {
-		if _, done := appliedByVersion[m.version]; done {
-			continue
+	// readApplied returns rows ordered by version; ensure they form a strict
+	// contiguous prefix of the sorted migrations list so gaps (e.g., 004
+	// missing while 005 is present) are rejected as corrupt history rather
+	// than treated as ordinary pending upgrades.
+	for i, a := range applied {
+		if i >= len(migs) || a.version != migs[i].version {
+			expected := migs[i]
+			return migrationPlan{}, fmt.Errorf("%w: applied migrations are not a contiguous prefix of embedded migrations (expected version %d (%s), found version %d (%s))",
+				ErrMigrationHistoryCorrupt, expected.version, expected.name, a.version, a.name)
 		}
-		pending = append(pending, m)
 	}
+
+	pending := append([]migration(nil), migs[len(applied):]...)
 	return migrationPlan{pending: pending}, nil
+}
+
+// requiredTablesByVersion lists the tables introduced by each embedded
+// migration (cumulative up to LatestSchemaVersion).
+var requiredTablesByVersion = map[int][]string{
+	1: {
+		"schema_migrations",
+		"artists",
+		"source_metadata",
+		"artist_aliases",
+		"releases",
+		"release_artists",
+		"collection_items",
+		"external_identities",
+		"display_preferences",
+		"display_preference_history",
+		"idempotency_keys",
+		"identity_decisions",
+	},
+	2: {
+		"ledger_decisions",
+	},
+	3: nil, // 003_core_k6.sql alters collection_items and recreates ledger_decisions.
+	4: {
+		"asset_storage_locations",
+		"asset_digital_copies",
+		"asset_file_sets",
+		"asset_files",
+		"asset_verify_logs",
+	},
+	5: {
+		"gallery_works",
+		"gallery_recordings",
+		"gallery_release_contents",
+		"gallery_release_profiles",
+		"gallery_activity",
+		"gallery_artist_profiles",
+		"gallery_wishlist",
+		"gallery_covers",
+		"gallery_track_lyrics",
+	},
+}
+
+func requiredTablesForVersion(version int) ([]string, error) {
+	if version == 0 {
+		return nil, nil
+	}
+	if version < 0 || version > LatestSchemaVersion {
+		return nil, fmt.Errorf("storage: unsupported schema version %d for required-table check", version)
+	}
+	var tables []string
+	for v := 1; v <= version; v++ {
+		tables = append(tables, requiredTablesByVersion[v]...)
+	}
+	sort.Strings(tables)
+	return tables, nil
+}
+
+func checkRequiredTables(ctx context.Context, db DBTX, schemaVersion int) error {
+	required, err := requiredTablesForVersion(schemaVersion)
+	if err != nil {
+		return err
+	}
+	if len(required) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		return fmt.Errorf("storage: list tables for required-table check: %w", err)
+	}
+	defer rows.Close()
+
+	present := make(map[string]bool, len(required))
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return fmt.Errorf("storage: scan table name: %w", err)
+		}
+		present[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("storage: iterate table names: %w", err)
+	}
+
+	var missing []string
+	for _, tbl := range required {
+		if !present[tbl] {
+			missing = append(missing, tbl)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("storage: database declaring schema_version %d is missing required table(s): %s",
+			schemaVersion, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// validateEmbeddedSchema checks that schema_migrations is a strict contiguous
+// prefix of embedded migrations with matching names and SHA-256 checksums, and
+// that every table required for declaredVersion is present.
+func validateEmbeddedSchema(ctx context.Context, db DBTX, declaredVersion int) error {
+	if _, err := planMigrations(ctx, db, EmbeddedMigrations()); err != nil {
+		return err
+	}
+	return checkRequiredTables(ctx, db, declaredVersion)
 }
 
 // Migrate reconciles the database with the migrations in fsys.

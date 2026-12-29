@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import {
   buildTodayFeed,
+  buildTodayFeedFromApi,
   DEFAULT_AMBIENT_RGB,
   evaluateArtistCertification,
   extractCoverGlowColor,
@@ -11,7 +12,7 @@ import {
   getPopStageAlbums,
   groupPopAlbumsByArtistInitial,
   groupPopAlbumsByDecade,
-  loadPopAlbums,
+  loadPopGalleryBundle,
   shouldTriggerArtistCelebration,
   type PopAlbum,
   type PopArtistCertification,
@@ -21,6 +22,7 @@ import {
   type PopTodayEntry,
   type RgbTuple,
 } from "../../lib/popGalleryAdapter";
+import { popGalleryApi } from "../../api/popGalleryApi";
 import {
   isReducedMotionPreferred,
   triggerCelebration,
@@ -34,12 +36,18 @@ import {
   saveSyntheticCompleted,
   saveWishlist,
 } from "../../lib/popStorage";
-import type { DatasetMode, DataSourceMode } from "../../types/collection";
+import type {
+  ApiPopTodayResponse,
+  DatasetMode,
+  DataSourceMode,
+  Track,
+} from "../../types/collection";
 import { PopAlbumCard } from "./PopAlbumCard";
 import { PopArtistHallSheet } from "./PopArtistHallSheet";
 import { PopArtistScrubber } from "./PopArtistScrubber";
 import { PopCelebrationCanvas } from "./PopCelebrationCanvas";
 import { PopDecadeScrubber } from "./PopDecadeScrubber";
+import { PopLyricSheet } from "./PopLyricSheet";
 import { PopQuickSearch } from "./PopQuickSearch";
 import { PopReleaseSheet } from "./PopReleaseSheet";
 import { PopWheelPane, type PopWheelItem } from "./PopWheelPane";
@@ -82,6 +90,11 @@ export function PopGalleryStage({
   const navigate = useNavigate();
 
   const [albums, setAlbums] = useState<PopAlbum[]>([]);
+  const [liveToday, setLiveToday] = useState<ApiPopTodayResponse | null>(null);
+  const [liveArtists, setLiveArtists] = useState<Record<
+    string,
+    PopArtistCertification
+  > | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
@@ -120,6 +133,10 @@ export function PopGalleryStage({
     sourceRect: DOMRect | null;
   }>({ album: null, initialFormat: null, sourceRect: null });
   const [releaseAlbum, setReleaseAlbum] = useState<PopAlbum | null>(null);
+  const [lyricSheet, setLyricSheet] = useState<{
+    album: PopAlbum;
+    track: Track;
+  } | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const railRef = useRef<HTMLDivElement | null>(null);
@@ -127,6 +144,8 @@ export function PopGalleryStage({
   const swipeTargetsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const coverElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const activeAlbumIdRef = useRef<string | null>(null);
+  const recordedViewsRef = useRef<Set<string>>(new Set());
+  const dwellTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
   const spineTimerRef = useRef<number | null>(null);
@@ -147,21 +166,28 @@ export function PopGalleryStage({
   const isSearching = searchQuery.trim().length > 0;
 
   const artistCerts = useMemo(() => {
-    const map: Record<string, PopArtistCertification> = {};
+    const map: Record<string, PopArtistCertification> = liveArtists
+      ? { ...liveArtists }
+      : {};
     const seen = new Set<string>();
     for (const alb of albums) {
       if (!alb.artist || seen.has(alb.artist)) continue;
       seen.add(alb.artist);
-      map[alb.artist] = evaluateArtistCertification(alb.artist, albums, {
-        dataSource,
-        syntheticCompleted: persistence.syntheticCompleted,
-      });
+      if (!map[alb.artist]) {
+        map[alb.artist] = evaluateArtistCertification(alb.artist, albums, {
+          dataSource,
+          syntheticCompleted: persistence.syntheticCompleted,
+        });
+      }
     }
     return map;
-  }, [albums, dataSource, persistence.syntheticCompleted]);
+  }, [albums, dataSource, liveArtists, persistence.syntheticCompleted]);
 
   const stageEntries: PopTodayEntry[] = useMemo(() => {
     if (dimension === "today" && !isSearching) {
+      if (liveToday) {
+        return buildTodayFeedFromApi(liveToday, albums, clearedDustIds);
+      }
       return buildTodayFeed(albums, {
         dataSource,
         lastViewedMap: persistence.lastViewed,
@@ -177,6 +203,7 @@ export function PopGalleryStage({
     dimension,
     isSearching,
     dataSource,
+    liveToday,
     persistence.lastViewed,
     artistCerts,
     clearedDustIds,
@@ -220,6 +247,10 @@ export function PopGalleryStage({
         window.clearTimeout(heroSweepTimerRef.current);
         heroSweepTimerRef.current = null;
       }
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -259,10 +290,12 @@ export function PopGalleryStage({
     let cancelled = false;
     setLoading(true);
     setLoadError("");
-    loadPopAlbums(mode, dataSource)
-      .then((list) => {
+    loadPopGalleryBundle(mode, dataSource)
+      .then((bundle) => {
         if (cancelled) return;
-        setAlbums(list);
+        setAlbums(bundle.albums);
+        setLiveToday(bundle.today);
+        setLiveArtists(bundle.artists);
         setActiveIndex(0);
         setLoading(false);
       })
@@ -305,7 +338,7 @@ export function PopGalleryStage({
     });
   }, []);
 
-  // 提取当前与相邻封面主色（全部命中缓存，滑动零重复像素计算）
+  // 提取当前与相邻封面主色：后端已返回 dominant_rgb 时直接透传，跳过 Canvas 像素采样。
   useEffect(() => {
     if (stageAlbums.length === 0) return;
     const current = stageAlbums[activeIndex] ?? stageAlbums[0];
@@ -314,20 +347,31 @@ export function PopGalleryStage({
     activeAlbumIdRef.current = current.id;
     let cancelled = false;
 
-    const cached = getCachedCoverGlow(current.coverUrl);
-    if (cached) {
-      applyGlow(cached);
+    if (current.dominantRgb) {
+      applyGlow(current.dominantRgb);
+    } else if (current.coverUrl) {
+      const cached = getCachedCoverGlow(current.coverUrl);
+      if (cached) {
+        applyGlow(cached);
+      } else {
+        extractCoverGlowColor(current.coverUrl).then((rgb) => {
+          if (!cancelled && activeAlbumIdRef.current === current.id) {
+            applyGlow(rgb);
+          }
+        });
+      }
     } else {
-      extractCoverGlowColor(current.coverUrl).then((rgb) => {
-        if (!cancelled && activeAlbumIdRef.current === current.id) {
-          applyGlow(rgb);
-        }
-      });
+      applyGlow(DEFAULT_AMBIENT_RGB);
     }
 
     const neighbors = [stageAlbums[activeIndex - 1], stageAlbums[activeIndex + 1]];
     for (const neighbor of neighbors) {
-      if (neighbor?.coverUrl && !getCachedCoverGlow(neighbor.coverUrl)) {
+      if (
+        neighbor &&
+        !neighbor.dominantRgb &&
+        neighbor.coverUrl &&
+        !getCachedCoverGlow(neighbor.coverUrl)
+      ) {
         void extractCoverGlowColor(neighbor.coverUrl);
       }
     }
@@ -336,6 +380,53 @@ export function PopGalleryStage({
       cancelled = true;
     };
   }, [stageAlbums, activeIndex, applyGlow]);
+
+  // 切盘驻留 1.2s 后记录浏览（单会话内按 work 去重防刷屏）。
+  useEffect(() => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+    if (
+      loading ||
+      depth !== 2 ||
+      zoomState.album ||
+      releaseAlbum ||
+      artistHallArtist ||
+      lyricSheet
+    ) {
+      return;
+    }
+    const current = stageAlbums[activeIndex];
+    if (!current) return;
+    const workId = current.workId || current.id;
+    if (recordedViewsRef.current.has(workId)) return;
+
+    dwellTimerRef.current = window.setTimeout(() => {
+      dwellTimerRef.current = null;
+      if (recordedViewsRef.current.has(workId)) return;
+      recordedViewsRef.current.add(workId);
+      void popGalleryApi.recordPopView(workId).catch(() => {
+        // view logging must never interrupt browsing
+      });
+    }, 1200);
+
+    return () => {
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+      }
+    };
+  }, [
+    loading,
+    depth,
+    activeIndex,
+    stageAlbums,
+    zoomState.album,
+    releaseAlbum,
+    artistHallArtist,
+    lyricSheet,
+  ]);
 
   // 监听垂直 scroll-snap 切换当前唱片
   useEffect(() => {
@@ -402,28 +493,141 @@ export function PopGalleryStage({
     setReleaseAlbum(null);
   }, []);
 
-  const handleOpenArtist = useCallback((artist: string) => {
-    setArtistHallArtist(artist);
-  }, []);
+  const handleOpenArtist = useCallback(
+    (artist: string) => {
+      setArtistHallArtist(artist);
+      const cert = artistCerts[artist];
+      if (
+        dataSource === "live" &&
+        cert?.artistId &&
+        cert.studioComplete &&
+        !cert.celebratedStudioAt
+      ) {
+        void popGalleryApi
+          .recordPopCelebration(cert.artistId, "studio", artist)
+          .then(({ result }) => {
+            if (!result.newly_recorded) return;
+            setLiveArtists((prev) => {
+              if (!prev || !prev[artist]) return prev;
+              return {
+                ...prev,
+                [artist]: {
+                  ...prev[artist],
+                  celebratedStudioAt: result.celebrated_at,
+                },
+              };
+            });
+            setCelebrationKey((k) => k + 1);
+            setHeroSweepingArtist(artist);
+            if (heroSweepTimerRef.current !== null) {
+              window.clearTimeout(heroSweepTimerRef.current);
+            }
+            heroSweepTimerRef.current = window.setTimeout(() => {
+              setHeroSweepingArtist(null);
+              heroSweepTimerRef.current = null;
+            }, 1200);
+            triggerCelebration({ soundEnabled });
+          })
+          .catch(() => {
+            // ignore non-fatal celebration persistence failure
+          });
+      }
+    },
+    [artistCerts, dataSource, soundEnabled]
+  );
 
   const handleCloseArtist = useCallback(() => {
     setArtistHallArtist(null);
   }, []);
 
-  const handleClearDust = useCallback((albumId: string) => {
-    const nowIso = new Date().toISOString();
-    setClearedDustIds((prev) => ({ ...prev, [albumId]: true }));
-    setPersistence((prev) => {
-      const nextLastViewed = { ...prev.lastViewed, [albumId]: nowIso };
-      saveLastViewed(nextLastViewed);
-      return { ...prev, lastViewed: nextLastViewed };
-    });
+  const handleOpenLyrics = useCallback((album: PopAlbum, track: Track) => {
+    setLyricSheet({ album, track });
   }, []);
+
+  const handleCloseLyrics = useCallback(() => {
+    setLyricSheet(null);
+  }, []);
+
+  const handleSelectLyricTrack = useCallback((track: Track) => {
+    setLyricSheet((prev) => (prev ? { ...prev, track } : null));
+  }, []);
+
+  const handleClearDust = useCallback(
+    (albumId: string) => {
+      const nowIso = new Date().toISOString();
+      setClearedDustIds((prev) => ({ ...prev, [albumId]: true }));
+      setPersistence((prev) => {
+        const nextLastViewed = { ...prev.lastViewed, [albumId]: nowIso };
+        saveLastViewed(nextLastViewed);
+        return { ...prev, lastViewed: nextLastViewed };
+      });
+      if (!recordedViewsRef.current.has(albumId)) {
+        recordedViewsRef.current.add(albumId);
+        void popGalleryApi.recordPopView(albumId).catch(() => {});
+      }
+    },
+    []
+  );
 
   const handleToggleWishlist = useCallback(
     (artist: string, title: string) => {
       const key = makeArtistAlbumKey(artist, title);
       triggerDetent({ soundEnabled });
+      const cert = artistCerts[artist];
+      const existingRemote = cert?.wishlistItems?.find(
+        (wl) => wl.work_title.trim().toLowerCase() === title.trim().toLowerCase()
+      );
+      const isCurrentlyWished =
+        Boolean(persistence.wishlist[key]) || Boolean(existingRemote);
+
+      if (popGalleryApi.isRemoteWritable() && cert?.artistId) {
+        if (isCurrentlyWished && existingRemote) {
+          void popGalleryApi
+            .deletePopWishlist(existingRemote.id, key)
+            .then(() => {
+              setLiveArtists((prev) => {
+                if (!prev || !prev[artist]) return prev;
+                return {
+                  ...prev,
+                  [artist]: {
+                    ...prev[artist],
+                    wishlistItems: (prev[artist].wishlistItems ?? []).filter(
+                      (wl) => wl.id !== existingRemote.id
+                    ),
+                  },
+                };
+              });
+            })
+            .catch(() => {});
+        } else if (!isCurrentlyWished) {
+          const entry = cert.studioEntries.find(
+            (e) => e.title.trim().toLowerCase() === title.trim().toLowerCase()
+          );
+          void popGalleryApi
+            .upsertPopWishlist({
+              artist_id: cert.artistId,
+              artist_name: artist,
+              work_title: title,
+              release_year: entry?.year ?? null,
+              release_type: entry?.albumType ?? "studio",
+            })
+            .then(({ item }) => {
+              setLiveArtists((prev) => {
+                if (!prev || !prev[artist]) return prev;
+                return {
+                  ...prev,
+                  [artist]: {
+                    ...prev[artist],
+                    wishlistItems: [...(prev[artist].wishlistItems ?? []), item],
+                  },
+                };
+              });
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
       setPersistence((prev) => {
         const nextWishlist = { ...prev.wishlist };
         if (nextWishlist[key]) delete nextWishlist[key];
@@ -432,7 +636,7 @@ export function PopGalleryStage({
         return { ...prev, wishlist: nextWishlist };
       });
     },
-    [soundEnabled]
+    [artistCerts, persistence.wishlist, soundEnabled]
   );
 
   const handleCompleteSyntheticAlbum = useCallback(
@@ -458,11 +662,13 @@ export function PopGalleryStage({
       });
 
       if (shouldCelebrate) {
+        const nowIso = new Date().toISOString();
         const nextCelebrated = {
           ...persistence.celebrated,
-          [artist]: new Date().toISOString(),
+          [artist]: nowIso,
         };
         saveCelebratedArtist(nextCelebrated);
+        void popGalleryApi.recordPopCelebration(artist, "studio", artist);
         setPersistence((prev) => ({
           ...prev,
           syntheticCompleted: nextCompleted,
@@ -700,6 +906,7 @@ export function PopGalleryStage({
     !zoomState.album &&
     !releaseAlbum &&
     !artistHallArtist &&
+    !lyricSheet &&
     !searchOpen;
   const activeArtistCert = artistHallArtist
     ? artistCerts[artistHallArtist] ??
@@ -709,7 +916,8 @@ export function PopGalleryStage({
       })
     : null;
   const activeArtistHeroCover = artistHallArtist
-    ? albums.find((a) => a.artist === artistHallArtist && a.coverUrl)?.coverUrl
+    ? activeArtistCert?.heroImageUrl ||
+      albums.find((a) => a.artist === artistHallArtist && a.coverUrl)?.coverUrl
     : undefined;
 
   return (
@@ -910,6 +1118,7 @@ export function PopGalleryStage({
                   onOpenArtist={handleOpenArtist}
                   onOpenZoom={handleOpenZoom}
                   onOpenRelease={handleOpenRelease}
+                  onOpenLyrics={handleOpenLyrics}
                   registerSwipeTarget={registerSwipeTarget}
                   registerCoverEl={registerCoverEl}
                 />
@@ -952,6 +1161,15 @@ export function PopGalleryStage({
 
       {/* 客观制作与发行档案 Sheet */}
       <PopReleaseSheet album={releaseAlbum} onClose={handleCloseRelease} />
+
+      {/* 曲目歌词暗色大字号抽屉（懒加载） */}
+      <PopLyricSheet
+        album={lyricSheet?.album ?? null}
+        track={lyricSheet?.track ?? null}
+        dataSource={dataSource}
+        onSelectTrack={handleSelectLyricTrack}
+        onClose={handleCloseLyrics}
+      />
 
       {/* 艺人收藏殿堂 Sheet */}
       <PopArtistHallSheet

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   generatePreBlurredCover,
   getCachedMistCover,
@@ -27,6 +27,7 @@ export function PopDustVeil({
     () => getCachedMistCover(coverUrl) ?? null
   );
   const [fading, setFading] = useState(false);
+  const clearTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -43,15 +44,27 @@ export function PopDustVeil({
     };
   }, [coverUrl]);
 
-  const handleClear = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.stopPropagation();
+  useEffect(() => {
+    return () => {
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const triggerClear = useCallback(() => {
     if (fading) return;
     setFading(true);
     triggerDetent({ soundEnabled });
-    window.setTimeout(() => {
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+    }
+    clearTimerRef.current = window.setTimeout(() => {
+      clearTimerRef.current = null;
       onCleared(albumId);
     }, 410);
-  };
+  }, [albumId, fading, onCleared, soundEnabled]);
 
   return (
     <div
@@ -59,16 +72,15 @@ export function PopDustVeil({
       tabIndex={0}
       className={`pop-dust-veil ${fading ? "is-clearing" : ""}`}
       aria-label={`${days} 天未翻牌，轻触擦散薄雾`}
-      onClick={handleClear}
+      onClick={(e) => {
+        e.stopPropagation();
+        triggerClear();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           e.stopPropagation();
-          if (!fading) {
-            setFading(true);
-            triggerDetent({ soundEnabled });
-            window.setTimeout(() => onCleared(albumId), 410);
-          }
+          triggerClear();
         }
       }}
     >

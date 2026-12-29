@@ -76,7 +76,7 @@ func mapLedgerError(stderr io.Writer, asJSON bool, err error) int {
 		return writeCLIError(stderr, asJSON, "BACKUP_MISSING", err.Error(), "请确认 --backup 文件路径存在", ExitValidation)
 	case errors.Is(err, storage.ErrSchemaUpgradeRequired):
 		return writeCLIError(stderr, asJSON, "SCHEMA_UPGRADE_REQUIRED", err.Error(), "先执行 musiclib init --db <库> --with-backup", ExitValidation)
-	case errors.Is(err, storage.ErrSchemaTooNew), errors.Is(err, storage.ErrSchemaTooOld), errors.Is(err, storage.ErrMigrationChecksumMismatch):
+	case errors.Is(err, storage.ErrSchemaTooNew), errors.Is(err, storage.ErrSchemaTooOld), errors.Is(err, storage.ErrMigrationChecksumMismatch), errors.Is(err, storage.ErrMigrationHistoryCorrupt):
 		return writeCLIError(stderr, asJSON, "SCHEMA_INCOMPATIBLE", err.Error(), "请核对程序版本与数据库 schema_version", ExitValidation)
 	default:
 		return writeCLIError(stderr, asJSON, "RUNTIME_ERROR", err.Error(), "", ExitRuntime)

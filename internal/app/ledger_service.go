@@ -447,6 +447,14 @@ func (s *LedgerService) ListItems(ctx context.Context, f storage.ItemFilter) (st
 	return s.store.ListItems(ctx, f)
 }
 
+func (s *LedgerService) LoadActiveCollectionBatch(ctx context.Context) (storage.ActiveCollectionBatch, error) {
+	return s.store.LoadActiveCollectionBatch(ctx)
+}
+
+func (s *LedgerService) LoadActiveReleaseBriefs(ctx context.Context) ([]storage.ActiveReleaseBrief, map[string]storage.ArtistDisplayRow, error) {
+	return s.store.LoadActiveReleaseBriefs(ctx)
+}
+
 func (s *LedgerService) Stats(ctx context.Context) (core.CollectionStats, error) {
 	items, releases, err := s.store.LoadItemsAndReleases(ctx)
 	if err != nil {

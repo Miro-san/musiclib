@@ -32,8 +32,8 @@ func TestMigrationLifecycle(t *testing.T) {
 			t.Fatalf("trigger count = %d, want 25", triggerCount)
 		}
 		indexCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
-		if indexCount != 23 {
-			t.Fatalf("index count = %d, want 23", indexCount)
+		if indexCount != 32 {
+			t.Fatalf("index count = %d, want 32", indexCount)
 		}
 
 		content, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
@@ -119,6 +119,40 @@ func TestMigrationLifecycle(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "checksum") {
 			t.Fatalf("error message %q should mention checksum", err.Error())
+		}
+	})
+
+	t.Run("gapped migration history is rejected as corrupt not pending upgrade", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gap.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("initial Open: %v", err)
+		}
+		mustExec(t, db, `DELETE FROM schema_migrations WHERE version = 4`)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			open func(context.Context, string) (*sql.DB, error)
+		}{
+			{"Open", Open},
+			{"OpenNoMigrate", OpenNoMigrate},
+			{"OpenForInit", OpenForInit},
+			{"OpenForBackup", OpenForBackup},
+		} {
+			gotDB, err := tc.open(ctx, path)
+			if err == nil {
+				gotDB.Close()
+				t.Fatalf("%s succeeded with missing migration 004, want ErrMigrationHistoryCorrupt", tc.name)
+			}
+			if !errors.Is(err, ErrMigrationHistoryCorrupt) {
+				t.Fatalf("%s error = %v, want ErrMigrationHistoryCorrupt", tc.name, err)
+			}
+			if errors.Is(err, ErrSchemaUpgradeRequired) {
+				t.Fatalf("%s error = %v must not be ErrSchemaUpgradeRequired", tc.name, err)
+			}
 		}
 	})
 

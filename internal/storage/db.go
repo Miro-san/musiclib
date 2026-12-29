@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 
 	// modernc.org/sqlite is the approved pure-Go SQLite driver (no CGo).
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 const (
@@ -156,6 +159,51 @@ func OpenForBackup(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("%w: database schema_version is %d (uninitialized)", ErrSchemaTooOld, ver)
 	}
 	return db, nil
+}
+
+// OpenGalleryWriter opens an existing, already-migrated SQLite database with
+// a single-connection pool dedicated to lightweight gallery_* state writes.
+// It never creates a missing database and never applies pending migrations.
+func OpenGalleryWriter(ctx context.Context, path string) (*sql.DB, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("storage: database path is empty")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("storage: database %q does not exist (it is never created automatically)", path)
+		}
+		return nil, fmt.Errorf("storage: inspect database %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("storage: database %q is not a regular file", path)
+	}
+	db, err := OpenNoMigrate(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	return db, nil
+}
+
+// IsBusyError reports whether err represents a SQLite busy/locked timeout
+// (SQLITE_BUSY / SQLITE_LOCKED) that callers can safely map to HTTP 503.
+func IsBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		switch se.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy")
 }
 
 // openRaw opens the database and applies the database-level PRAGMAs without

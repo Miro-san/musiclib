@@ -1,6 +1,7 @@
 package asset
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/Miro-san/musiclib/internal/core"
@@ -167,5 +168,160 @@ func TestPhysicalAliasAndIndependenceDerivation(t *testing.T) {
 	st = run("", "", "", "")
 	if st.BackupStatus != BackupVerified || st.StorageIndependence != StorageIndependenceUnknown {
 		t.Fatalf("missing phys: %+v", st)
+	}
+}
+
+func TestDeriveItemStatusFromAggregatesMatchesFullDerivation(t *testing.T) {
+	locP := StorageLocation{ID: "loc-1", RootID: "nas", Name: "NAS", Kind: LocationPrimaryLibrary}
+	locB := StorageLocation{ID: "loc-2", RootID: "cold", Name: "Cold", Kind: LocationBackup}
+	locs := map[string]StorageLocation{locP.ID: locP, locB.ID: locB}
+	item := core.CollectionItem{ID: "i1", ReleaseID: "r1", Kind: core.KindPhysical}
+
+	makeAggsAndMatches := func(sets []FileSet, filesBySet map[string][]AssetFile) ([]FileSetAggregate, map[string]map[string]bool) {
+		aggs := make([]FileSetAggregate, 0, len(sets))
+		for _, s := range sets {
+			audio := 0
+			var total int64
+			for _, f := range filesBySet[s.ID] {
+				total += f.SizeBytes
+				if f.FileRole == FileRoleAudio {
+					audio++
+				}
+			}
+			aggs = append(aggs, FileSetAggregate{
+				FileSet:    s,
+				AudioFiles: audio,
+				TotalFiles: len(filesBySet[s.ID]),
+				TotalBytes: total,
+			})
+		}
+		var matches map[string]map[string]bool
+		for _, p := range sets {
+			if p.Role != RolePrimary || len(filesBySet[p.ID]) == 0 {
+				continue
+			}
+			for _, b := range sets {
+				if b.Role != RoleBackup || b.DigitalCopyID != p.DigitalCopyID || b.StorageLocationID == p.StorageLocationID || b.VerifyStatus != VerifyVerified {
+					continue
+				}
+				idx := map[string]AssetFile{}
+				for _, f := range filesBySet[b.ID] {
+					idx[f.RelPath] = f
+				}
+				ok := true
+				for _, pf := range filesBySet[p.ID] {
+					bf, exists := idx[pf.RelPath]
+					if !exists || pf.SHA256 == "" || pf.SizeBytes != bf.SizeBytes || bf.SHA256 != pf.SHA256 {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					if matches == nil {
+						matches = map[string]map[string]bool{}
+					}
+					if matches[p.ID] == nil {
+						matches[p.ID] = map[string]bool{}
+					}
+					matches[p.ID][b.ID] = true
+				}
+			}
+		}
+		return aggs, matches
+	}
+
+	audioA := []AssetFile{
+		{ID: "f1", FileSetID: "p1", RelPath: "01.flac", FileRole: FileRoleAudio, SizeBytes: 100, SHA256: "abc"},
+		{ID: "f2", FileSetID: "p1", RelPath: "cover.jpg", FileRole: FileRoleCover, SizeBytes: 20, SHA256: "def"},
+	}
+	audioMismatch := []AssetFile{
+		{ID: "f3", FileSetID: "b1", RelPath: "01.flac", FileRole: FileRoleAudio, SizeBytes: 100, SHA256: "zzz"},
+	}
+
+	cases := []struct {
+		name   string
+		copies []DigitalCopy
+		sets   []FileSet
+		files  map[string][]AssetFile
+	}{
+		{name: "unrecorded"},
+		{
+			name:   "single copy",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets:   []FileSet{{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyVerified}},
+			files:  map[string][]AssetFile{"p1": audioA},
+		},
+		{
+			name:   "verified distinct device",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyVerified, LastVerifiedAt: "2026-12-01T00:00:00Z", PhysicalIdentity: `{"real_path":"/nas/a","dev_id":"1","dir_ino":"10"}`},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b", Role: RoleBackup, VerifyStatus: VerifyVerified, LastVerifiedAt: "2026-12-02T00:00:00Z", PhysicalIdentity: `{"real_path":"/cold/b","dev_id":"2","dir_ino":"20"}`},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioA},
+		},
+		{
+			name:   "same filesystem device",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyVerified, PhysicalIdentity: `{"real_path":"/nas/a","dev_id":"1","dir_ino":"10"}`},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b", Role: RoleBackup, VerifyStatus: VerifyVerified, PhysicalIdentity: `{"real_path":"/nas/b","dev_id":"1","dir_ino":"20"}`},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioA},
+		},
+		{
+			name:   "physical alias rejected",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyVerified, PhysicalIdentity: `{"real_path":"/same","dev_id":"1","dir_ino":"10"}`},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b", Role: RoleBackup, VerifyStatus: VerifyVerified, PhysicalIdentity: `{"real_path":"/same","dev_id":"1","dir_ino":"10"}`},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioA},
+		},
+		{
+			name:   "mismatched backup files",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyVerified},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b", Role: RoleBackup, VerifyStatus: VerifyVerified},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioMismatch},
+		},
+		{
+			name:   "failed verify",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a", Role: RolePrimary, VerifyStatus: VerifyFailed},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b", Role: RoleBackup, VerifyStatus: VerifyVerified},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioA},
+		},
+		{
+			name:   "multi copy partial coverage",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}, {ID: "c2", CollectionItemID: "i1"}},
+			sets: []FileSet{
+				{ID: "p1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "a1", Role: RolePrimary, VerifyStatus: VerifyVerified},
+				{ID: "b1", DigitalCopyID: "c1", StorageLocationID: "loc-2", RelDir: "b1", Role: RoleBackup, VerifyStatus: VerifyVerified},
+				{ID: "p2", DigitalCopyID: "c2", StorageLocationID: "loc-1", RelDir: "a2", Role: RolePrimary, VerifyStatus: VerifyVerified},
+			},
+			files: map[string][]AssetFile{"p1": audioA, "b1": audioA, "p2": audioA},
+		},
+		{
+			name:   "staging only",
+			copies: []DigitalCopy{{ID: "c1", CollectionItemID: "i1"}},
+			sets:   []FileSet{{ID: "st1", DigitalCopyID: "c1", StorageLocationID: "loc-1", RelDir: "stg", Role: RoleStaging, VerifyStatus: VerifyUnverified}},
+			files:  map[string][]AssetFile{"st1": audioA},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := DeriveItemStatus(item, "Title", "Artist", tc.copies, tc.sets, tc.files, locs)
+			aggs, matches := makeAggsAndMatches(tc.sets, tc.files)
+			got := DeriveItemStatusFromAggregates(item, "Title", "Artist", tc.copies, aggs, matches, locs)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("mismatch:\ngot:  %+v\nwant: %+v", got, want)
+			}
+		})
 	}
 }

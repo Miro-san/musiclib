@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,12 +12,15 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Miro-san/musiclib/internal/branches/asset"
+	"github.com/Miro-san/musiclib/internal/branches/gallery"
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
 	webassets "github.com/Miro-san/musiclib/web"
@@ -28,21 +32,28 @@ const (
 	defaultAppVer    = "dev"
 )
 
-// ServeOptions configures the read-only HTTP API handler and optional SPA
-// static asset hosting.
+// ServeOptions configures the HTTP API handler and optional SPA static asset
+// hosting. By default the server is strictly read-only; GalleryWritable opts in
+// to the 4 gallery_* lightweight state write endpoints without ever opening
+// write access to Core ledger tables.
 type ServeOptions struct {
-	StaticFS   fs.FS
-	AppVersion string
+	StaticFS        fs.FS
+	AppVersion      string
+	CoverDir        string
+	GalleryWritable bool
+	GalleryWriteDB  *sql.DB
+	Now             func() time.Time
 }
 
 // API DTOs — snake_case JSON, non-nil slices, honest B2 status passthrough.
 
 type apiMetaResponse struct {
-	Mode          string `json:"mode"`
-	ReadOnly      bool   `json:"readonly"`
-	App           string `json:"app"`
-	Version       string `json:"version"`
-	SchemaVersion int    `json:"schema_version"`
+	Mode            string `json:"mode"`
+	ReadOnly        bool   `json:"readonly"`
+	GalleryWritable bool   `json:"gallery_writable"`
+	App             string `json:"app"`
+	Version         string `json:"version"`
+	SchemaVersion   int    `json:"schema_version"`
 }
 
 type apiErrorEnvelope struct {
@@ -191,6 +202,16 @@ func writeHTTPError(w http.ResponseWriter, status int, code, message, hint strin
 	})
 }
 
+func writeReadError(w http.ResponseWriter, err error) {
+	if storage.IsBusyError(err) {
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable, "DATABASE_BUSY",
+			err.Error(), "database is busy; please retry shortly")
+		return
+	}
+	writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+}
+
 func listAllActiveItems(ctx context.Context, ledger *LedgerService, f storage.ItemFilter) ([]core.CollectionItem, error) {
 	// Issue #27 gate: strictly restrict to active items regardless of caller input.
 	f.Status = core.ItemActive
@@ -220,7 +241,7 @@ func listAllActiveItems(ctx context.Context, ledger *LedgerService, f storage.It
 	return out, nil
 }
 
-func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Release, artistCache map[string]core.Artist) apiReleaseDTO {
+func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Release, artistCache map[string]core.Artist) (apiReleaseDTO, error) {
 	artists := make([]apiReleaseArtistDTO, 0, len(rel.Artists))
 	displayParts := make([]string, 0, len(rel.Artists))
 	for _, ra := range rel.Artists {
@@ -233,8 +254,59 @@ func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Relea
 		if a, ok := artistCache[ra.ArtistID]; ok {
 			dto.CanonicalName = a.CanonicalName
 			dto.DisplayName = a.DisplayName
-		} else if a, err := ledger.GetArtist(ctx, ra.ArtistID); err == nil {
-			artistCache[ra.ArtistID] = a
+		} else {
+			a, err := ledger.GetArtist(ctx, ra.ArtistID)
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				return apiReleaseDTO{}, err
+			}
+			if err == nil {
+				artistCache[ra.ArtistID] = a
+				dto.CanonicalName = a.CanonicalName
+				dto.DisplayName = a.DisplayName
+			}
+		}
+		switch {
+		case dto.DisplayName != "":
+			displayParts = append(displayParts, dto.DisplayName)
+		case dto.CreditedName != "":
+			displayParts = append(displayParts, dto.CreditedName)
+		case dto.CanonicalName != "":
+			displayParts = append(displayParts, dto.CanonicalName)
+		}
+		artists = append(artists, dto)
+	}
+	return apiReleaseDTO{
+		ID:              rel.ID,
+		Title:           rel.Title,
+		Label:           rel.Label,
+		CatalogNumber:   rel.CatalogNumber,
+		Barcode:         rel.Barcode,
+		ReleaseYear:     rel.ReleaseYear,
+		YearPrecision:   rel.YearPrecision,
+		ReleaseDateText: rel.ReleaseDateText,
+		Country:         rel.Country,
+		Format:          rel.Format,
+		Status:          rel.Status,
+		Notes:           rel.Notes,
+		ArtistDisplay:   strings.Join(displayParts, " / "),
+		Artists:         artists,
+		Version:         rel.Version,
+		CreatedAt:       rel.CreatedAt,
+		UpdatedAt:       rel.UpdatedAt,
+	}, nil
+}
+
+func enrichReleaseDTOFromMap(rel core.Release, artistMap map[string]storage.ArtistDisplayRow) apiReleaseDTO {
+	artists := make([]apiReleaseArtistDTO, 0, len(rel.Artists))
+	displayParts := make([]string, 0, len(rel.Artists))
+	for _, ra := range rel.Artists {
+		dto := apiReleaseArtistDTO{
+			ArtistID:     ra.ArtistID,
+			Position:     ra.Position,
+			Role:         ra.Role,
+			CreditedName: ra.CreditedName,
+		}
+		if a, ok := artistMap[ra.ArtistID]; ok {
 			dto.CanonicalName = a.CanonicalName
 			dto.DisplayName = a.DisplayName
 		}
@@ -269,6 +341,26 @@ func enrichReleaseDTO(ctx context.Context, ledger *LedgerService, rel core.Relea
 	}
 }
 
+func releaseArtistDisplayFromMap(ras []core.ReleaseArtist, artistMap map[string]storage.ArtistDisplayRow) string {
+	displayParts := make([]string, 0, len(ras))
+	for _, ra := range ras {
+		var displayName, canonicalName string
+		if a, ok := artistMap[ra.ArtistID]; ok {
+			displayName = a.DisplayName
+			canonicalName = a.CanonicalName
+		}
+		switch {
+		case displayName != "":
+			displayParts = append(displayParts, displayName)
+		case ra.CreditedName != "":
+			displayParts = append(displayParts, ra.CreditedName)
+		case canonicalName != "":
+			displayParts = append(displayParts, canonicalName)
+		}
+	}
+	return strings.Join(displayParts, " / ")
+}
+
 func computeDuplicateIndex(items []core.CollectionItem) (counts map[string]int, indices map[string]int) {
 	counts = make(map[string]int)
 	indices = make(map[string]int, len(items))
@@ -287,27 +379,42 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		appVer = defaultAppVer
 	}
 
+	var galleryWriteDB *sql.DB
+	if opts.GalleryWritable {
+		galleryWriteDB = opts.GalleryWriteDB
+		if galleryWriteDB == nil {
+			// Single-DB fallback for unit tests that construct the handler with
+			// one writable *sql.DB. RunServe always supplies a dedicated writer pool.
+			galleryWriteDB = ledger.db
+		}
+	}
+	gallerySvc := NewGalleryServiceWithWriter(ledger.db, galleryWriteDB, ledger, assets)
+	if opts.Now != nil {
+		gallerySvc.SetClock(opts.Now)
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/meta", func(w http.ResponseWriter, r *http.Request) {
 		schemaVer, err := ledger.SchemaVersion(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, apiMetaResponse{
-			Mode:          "live",
-			ReadOnly:      true,
-			App:           defaultAppName,
-			Version:       appVer,
-			SchemaVersion: schemaVer,
+			Mode:            "live",
+			ReadOnly:        true,
+			GalleryWritable: opts.GalleryWritable,
+			App:             defaultAppName,
+			Version:         appVer,
+			SchemaVersion:   schemaVer,
 		})
 	})
 
 	mux.HandleFunc("/api/v1/stats", func(w http.ResponseWriter, r *http.Request) {
 		stats, err := ledger.Stats(r.Context())
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, stats)
@@ -336,30 +443,27 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			filter.ReleaseStatus = rs
 		}
 
-		items, err := listAllActiveItems(ctx, ledger, filter)
+		batch, err := ledger.LoadActiveCollectionBatch(ctx)
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
-
-		// Compute duplicate counts across all active items in the ledger so
-		// filtered queries still report true active duplicate counts.
-		dupItems := items
+		items := batch.Items
 		if filter.Query != "" || filter.Kind != "" || filter.ReleaseStatus != "" {
-			allActive, aerr := listAllActiveItems(ctx, ledger, storage.ItemFilter{})
-			if aerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", aerr.Error(), "")
+			filtered, ferr := listAllActiveItems(ctx, ledger, filter)
+			if ferr != nil {
+				writeReadError(w, ferr)
 				return
 			}
-			dupItems = allActive
+			items = filtered
 		}
-		dupCounts, dupIndices := computeDuplicateIndex(dupItems)
+		dupCounts, dupIndices := computeDuplicateIndex(batch.Items)
 
 		statusMap := map[string]asset.ItemAssetStatus{}
 		if assets != nil {
-			statuses, _, serr := assets.ComputeStatuses(ctx, "")
+			statuses, _, serr := assets.ComputeListStatusesFromBatch(ctx, items, batch.Releases)
 			if serr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", serr.Error(), "")
+				writeReadError(w, serr)
 				return
 			}
 			for _, st := range statuses {
@@ -367,8 +471,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 		}
 
-		releaseCache := map[string]apiReleaseDTO{}
-		artistCache := map[string]core.Artist{}
+		releaseCache := make(map[string]apiReleaseDTO, len(batch.Releases))
 		copies := make([]apiCopySummaryDTO, 0, len(items))
 		for _, it := range items {
 			if it.Status != core.ItemActive {
@@ -376,12 +479,13 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 			relDTO, ok := releaseCache[it.ReleaseID]
 			if !ok {
-				rel, rerr := ledger.GetRelease(ctx, it.ReleaseID)
-				if rerr != nil {
-					writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", rerr.Error(), "")
+				rel, found := batch.Releases[it.ReleaseID]
+				if !found {
+					writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR",
+						fmt.Sprintf("release %s referenced by active item missing from batch", it.ReleaseID), "")
 					return
 				}
-				relDTO = enrichReleaseDTO(ctx, ledger, rel, artistCache)
+				relDTO = enrichReleaseDTOFromMap(rel, batch.Artists)
 				releaseCache[it.ReleaseID] = relDTO
 			}
 			st, hasSt := statusMap[it.ID]
@@ -414,7 +518,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		// Issue #27 gate: revoked copies must return 404.
@@ -424,11 +528,15 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 
 		artistCache := map[string]core.Artist{}
-		relDTO := enrichReleaseDTO(ctx, ledger, detail.Release, artistCache)
+		relDTO, err := enrichReleaseDTO(ctx, ledger, detail.Release, artistCache)
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
 
 		sameReleaseActive, err := listAllActiveItems(ctx, ledger, storage.ItemFilter{ReleaseID: detail.Item.ReleaseID})
 		if err != nil {
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			writeReadError(w, err)
 			return
 		}
 		dupCounts, dupIndices := computeDuplicateIndex(sameReleaseActive)
@@ -448,7 +556,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 			rels, rerr := ledger.FindReleaseCandidates(ctx, storage.ReleaseFilter{ArtistID: ra.ArtistID})
 			if rerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", rerr.Error(), "")
+				writeReadError(w, rerr)
 				return
 			}
 			for _, rel := range rels {
@@ -469,14 +577,19 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		for _, rel := range relatedCandidates {
 			owned, oerr := listAllActiveItems(ctx, ledger, storage.ItemFilter{ReleaseID: rel.ID})
 			if oerr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", oerr.Error(), "")
+				writeReadError(w, oerr)
 				return
 			}
 			if len(owned) == 0 {
 				continue
 			}
+			relItemDTO, err := enrichReleaseDTO(ctx, ledger, rel, artistCache)
+			if err != nil {
+				writeReadError(w, err)
+				return
+			}
 			related = append(related, apiRelatedReleaseDTO{
-				Release:     enrichReleaseDTO(ctx, ledger, rel, artistCache),
+				Release:     relItemDTO,
 				OwnedCopies: owned,
 			})
 		}
@@ -486,7 +599,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		if assets != nil {
 			statuses, _, serr := assets.ComputeStatuses(ctx, detail.Item.ID)
 			if serr != nil {
-				writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", serr.Error(), "")
+				writeReadError(w, serr)
 				return
 			}
 			if len(statuses) > 0 {
@@ -504,6 +617,278 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			RelatedReleases: related,
 			AssetStatus:     toAssetStatusDTO(st, hasSt),
 		})
+	})
+
+	// --- Pop Gallery read-only endpoints ---
+
+	mux.HandleFunc("/api/v1/pop/albums", func(w http.ResponseWriter, r *http.Request) {
+		res, err := gallerySvc.ListPopAlbums(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/today", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		if opts.Now != nil {
+			now = opts.Now()
+		}
+		res, err := gallerySvc.GetPopToday(r.Context(), now)
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/artists", func(w http.ResponseWriter, r *http.Request) {
+		res, err := gallerySvc.ListPopArtists(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/artists/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/pop/artists/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist not found", "")
+			return
+		}
+		res, err := gallerySvc.GetPopArtist(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/lyrics", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		releaseID := strings.TrimSpace(q.Get("release_id"))
+		if releaseID == "" {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "release_id is required", "")
+			return
+		}
+		disc := 1
+		if rawDisc := strings.TrimSpace(q.Get("disc")); rawDisc != "" {
+			n, err := strconv.Atoi(rawDisc)
+			if err != nil || n < 1 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "disc must be a positive integer", "")
+				return
+			}
+			disc = n
+		}
+		rawTrack := strings.TrimSpace(q.Get("track"))
+		track, err := strconv.Atoi(rawTrack)
+		if err != nil || track < 1 {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "track must be a positive integer", "")
+			return
+		}
+		row, err := gallerySvc.GetTrackLyrics(r.Context(), releaseID, disc, track)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "lyrics not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, row)
+	})
+
+	mux.HandleFunc("/api/v1/gallery/covers/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/gallery/covers/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover not found", "")
+			return
+		}
+		coverDir := strings.TrimSpace(opts.CoverDir)
+		if coverDir == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover directory is not configured", "")
+			return
+		}
+		cov, err := gallerySvc.GetCover(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover not found", "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		fullPath, code, msg := resolveSafeCoverPath(coverDir, cov.RelPath)
+		if code != 0 {
+			errCode := "NOT_FOUND"
+			if code == http.StatusForbidden {
+				errCode = "FORBIDDEN"
+			}
+			writeHTTPError(w, code, errCode, msg, "")
+			return
+		}
+		etag := `"` + cov.SHA256 + `"`
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover file not found", "")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		w.Header().Set("Content-Type", cov.MimeType)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	})
+
+	mux.HandleFunc("/api/v1/gallery/artists/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/gallery/artists/")
+		if !strings.HasSuffix(rest, "/hero") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist asset not found", "")
+			return
+		}
+		artistID := strings.TrimSpace(strings.TrimSuffix(rest, "/hero"))
+		if artistID == "" || strings.Contains(artistID, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist asset not found", "")
+			return
+		}
+		coverDir := strings.TrimSpace(opts.CoverDir)
+		if coverDir == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover directory is not configured", "")
+			return
+		}
+		prof, err := gallerySvc.GetArtistProfile(r.Context(), artistID)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		if strings.TrimSpace(prof.HeroImageRelPath) == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+			return
+		}
+		fullPath, code, msg := resolveSafeCoverPath(coverDir, prof.HeroImageRelPath)
+		if code != 0 {
+			errCode := "NOT_FOUND"
+			if code == http.StatusForbidden {
+				errCode = "FORBIDDEN"
+			}
+			writeHTTPError(w, code, errCode, msg, "")
+			return
+		}
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	})
+
+	// --- Opt-in lightweight gallery_* write endpoints (--gallery-state only) ---
+
+	mux.HandleFunc("/api/v1/pop/views", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		var body struct {
+			WorkID string `json:"work_id"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		act, err := gallerySvc.RecordWorkView(r.Context(), body.WorkID)
+		writeGalleryWriteResult(w, http.StatusOK, act, err)
+	})
+
+	mux.HandleFunc("/api/v1/pop/wishlist", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.Header().Set("Allow", "PUT")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use PUT", "")
+			return
+		}
+		var req UpsertWishlistRequest
+		if err := decodeJSONBody(r, &req); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		row, err := gallerySvc.UpsertWishlistItem(r.Context(), req)
+		writeGalleryWriteResult(w, http.StatusOK, row, err)
+	})
+
+	mux.HandleFunc("/api/v1/pop/wishlist/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			w.Header().Set("Allow", "DELETE")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use DELETE", "")
+			return
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/pop/wishlist/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "wishlist item not found", "")
+			return
+		}
+		if err := gallerySvc.DeleteWishlistItem(r.Context(), id); err != nil {
+			writeGalleryWriteResult(w, http.StatusOK, nil, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+	})
+
+	mux.HandleFunc("/api/v1/pop/celebrations", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		var body struct {
+			ArtistID string `json:"artist_id"`
+			Badge    string `json:"badge"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		res, err := gallerySvc.RecordArtistCelebration(r.Context(), body.ArtistID, body.Badge)
+		writeGalleryWriteResult(w, http.StatusOK, res, err)
 	})
 
 	// Unknown /api/* routes always return JSON 404 (never SPA index.html).
@@ -543,14 +928,128 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED",
-				fmt.Sprintf("method %s is not allowed; server is read-only", r.Method),
-				"use GET or HEAD")
-			return
+			if !opts.GalleryWritable || !isGalleryWriteRoute(r.Method, r.URL.Path) {
+				w.Header().Set("Allow", "GET, HEAD")
+				writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED",
+					fmt.Sprintf("method %s is not allowed; server is read-only", r.Method),
+					"use GET or HEAD")
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isGalleryWriteRoute(method, urlPath string) bool {
+	switch method {
+	case http.MethodPost:
+		return urlPath == "/api/v1/pop/views" || urlPath == "/api/v1/pop/celebrations"
+	case http.MethodPut:
+		return urlPath == "/api/v1/pop/wishlist"
+	case http.MethodDelete:
+		if !strings.HasPrefix(urlPath, "/api/v1/pop/wishlist/") {
+			return false
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(urlPath, "/api/v1/pop/wishlist/"))
+		return id != "" && !strings.Contains(id, "/")
+	default:
+		return false
+	}
+}
+
+func decodeJSONBody(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+func writeGalleryWriteResult(w http.ResponseWriter, okStatus int, payload any, err error) {
+	if err == nil {
+		writeHTTPJSON(w, okStatus, payload)
+		return
+	}
+	switch {
+	case errors.Is(err, core.ErrInvalidInput), errors.Is(err, gallery.ErrInvalidGalleryInput):
+		writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+	case errors.Is(err, core.ErrNotFound):
+		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", err.Error(), "")
+	case errors.Is(err, core.ErrConflict):
+		writeHTTPError(w, http.StatusConflict, "CONFLICT", err.Error(), "")
+	case storage.IsBusyError(err):
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable, "DATABASE_BUSY",
+			err.Error(), "database is busy; please retry shortly")
+	default:
+		writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+	}
+}
+
+// resolveSafeCoverPath ensures relPath stays strictly inside coverDir both
+// lexically and after resolving symlinks on both root and target.
+func resolveSafeCoverPath(coverDir, relPath string) (resolved string, errStatus int, errMsg string) {
+	if strings.ContainsRune(relPath, 0) {
+		return "", http.StatusForbidden, "invalid cover path"
+	}
+	cleanedRel := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
+	if cleanedRel == "" || strings.HasPrefix(cleanedRel, "/") || filepath.IsAbs(relPath) {
+		return "", http.StatusForbidden, "invalid cover path"
+	}
+	for _, seg := range strings.Split(cleanedRel, "/") {
+		if seg == ".." {
+			return "", http.StatusForbidden, "cover path traversal forbidden"
+		}
+	}
+	relClean := filepath.Clean(filepath.FromSlash(cleanedRel))
+	if relClean == "." || relClean == ".." || strings.HasPrefix(relClean, ".."+string(filepath.Separator)) || filepath.IsAbs(relClean) {
+		return "", http.StatusForbidden, "cover path traversal forbidden"
+	}
+
+	realRoot, err := filepath.EvalSymlinks(coverDir)
+	if err != nil {
+		return "", http.StatusNotFound, "cover directory unavailable"
+	}
+	realRoot = filepath.Clean(realRoot)
+
+	candidate := filepath.Join(realRoot, relClean)
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", http.StatusNotFound, "cover file not found"
+		}
+		return "", http.StatusForbidden, "cover path cannot be resolved safely"
+	}
+	realTarget = filepath.Clean(realTarget)
+
+	relCheck, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", http.StatusForbidden, "cover path escapes cover directory"
+	}
+	info, err := os.Lstat(realTarget)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", http.StatusNotFound, "cover file not found"
+	}
+	return realTarget, 0, ""
+}
+
+func etagMatches(header, etag string) bool {
+	h := strings.TrimSpace(header)
+	if h == "" {
+		return false
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(h, ",") {
+		p := strings.TrimSpace(part)
+		if p == "*" {
+			return true
+		}
+		if strings.TrimPrefix(p, "W/") == target {
+			return true
+		}
+	}
+	return false
 }
 
 func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
@@ -566,29 +1065,40 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]`.
+// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dbPath, addr, staticDir string
-	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only)")
+	var dbPath, addr, staticDir, coverDir string
+	var galleryState bool
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only unless --gallery-state is set)")
 	fsFlags.StringVar(&addr, "addr", defaultServeAddr, "HTTP listen address (default 127.0.0.1:8080)")
 	fsFlags.StringVar(&staticDir, "static-dir", "", "optional directory containing built web/dist assets")
+	fsFlags.StringVar(&coverDir, "cover-dir", "", "optional directory containing cached gallery cover images")
+	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
+	const serveUsage = "用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(),
-			"用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), serveUsage, ExitUsage)
 	}
 	dbPath = strings.TrimSpace(dbPath)
 	if dbPath == "" {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required",
-			"用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>]", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required", serveUsage, ExitUsage)
 	}
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = defaultServeAddr
+	}
+	coverDir = strings.TrimSpace(coverDir)
+	if coverDir != "" {
+		info, err := os.Stat(coverDir)
+		if err != nil || !info.IsDir() {
+			return writeCLIError(stderr, false, "INVALID_INPUT",
+				fmt.Sprintf("--cover-dir %q does not exist or is not a directory", coverDir),
+				"请传入正确的封面缓存目录", ExitUsage)
+		}
 	}
 
 	var staticFS fs.FS
@@ -610,14 +1120,25 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := storage.OpenQueryOnly(ctx, dbPath)
+	// Read side always opens a strictly read-only pool so Core tables are
+	// read-only at the DB connection layer and long write locks never block reads.
+	readDB, err := storage.OpenQueryOnly(ctx, dbPath)
 	if err != nil {
 		return mapLedgerError(stderr, false, err)
 	}
-	defer db.Close()
+	defer readDB.Close()
 
-	ledger := NewLedgerService(db)
-	assets := NewAssetService(db)
+	var writeDB *sql.DB
+	if galleryState {
+		writeDB, err = storage.OpenGalleryWriter(ctx, dbPath)
+		if err != nil {
+			return mapLedgerError(stderr, false, err)
+		}
+		defer writeDB.Close()
+	}
+
+	ledger := NewLedgerService(readDB)
+	assets := NewAssetService(readDB)
 	schemaVer, err := ledger.SchemaVersion(ctx)
 	if err != nil {
 		return mapLedgerError(stderr, false, err)
@@ -626,8 +1147,11 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	srv := &http.Server{
 		Addr: addr,
 		Handler: NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
-			StaticFS:   staticFS,
-			AppVersion: defaultAppVer,
+			StaticFS:        staticFS,
+			AppVersion:      defaultAppVer,
+			CoverDir:        coverDir,
+			GalleryWritable: galleryState,
+			GalleryWriteDB:  writeDB,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -638,8 +1162,12 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 		errCh <- srv.ListenAndServe()
 	}()
 
-	fmt.Fprintf(stdout, "MusicLib 只读服务已启动: http://%s （db=%s，schema_version=%d，static=%s）\n",
-		addr, dbPath, schemaVer, staticSource)
+	modeLabel := "只读"
+	if galleryState {
+		modeLabel = "Core只读+Gallery轻量写"
+	}
+	fmt.Fprintf(stdout, "MusicLib %s服务已启动: http://%s （db=%s，schema_version=%d，static=%s）\n",
+		modeLabel, addr, dbPath, schemaVer, staticSource)
 
 	select {
 	case err := <-errCh:

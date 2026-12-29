@@ -3,9 +3,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectionApi } from "../src/api/collectionApi.ts";
 import {
+  adaptApiPopAlbumToPopAlbum,
+  adaptApiPopArtistToCertification,
   adaptCopiesToPopAlbums,
   buildReleaseArchive,
   buildTodayFeed,
+  buildTodayFeedFromApi,
   clampAmbientRgb,
   clearCoverGlowCache,
   DEFAULT_AMBIENT_RGB,
@@ -16,16 +19,24 @@ import {
   getArtistInitial,
   getCachedCoverGlow,
   getPopStageAlbums,
+  getSyntheticTrackLyrics,
   groupPopAlbumsByArtistInitial,
   groupPopAlbumsByDecade,
   loadPopAlbums,
+  loadPopGalleryBundle,
   normalizePopFormat,
+  parseDominantRgb,
   samplePixelsDominantRgb,
   shouldTriggerArtistCelebration,
   sortPopAlbumsByArtist,
   sortPopAlbumsByDecade,
   sortPopAlbumsByRecent,
+  stripLrcTimestamps,
 } from "../src/lib/popGalleryAdapter.ts";
+import {
+  createPopGalleryApi,
+  PopApiHttpError,
+} from "../src/api/popGalleryApi.ts";
 import {
   DETENT_THROTTLE_MS,
   resetDetentThrottle,
@@ -744,4 +755,333 @@ test("popStorage persists and restores lastViewed, wishlist, syntheticCompleted,
   assert.deepEqual(loaded.celebrated, {
     "Cannonball Adderley": "2026-12-29T01:00:00Z",
   });
+});
+
+test("adaptApiPopAlbumToPopAlbum maps live /api/v1/pop/albums, dominant_rgb, has_lyrics, and minimal archive", () => {
+  assert.deepEqual(parseDominantRgb("18, 52, 86"), [18, 52, 86]);
+  assert.equal(parseDominantRgb("bad"), undefined);
+  assert.equal(parseDominantRgb("300,0,0"), undefined);
+
+  const alb = adaptApiPopAlbumToPopAlbum({
+    id: "w-dt-1997",
+    work_id: "w-dt-1997",
+    title: "David Tao",
+    primary_artist_id: "art-1",
+    artist_display: "陶喆",
+    release_type: "studio",
+    first_release_year: 1997,
+    first_release_date: "1997-12-06",
+    vinyl_available: true,
+    studio_catalog_order: 1,
+    cover_id: "cov-1",
+    cover_url: "/api/v1/gallery/covers/cov-1",
+    dominant_rgb: "22,44,66",
+    archive: {
+      tier: "minimal",
+      credits: [],
+      liner_notes: "",
+      release_status: "pending_confirmation",
+    },
+    last_viewed_at: "2026-12-01T00:00:00Z",
+    view_count: 3,
+    copy_count: 1,
+    release_count: 1,
+    releases: [
+      {
+        release: {
+          id: "rel-1",
+          title: "David Tao",
+          label: "Shock",
+          catalog_number: "SD-9701",
+          barcode: "",
+          release_year: 1997,
+          year_precision: "exact",
+          release_date_text: "1997-12-06",
+          country: "TW",
+          format: "CD",
+          status: "pending_confirmation",
+          notes: "",
+          artist_display: "陶喆",
+          artists: [],
+          version: 1,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+        },
+        copies: [
+          {
+            item: {
+              id: "item-1",
+              release_id: "rel-1",
+              kind: "physical",
+              status: "active",
+              shelf_location: "Pop A",
+              version: 1,
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+            release: {
+              id: "rel-1",
+              title: "David Tao",
+              label: "Shock",
+              catalog_number: "SD-9701",
+              barcode: "",
+              release_year: 1997,
+              year_precision: "exact",
+              release_date_text: "1997-12-06",
+              country: "TW",
+              format: "CD",
+              status: "pending_confirmation",
+              notes: "",
+              artist_display: "陶喆",
+              artists: [],
+              version: 1,
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+            duplicate_count: 1,
+            duplicate_index: 1,
+            asset_status: {
+              digitization_status: "digitized",
+              backup_status: "verified_backed_up",
+              consistency_verified: true,
+              storage_independence: "distinct_device_unconfirmed",
+              last_verified_at: "2026-12-20T00:00:00Z",
+              playable: true,
+              copy_count: 1,
+              file_set_count: 2,
+              distinct_locations: 2,
+              verified_locations: 2,
+              file_sets: [],
+            },
+          },
+        ],
+        tracks: [
+          { disc_number: 1, track_number: 1, title: "Airport 10:30", duration: "4:39", has_lyrics: true },
+          { disc_number: 1, track_number: 2, title: "Intro", duration: "0:45", has_lyrics: false },
+        ],
+        archive: {
+          tier: "minimal",
+          credits: [],
+          liner_notes: "",
+          release_status: "pending_confirmation",
+        },
+        repertoire: "pop",
+        cover_id: "cov-1",
+        cover_url: "/api/v1/gallery/covers/cov-1",
+        dominant_rgb: "22,44,66",
+      },
+    ],
+  });
+
+  assert.deepEqual(alb.dominantRgb, [22, 44, 66]);
+  assert.equal(alb.coverUrl, "/api/v1/gallery/covers/cov-1");
+  assert.equal(alb.lastViewedAt, "2026-12-01T00:00:00Z");
+  assert.equal(alb.releaseArchive.tier, "minimal");
+  assert.equal(alb.releaseArchive.isPendingOnly, true);
+  assert.equal(alb.tracks[0].hasLyrics, true);
+  assert.equal(alb.tracks[0].releaseId, "rel-1");
+  assert.equal(alb.tracks[1].hasLyrics, false);
+});
+
+test("stripLrcTimestamps strips timestamps and metadata tags cleanly", () => {
+  const lrc = [
+    "[ti:Dancing in the Dark]",
+    "[ar:Test]",
+    "[00:01.20]First line",
+    "[00:12.45][00:15.00]Repeated line",
+    "[01:02:03.400]Hour line",
+    "",
+    "[01:10]Final line",
+  ].join("\n");
+  assert.equal(
+    stripLrcTimestamps(lrc),
+    "First line\nRepeated line\nHour line\n\nFinal line"
+  );
+
+  const demo = getSyntheticTrackLyrics("r-somethin-bn", 1, 5);
+  assert.ok(demo?.synced_lrc);
+  assert.equal(stripLrcTimestamps(demo.synced_lrc).includes("[00:"), false);
+});
+
+test("evaluateArtistCertification enforces strict vinylAvailable and backed_up rules", () => {
+  const vinylAlbum = adaptCopiesToPopAlbums([
+    makeView({
+      copy: {
+        id: "c-v",
+        assetStatus: {
+          digitizationStatus: "digitized",
+          backupStatus: "single_copy_only",
+          consistencyVerified: false,
+          storageIndependence: "unknown",
+          lastVerifiedAt: null,
+          playable: true,
+          copyCount: 1,
+          fileSetCount: 1,
+          distinctLocations: 1,
+          verifiedLocations: 0,
+          fileSets: [],
+        },
+      },
+      release: { id: "r-v", workId: "w-v", format: "LP" },
+      work: { id: "w-v", title: "Vinyl Only", artist: "Strict Artist", year: 2000 },
+    }),
+  ]);
+
+  const cert = evaluateArtistCertification("Strict Artist", vinylAlbum, {
+    dataSource: "synthetic",
+    catalogOverride: [
+      { title: "Vinyl Only", year: 2000, albumType: "studio", owned: true, vinylAvailable: true },
+      { title: "Digital Only", year: 2004, albumType: "studio", owned: false, vinylAvailable: false },
+    ],
+  });
+  // vinylAvailable: false must NOT block vinylComplete.
+  assert.equal(cert.vinylComplete, true);
+  // playable + single_copy_only (backupStatus="single") must NOT light losslessVerified.
+  assert.equal(cert.losslessVerified, false);
+
+  const allFalse = evaluateArtistCertification("Strict Artist", vinylAlbum, {
+    dataSource: "synthetic",
+    catalogOverride: [
+      { title: "Digital Only", year: 2004, albumType: "studio", owned: true, vinylAvailable: false },
+    ],
+  });
+  assert.equal(allFalse.vinylComplete, false);
+});
+
+test("loadPopGalleryBundle consumes /api/v1/pop/* and falls back to /api/v1/copies only on 404", async () => {
+  const bundle = await loadPopGalleryBundle("standard", "live", {
+    fetchPopAlbums: async () => ({ albums: [], total: 0 }),
+    fetchPopToday: async () => ({ on_this_day: [], set_completed: [], long_unplayed: [] }),
+    fetchPopArtists: async () => ({ artists: [], total: 0 }),
+  });
+  assert.equal(bundle.usedLivePopApi, true);
+  assert.deepEqual(bundle.albums, []);
+
+  // Verify legacy artist mapping and today mapping.
+  const artistCert = adaptApiPopArtistToCertification(
+    {
+      artist_id: "art-1",
+      canonical_name: "David Tao",
+      display_name: "陶喆",
+      hero_image_url: "/api/v1/gallery/artists/art-1/hero",
+      studio_total_override: 7,
+      badges: {
+        studio_owned: 7,
+        studio_total: 7,
+        studio_complete: true,
+        vinyl_owned: 2,
+        vinyl_total: 2,
+        vinyl_complete: true,
+        lossless_verified_count: 7,
+        lossless_verified: true,
+      },
+      celebrated_studio_at: "2026-12-29T00:00:00Z",
+      celebrated_vinyl_at: null,
+      celebrated_lossless_at: null,
+      wishlist: [],
+      works: [],
+    },
+    []
+  );
+  assert.equal(artistCert.heroImageUrl, "/api/v1/gallery/artists/art-1/hero");
+  assert.equal(artistCert.studioComplete, true);
+  assert.deepEqual(
+    buildTodayFeedFromApi(
+      { on_this_day: [], set_completed: [], long_unplayed: [] },
+      []
+    ),
+    []
+  );
+
+  // Verify 404 fallback path does not crash when legacy API is invoked.
+  const prevSource = collectionApi.getDataSource();
+  collectionApi.setDataSource("synthetic");
+  try {
+    const fb = await loadPopGalleryBundle("standard", "live", {
+      fetchPopAlbums: async () => {
+        throw new PopApiHttpError(404, "not found");
+      },
+      fetchPopToday: async () => ({ on_this_day: [], set_completed: [], long_unplayed: [] }),
+      fetchPopArtists: async () => ({ artists: [], total: 0 }),
+    });
+    assert.equal(fb.usedLivePopApi, false);
+  } finally {
+    collectionApi.setDataSource(prevSource);
+  }
+});
+
+test("createPopGalleryApi falls back to localStorage when gallery_writable is false", async () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, v),
+  };
+  const calls = [];
+  const mockFetch = async (url, init) => {
+    calls.push({ url, method: init?.method ?? "GET" });
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const roApi = createPopGalleryApi({
+    fetchImpl: mockFetch,
+    getDataSource: () => "live",
+    getBackendMeta: () => ({
+      mode: "live",
+      readonly: true,
+      gallery_writable: false,
+      app: "MusicLib",
+      version: "test",
+      schema_version: 5,
+    }),
+    storage: mockStorage,
+  });
+
+  assert.equal(roApi.isRemoteWritable(), false);
+  const v = await roApi.recordPopView("w-1");
+  const w = await roApi.upsertPopWishlist({
+    artist_id: "a-1",
+    artist_name: "Artist",
+    work_title: "Album",
+  });
+  const d = await roApi.deletePopWishlist("wl-1", "Artist::Album");
+  const c = await roApi.recordPopCelebration("a-1", "studio", "Artist");
+
+  assert.equal(v.source, "local");
+  assert.equal(w.source, "local");
+  assert.equal(d.source, "local");
+  assert.equal(c.source, "local");
+  assert.equal(calls.length, 0);
+
+  // When gallery_writable is true, remote endpoints are called.
+  const rwApi = createPopGalleryApi({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, method: init?.method ?? "GET" });
+      if (url === "/api/v1/pop/views") {
+        return new Response(
+          JSON.stringify({ work_id: "w-1", last_viewed_at: "2026-12-29T00:00:00Z", view_count: 1, updated_at: "2026-12-29T00:00:00Z" }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ artist_id: "a-1", badge: "studio", celebrated_at: "2026-12-29T00:00:00Z", newly_recorded: true }),
+        { status: 200 }
+      );
+    },
+    getDataSource: () => "live",
+    getBackendMeta: () => ({
+      mode: "live",
+      readonly: true,
+      gallery_writable: true,
+      app: "MusicLib",
+      version: "test",
+      schema_version: 5,
+    }),
+    storage: mockStorage,
+  });
+  assert.equal(rwApi.isRemoteWritable(), true);
+  const rv = await rwApi.recordPopView("w-1");
+  const rc = await rwApi.recordPopCelebration("a-1", "studio");
+  assert.equal(rv.source, "remote");
+  assert.equal(rc.source, "remote");
+  assert.equal(calls.length, 2);
 });
