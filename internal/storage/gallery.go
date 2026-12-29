@@ -1748,8 +1748,8 @@ func (s *GalleryStore) ListWorkActivities(ctx context.Context) ([]GalleryActivit
 
 // UpsertTrackLyrics inserts or updates lyrics keyed by (release_id, disc_number, track_number).
 // Blank plain_text/synced_lrc pairs are rejected by the table's CHECK constraint.
-// Existing manual lyrics (source = 'manual') are protected and never overwritten
-// by non-manual sources; only an explicit source = 'manual' write updates them.
+// Source precedence is strictly enforced: manual > local_file > embedded_tag > lrclib.
+// A lower-precedence source never overwrites or downgrades a higher-precedence row.
 func (s *GalleryStore) UpsertTrackLyrics(ctx context.Context, row GalleryTrackLyricsRow) (GalleryTrackLyricsRow, error) {
 	now := s.nowRFC3339()
 	row.UpdatedAt = now
@@ -1763,7 +1763,19 @@ func (s *GalleryStore) UpsertTrackLyrics(ctx context.Context, row GalleryTrackLy
 		    synced_lrc  = excluded.synced_lrc,
 		    source      = excluded.source,
 		    updated_at  = excluded.updated_at
-		 WHERE gallery_track_lyrics.source <> 'manual' OR excluded.source = 'manual'`,
+		 WHERE (CASE excluded.source
+		          WHEN 'manual'       THEN 4
+		          WHEN 'local_file'   THEN 3
+		          WHEN 'embedded_tag' THEN 2
+		          WHEN 'lrclib'       THEN 1
+		          ELSE 0
+		        END) >= (CASE gallery_track_lyrics.source
+		          WHEN 'manual'       THEN 4
+		          WHEN 'local_file'   THEN 3
+		          WHEN 'embedded_tag' THEN 2
+		          WHEN 'lrclib'       THEN 1
+		          ELSE 0
+		        END)`,
 		row.ID, row.ReleaseID, row.DiscNumber, row.TrackNumber,
 		nullString(row.TrackTitle), nullString(row.PlainText), nullString(row.SyncedLRC),
 		row.Source, row.UpdatedAt)

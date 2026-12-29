@@ -185,3 +185,52 @@ func TestProbeRejectsDashLeadingPathAsOption(t *testing.T) {
 		t.Fatalf("path was not prefixed with ./ : %q", string(args))
 	}
 }
+
+func TestParseProbeOutputStreamTagsFallback(t *testing.T) {
+	data := []byte(`{
+	  "format": {
+	    "duration": "180.5",
+	    "tags": {
+	      "TITLE": "Format Title",
+	      "lyrics-eng": "   "
+	    }
+	  },
+	  "streams": [
+	    {
+	      "tags": {
+	        "title": "Stream Title Should Not Override",
+	        "©lyr": "[00:01.00]Stream synced line",
+	        "LYRICS-ENG": "Fallback English lyrics"
+	      }
+	    },
+	    {
+	      "tags": {
+	        "©lyr": "Second stream should not override first",
+	        "lyrics": "Extra stream lyrics"
+	      }
+	    }
+	  ]
+	}`)
+	res, err := parseProbeOutput(data)
+	if err != nil {
+		t.Fatalf("parseProbeOutput: %v", err)
+	}
+	if res.DurationSeconds != 180.5 {
+		t.Fatalf("duration = %v, want 180.5", res.DurationSeconds)
+	}
+	if res.RawTags["TITLE"] != "Format Title" {
+		t.Fatalf("format title overwritten: %+v", res.RawTags)
+	}
+	if _, hasLower := res.RawTags["title"]; hasLower {
+		t.Fatalf("stream tag should not shadow non-empty format tag case-insensitively: %+v", res.RawTags)
+	}
+	if res.RawTags["©lyr"] != "[00:01.00]Stream synced line" {
+		t.Fatalf("expected stream ©lyr from first stream, got %+v", res.RawTags)
+	}
+	if res.RawTags["LYRICS-ENG"] != "Fallback English lyrics" {
+		t.Fatalf("expected empty format tag to fall back to stream tag, got %+v", res.RawTags)
+	}
+	if res.RawTags["lyrics"] != "Extra stream lyrics" {
+		t.Fatalf("expected stream-only lyrics tag from second stream, got %+v", res.RawTags)
+	}
+}

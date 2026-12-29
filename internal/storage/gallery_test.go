@@ -1152,3 +1152,190 @@ func TestGalleryLinkReleaseToAlbumWorkAndIngestStatus(t *testing.T) {
 		t.Fatalf("status = %+v, want %+v", st, want)
 	}
 }
+
+func TestGalleryTrackLyricsSourcePriority(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertRelease(t, db, fixtureRelease1ID, "Priority Album", 2002)
+
+	t0 := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	cur := t0
+	store := NewGalleryStore(db)
+	store.SetClock(func() time.Time { return cur })
+
+	// 1. Start at lrclib -> upgrade to embedded_tag -> update embedded_tag -> upgrade to local_file.
+	got, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "lrclib text", Source: "lrclib",
+	})
+	if err != nil || got.Source != "lrclib" {
+		t.Fatalf("insert lrclib = (%+v, %v)", got, err)
+	}
+
+	cur = cur.Add(time.Minute)
+	got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-emb", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "embedded v1", Source: "embedded_tag",
+	})
+	if err != nil || got.Source != "embedded_tag" || got.PlainText != "embedded v1" {
+		t.Fatalf("upgrade lrclib->embedded_tag = (%+v, %v)", got, err)
+	}
+
+	// lrclib must not downgrade embedded_tag.
+	cur = cur.Add(time.Minute)
+	got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-lrc-low", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "lrclib downgrade", Source: "lrclib",
+	})
+	if err != nil || got.Source != "embedded_tag" || got.PlainText != "embedded v1" {
+		t.Fatalf("lrclib downgraded embedded_tag: (%+v, %v)", got, err)
+	}
+
+	// embedded_tag can update embedded_tag.
+	cur = cur.Add(time.Minute)
+	got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-emb2", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "embedded v2", Source: "embedded_tag",
+	})
+	if err != nil || got.Source != "embedded_tag" || got.PlainText != "embedded v2" {
+		t.Fatalf("update embedded_tag = (%+v, %v)", got, err)
+	}
+
+	// local_file upgrades embedded_tag.
+	cur = cur.Add(time.Minute)
+	localRow, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-local", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "local file text", SyncedLRC: "[00:01.00]local file text", Source: "local_file",
+	})
+	if err != nil || localRow.Source != "local_file" || localRow.PlainText != "local file text" {
+		t.Fatalf("upgrade embedded_tag->local_file = (%+v, %v)", localRow, err)
+	}
+
+	// embedded_tag and lrclib must NEVER downgrade local_file.
+	for _, lower := range []string{"embedded_tag", "lrclib"} {
+		cur = cur.Add(time.Minute)
+		got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+			ID: "lyr-t1-down-" + lower, ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+			PlainText: "should not win " + lower, Source: lower,
+		})
+		if err != nil || got.Source != "local_file" || got.PlainText != "local file text" || got.UpdatedAt != localRow.UpdatedAt {
+			t.Fatalf("%s downgraded local_file: got=%+v want=%+v err=%v", lower, got, localRow, err)
+		}
+	}
+
+	// local_file can update local_file.
+	cur = cur.Add(time.Minute)
+	got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-local2", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "local file v2", Source: "local_file",
+	})
+	if err != nil || got.Source != "local_file" || got.PlainText != "local file v2" {
+		t.Fatalf("update local_file = (%+v, %v)", got, err)
+	}
+
+	// manual upgrades local_file and blocks all lower sources.
+	cur = cur.Add(time.Minute)
+	manualRow, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-t1-manual", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		PlainText: "manual text", Source: "manual",
+	})
+	if err != nil || manualRow.Source != "manual" || manualRow.PlainText != "manual text" {
+		t.Fatalf("upgrade local_file->manual = (%+v, %v)", manualRow, err)
+	}
+	for _, lower := range []string{"local_file", "embedded_tag", "lrclib"} {
+		cur = cur.Add(time.Minute)
+		got, err = store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+			ID: "lyr-t1-over-manual-" + lower, ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+			PlainText: "blocked " + lower, Source: lower,
+		})
+		if err != nil || got.Source != "manual" || got.PlainText != "manual text" || got.UpdatedAt != manualRow.UpdatedAt {
+			t.Fatalf("%s overwrote manual: got=%+v want=%+v err=%v", lower, got, manualRow, err)
+		}
+	}
+}
+
+func TestLoadGallerySyncSnapshot(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertArtist(t, db, "art-main", "Main Artist")
+	insertArtist(t, db, "art-feat", "Feat Artist")
+	insertRelease(t, db, "rel-b", "Album B", 2005)
+	insertRelease(t, db, "rel-a", "Album A", 1999)
+	insertRelease(t, db, "rel-backup-only", "Backup Only", 2010)
+	insertRelease(t, db, "rel-revoked", "Revoked Album", 2012)
+
+	ts := fixtureTimestamp
+	mustExec(t, db, `INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES ('rel-a', 'art-feat', 1, 'featured', 'Feat')`)
+	mustExec(t, db, `INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES ('rel-a', 'art-main', 2, 'main', 'Main')`)
+
+	mustExec(t, db, `INSERT INTO collection_items (id, release_id, kind, status, created_at, updated_at) VALUES ('ci-a', 'rel-a', 'digital', 'active', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO collection_items (id, release_id, kind, status, created_at, updated_at) VALUES ('ci-b', 'rel-b', 'digital', 'active', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO collection_items (id, release_id, kind, status, created_at, updated_at) VALUES ('ci-bk', 'rel-backup-only', 'digital', 'active', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO collection_items (id, release_id, kind, status, created_at, updated_at) VALUES ('ci-rev', 'rel-revoked', 'digital', 'revoked', ?, ?)`, ts, ts)
+
+	mustExec(t, db, `INSERT INTO asset_storage_locations (id, root_id, name, kind, created_at, updated_at) VALUES ('loc-1', 'primary-nas', 'Primary NAS', 'primary_library', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_digital_copies (id, collection_item_id, provenance, created_at, updated_at) VALUES ('dc-a', 'ci-a', 'digital_purchase', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_digital_copies (id, collection_item_id, provenance, created_at, updated_at) VALUES ('dc-b', 'ci-b', 'digital_purchase', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_digital_copies (id, collection_item_id, provenance, created_at, updated_at) VALUES ('dc-bk', 'ci-bk', 'digital_purchase', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_digital_copies (id, collection_item_id, provenance, created_at, updated_at) VALUES ('dc-rev', 'ci-rev', 'digital_purchase', ?, ?)`, ts, ts)
+
+	mustExec(t, db, `INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, created_at, updated_at) VALUES ('fs-a1', 'dc-a', 'loc-1', 'Artist/Album A', 'primary', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, created_at, updated_at) VALUES ('fs-a2', 'dc-a', 'loc-1', 'Artist/Album A Dup', 'primary', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, created_at, updated_at) VALUES ('fs-b', 'dc-b', 'loc-1', 'Artist/Album B', 'primary', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, created_at, updated_at) VALUES ('fs-bk', 'dc-bk', 'loc-1', 'Artist/Backup', 'backup', ?, ?)`, ts, ts)
+	mustExec(t, db, `INSERT INTO asset_file_sets (id, digital_copy_id, storage_location_id, rel_dir, role, created_at, updated_at) VALUES ('fs-rev', 'dc-rev', 'loc-1', 'Artist/Revoked', 'primary', ?, ?)`, ts, ts)
+
+	store := NewGalleryStore(db)
+	if _, err := store.SetReleaseRepertoire(ctx, "rel-b", "classical"); err != nil {
+		t.Fatalf("SetReleaseRepertoire: %v", err)
+	}
+	tl := `[{"disc_number":1,"track_number":1,"title":"MB Track"}]`
+	src := "musicbrainz:mb-1"
+	if _, err := store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID: "rel-a", TracklistJSON: &tl, ArchiveSource: &src,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseArchiveCache: %v", err)
+	}
+	if _, err := store.LinkReleaseToAlbumWork(ctx, LinkReleaseAlbumWorkParams{
+		ReleaseID: "rel-a", Title: "Album A", PrimaryArtistID: "art-main",
+	}); err != nil {
+		t.Fatalf("LinkReleaseToAlbumWork: %v", err)
+	}
+	if _, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-a-1", ReleaseID: "rel-a", DiscNumber: 1, TrackNumber: 1, PlainText: "Manual", Source: "manual",
+	}); err != nil {
+		t.Fatalf("UpsertTrackLyrics: %v", err)
+	}
+
+	snap, err := store.LoadGallerySyncSnapshot(ctx, "")
+	if err != nil {
+		t.Fatalf("LoadGallerySyncSnapshot all: %v", err)
+	}
+	if len(snap.Releases) != 2 {
+		t.Fatalf("releases len = %d, want 2 (rel-a, rel-b): %+v", len(snap.Releases), snap.Releases)
+	}
+	if snap.Releases[0].ReleaseID != "rel-a" || snap.Releases[1].ReleaseID != "rel-b" {
+		t.Fatalf("expected deterministic release_id ASC order, got %+v", snap.Releases)
+	}
+	ra := snap.Releases[0]
+	if ra.PrimaryArtistID != "art-main" || ra.RootID != "primary-nas" || ra.RelDir != "Artist/Album A" ||
+		ra.FileSetID != "fs-a1" || ra.ArchiveSource != "musicbrainz:mb-1" || ra.TracklistJSON != tl || !ra.HasLinkedWork {
+		t.Fatalf("unexpected rel-a row: %+v", ra)
+	}
+	rb := snap.Releases[1]
+	if rb.Repertoire != "classical" || rb.HasLinkedWork {
+		t.Fatalf("unexpected rel-b row: %+v", rb)
+	}
+	if got := snap.ExistingLyrics["rel-a"][GalleryLyricTrackKey{DiscNumber: 1, TrackNumber: 1}]; got != "manual" {
+		t.Fatalf("ExistingLyrics rel-a d1t1 = %q, want manual", got)
+	}
+
+	// Single-release filter.
+	single, err := store.LoadGallerySyncSnapshot(ctx, "rel-b")
+	if err != nil || len(single.Releases) != 1 || single.Releases[0].ReleaseID != "rel-b" {
+		t.Fatalf("single release filter = (%+v, %v)", single.Releases, err)
+	}
+	if len(single.ExistingLyrics) != 0 {
+		t.Fatalf("expected no lyrics for rel-b, got %+v", single.ExistingLyrics)
+	}
+}

@@ -33,10 +33,11 @@ type galleryCLIDeps struct {
 	mbBaseURL      string
 	discogsBaseURL string
 	httpClient     *http.Client
+	prober         core.TagProber
 	now            func() time.Time
 }
 
-// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|status>`.
+// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|sync|status>`.
 func RunGallery(args []string, stdout, stderr io.Writer) int {
 	return runGalleryWithDeps(args, stdout, stderr, galleryCLIDeps{})
 }
@@ -45,7 +46,7 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
 		return writeCLIError(stderr, false, "USAGE_ERROR", "missing gallery subcommand",
-			"用法: musiclib gallery <cover-register|lyrics-import|enrich|status> ...", ExitUsage)
+			"用法: musiclib gallery <cover-register|lyrics-import|enrich|sync|status> ...", ExitUsage)
 	}
 	switch args[0] {
 	case "cover-register":
@@ -54,11 +55,13 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 		return runGalleryLyricsImport(args[1:], stdout, stderr, deps)
 	case "enrich":
 		return runGalleryEnrich(args[1:], stdout, stderr, deps)
+	case "sync":
+		return runGallerySync(args[1:], stdout, stderr, deps)
 	case "status":
 		return runGalleryStatus(args[1:], stdout, stderr)
 	default:
 		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown gallery subcommand %q", args[0]),
-			"可用子命令: cover-register, lyrics-import, enrich, status", ExitUsage)
+			"可用子命令: cover-register, lyrics-import, enrich, sync, status", ExitUsage)
 	}
 }
 
