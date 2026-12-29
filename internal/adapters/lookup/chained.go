@@ -24,15 +24,13 @@ func NewChainedClient(opts Options) (*ChainedClient, error) {
 		return nil, err
 	}
 	mbOpts := Options{
+		Offline:    opts.Offline,
 		CacheDir:   opts.CacheDir,
 		CacheTTL:   opts.CacheTTL,
 		HTTPClient: opts.HTTPClient,
 		RetryBase:  opts.RetryBase,
 		MaxRetries: opts.MaxRetries,
 		Now:        opts.Now,
-	}
-	if opts.MinInterval < 0 {
-		mbOpts.MinInterval = -1
 	}
 	mb, err := NewMusicBrainzClient(mbOpts)
 	if err != nil {
