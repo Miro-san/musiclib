@@ -175,6 +175,7 @@
   padding: 0;
   text-align: left;
   display: block;
+  touch-action: pan-y;
 }
 
 .pop-flip-inner:active {

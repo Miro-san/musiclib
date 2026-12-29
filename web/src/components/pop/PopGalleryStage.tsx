@@ -60,6 +60,8 @@ export function PopGalleryStage({
   const swipeTargetsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const coverElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const activeAlbumIdRef = useRef<string | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const suppressTimerRef = useRef<number | null>(null);
 
   const swipeRef = useRef<{
     pointerId: number;
@@ -72,6 +74,15 @@ export function PopGalleryStage({
     targetEl: HTMLDivElement | null;
     album: PopAlbum;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (suppressTimerRef.current !== null) {
+        window.clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 同步移动浏览器状态栏颜色，卸载时恢复
   useEffect(() => {
@@ -257,6 +268,11 @@ export function PopGalleryStage({
     if (!g.dragging) {
       if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
         g.dragging = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if pointer capture is unavailable
+        }
       } else if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx)) {
         swipeRef.current = null;
         return;
@@ -294,6 +310,16 @@ export function PopGalleryStage({
     }
 
     if (!g.dragging) return;
+    // 拦截紧随其后的幽灵 click，防止起手左滑进 Zoom 时误翻背面
+    suppressNextClickRef.current = true;
+    if (suppressTimerRef.current !== null) {
+      window.clearTimeout(suppressTimerRef.current);
+    }
+    suppressTimerRef.current = window.setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressTimerRef.current = null;
+    }, 120);
+
     const dx = e.clientX - g.startX;
     const rested = performance.now() - g.lastTime > 50;
     const velocity = cancelled || rested ? 0 : g.velocityX;
@@ -379,6 +405,17 @@ export function PopGalleryStage({
           onPointerMove={handleStagePointerMove}
           onPointerUp={(e) => handleStagePointerFinish(e, false)}
           onPointerCancel={(e) => handleStagePointerFinish(e, true)}
+          onClickCapture={(e) => {
+            if (suppressNextClickRef.current) {
+              suppressNextClickRef.current = false;
+              if (suppressTimerRef.current !== null) {
+                window.clearTimeout(suppressTimerRef.current);
+                suppressTimerRef.current = null;
+              }
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          }}
         >
           {albums.map((album, idx) => (
             <PopAlbumCard
