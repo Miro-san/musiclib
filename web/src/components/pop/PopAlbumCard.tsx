@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Disc3 } from "lucide-react";
+import { Check, ChevronRight, Disc3, FileText } from "lucide-react";
 import type {
   PopAlbum,
   PopArtistCertification,
   PopFormatCategory,
   PopTodayCardMeta,
 } from "../../lib/popGalleryAdapter";
+import type { Track } from "../../types/collection";
 import { PopArtistBadges } from "./PopArtistBadges";
 import { PopDustVeil } from "./PopDustVeil";
 import { useCoverParallax } from "./useCoverParallax";
@@ -27,6 +28,7 @@ export type PopAlbumCardProps = {
     sourceRect: DOMRect | null
   ) => void;
   onOpenRelease: (album: PopAlbum) => void;
+  onOpenLyrics?: (album: PopAlbum, track: Track) => void;
   registerSwipeTarget: (albumId: string, el: HTMLDivElement | null) => void;
   registerCoverEl: (albumId: string, el: HTMLElement | null) => void;
 };
@@ -51,6 +53,7 @@ export function PopAlbumCard({
   onOpenArtist,
   onOpenZoom,
   onOpenRelease,
+  onOpenLyrics,
   registerSwipeTarget,
   registerCoverEl,
 }: PopAlbumCardProps) {
@@ -119,8 +122,9 @@ export function PopAlbumCard({
           >
             <div className="pop-tilt-wrap" ref={tiltRef}>
               <div className="pop-flip-stage">
-                <button
-                  type="button"
+                <div
+                  role="button"
+                  tabIndex={0}
                   className={`pop-flip-inner ${flipped ? "is-flipped" : ""}`}
                   aria-pressed={flipped}
                   aria-label={
@@ -128,7 +132,21 @@ export function PopAlbumCard({
                       ? `翻转回《${album.title}》封面`
                       : `查看《${album.title}》曲目表`
                   }
-                  onClick={() => setFlipped((prev) => !prev)}
+                  onClick={(e) => {
+                    if ((e.target as HTMLElement).closest(".pop-track-lyric-btn")) {
+                      return;
+                    }
+                    setFlipped((prev) => !prev);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.target as HTMLElement).closest(".pop-track-lyric-btn")) {
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setFlipped((prev) => !prev);
+                    }
+                  }}
                 >
                   {/* 正面：专辑封面 */}
                   <div
@@ -207,22 +225,57 @@ export function PopAlbumCard({
 
                     {album.tracks.length > 0 ? (
                       <ol className="pop-track-list">
-                        {album.tracks.map((track) => (
-                          <li
-                            key={`${album.id}-track-${track.no}-${track.title}`}
-                            className="pop-track-row"
-                          >
-                            <span className="pop-tabular text-[11px] text-[#7A8296]">
-                              {String(track.no).padStart(2, "0")}
-                            </span>
-                            <span className="text-[#E6E9F0] truncate">
-                              {track.title}
-                            </span>
-                            <span className="pop-tabular text-[11px] text-[#7A8296]">
-                              {track.duration}
-                            </span>
-                          </li>
-                        ))}
+                        {album.tracks.map((track) => {
+                          const canOpenLyrics = Boolean(track.hasLyrics && onOpenLyrics);
+                          return (
+                            <li
+                              key={`${album.id}-track-${track.disc ?? 1}-${track.no}-${track.title}`}
+                              className={`pop-track-row ${canOpenLyrics ? "has-lyrics" : ""}`}
+                            >
+                              {canOpenLyrics ? (
+                                <button
+                                  type="button"
+                                  className="pop-track-lyric-btn"
+                                  aria-label={`查看《${track.title}》歌词`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenLyrics?.(album, track);
+                                  }}
+                                >
+                                  <span className="pop-tabular text-[11px] text-[#7A8296]">
+                                    {String(track.no).padStart(2, "0")}
+                                  </span>
+                                  <span className="text-[#E6E9F0] truncate text-left">
+                                    {track.title}
+                                  </span>
+                                  <span className="pop-track-meta-right">
+                                    <FileText
+                                      className="pop-lyric-badge-icon"
+                                      aria-hidden="true"
+                                    />
+                                    {track.duration && (
+                                      <span className="pop-tabular text-[11px] text-[#7A8296]">
+                                        {track.duration}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              ) : (
+                                <>
+                                  <span className="pop-tabular text-[11px] text-[#7A8296]">
+                                    {String(track.no).padStart(2, "0")}
+                                  </span>
+                                  <span className="text-[#E6E9F0] truncate">
+                                    {track.title}
+                                  </span>
+                                  <span className="pop-tabular text-[11px] text-[#7A8296]">
+                                    {track.duration}
+                                  </span>
+                                </>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ol>
                     ) : (
                       <div className="flex flex-1 items-center justify-center text-center text-sm text-[#9CA4B6]">
@@ -230,7 +283,7 @@ export function PopAlbumCard({
                       </div>
                     )}
                   </div>
-                </button>
+                </div>
               </div>
             </div>
           </div>

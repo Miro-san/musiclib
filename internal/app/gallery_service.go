@@ -820,12 +820,17 @@ func buildPopArtistDTO(art core.Artist, snap *popLibrarySnapshot, wishlist []sto
 		Works:               badgeWorks,
 	})
 
+	heroURL := ""
+	if strings.TrimSpace(prof.HeroImageRelPath) != "" {
+		heroURL = "/api/v1/gallery/artists/" + art.ID + "/hero"
+	}
+
 	return PopArtistDTO{
 		ArtistID:             art.ID,
 		CanonicalName:        art.CanonicalName,
 		DisplayName:          art.DisplayName,
 		BioShort:             prof.BioShort,
-		HeroImageURL:         prof.HeroImageRelPath,
+		HeroImageURL:         heroURL,
 		StudioTotalOverride:  prof.StudioTotalOverride,
 		Badges:               badges,
 		CelebratedStudioAt:   stringPtrOrNil(prof.CelebratedStudioAt),
@@ -834,6 +839,15 @@ func buildPopArtistDTO(art core.Artist, snap *popLibrarySnapshot, wishlist []sto
 		Wishlist:             wishlist,
 		Works:                artistWorks,
 	}
+}
+
+// GetArtistProfile returns an artist's gallery profile metadata (or core.ErrNotFound).
+func (s *GalleryService) GetArtistProfile(ctx context.Context, artistID string) (storage.GalleryArtistProfileRow, error) {
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" {
+		return storage.GalleryArtistProfileRow{}, fmt.Errorf("%w: artist_id is required", core.ErrInvalidInput)
+	}
+	return s.store.GetArtistProfile(ctx, artistID)
 }
 
 // GetTrackLyrics lazy-loads one track's lyrics row (returns core.ErrNotFound if absent).

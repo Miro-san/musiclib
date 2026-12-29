@@ -700,6 +700,107 @@
   border-bottom: none;
 }
 
+.pop-track-row.has-lyrics {
+  display: block;
+  padding: 0;
+}
+
+.pop-track-lyric-btn {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 4px;
+  margin: 0 -4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.pop-track-lyric-btn:hover,
+.pop-track-lyric-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  outline: none;
+}
+
+.pop-track-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pop-lyric-badge-icon {
+  width: 12px;
+  height: 12px;
+  color: rgba(223, 194, 140, 0.8);
+  flex-shrink: 0;
+}
+
+/* 曲目歌词抽屉（PopLyricSheet） */
+.pop-lyric-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: 88dvh;
+}
+
+.pop-lyric-body {
+  flex: 1 1 auto;
+  padding-top: 8px;
+  padding-bottom: 24px;
+}
+
+.pop-lyric-text {
+  white-space: pre-wrap;
+  font-size: 18px;
+  line-height: 1.95;
+  letter-spacing: 0.01em;
+  color: #edf0f6;
+  word-break: break-word;
+}
+
+.pop-lyric-footer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  padding: 12px 20px calc(14px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 14, 19, 0.96);
+}
+
+.pop-lyric-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #14171f;
+  color: #e6e9f0;
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.pop-lyric-nav-btn.is-next {
+  justify-content: flex-end;
+}
+
+.pop-lyric-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pop-lyric-nav-btn:not(:disabled):active {
+  transform: scale(0.98);
+}
+
 .pop-tabular {
   font-family: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, monospace;
   font-variant-numeric: tabular-nums;

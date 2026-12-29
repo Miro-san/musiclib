@@ -1,5 +1,14 @@
 import { collectionApi } from "../api/collectionApi.ts";
+import { PopApiHttpError, popGalleryApi } from "../api/popGalleryApi.ts";
 import type {
+  ApiPopAlbum,
+  ApiPopAlbumRelease,
+  ApiPopArtist,
+  ApiPopAlbumsResponse,
+  ApiPopArtistsResponse,
+  ApiPopTodayResponse,
+  ApiPopTrackLyrics,
+  ApiPopWishlistItem,
   CollectionKind,
   Copy,
   CopyView,
@@ -131,10 +140,15 @@ export type PopAlbum = {
   workId: string;
   title: string;
   artist: string;
+  artistId?: string;
   year?: number;
   decade?: string;
   latestAddedAt?: string;
   coverUrl?: string;
+  dominantRgb?: RgbTuple;
+  lastViewedAt?: string;
+  vinylAvailable?: boolean;
+  releaseType?: string;
   mergedFormats: PopMergedFormat[];
   playbackStatus: PopPlaybackStatus;
   backupStatus: PopBackupStatus;
@@ -186,16 +200,24 @@ export type PopDiscogEntry = {
   albumType: PopDiscogAlbumType;
   owned: boolean;
   albumId?: string;
+  vinylAvailable?: boolean;
 };
 
 export type PopArtistCertification = {
   artist: string;
+  artistId?: string;
+  heroImageUrl?: string;
+  bioShort?: string;
   hasDiscographyCatalog: boolean;
   ownedStudioCount: number;
   totalStudioCount: number | null;
   studioComplete: boolean;
   vinylComplete: boolean;
   losslessVerified: boolean;
+  celebratedStudioAt?: string | null;
+  celebratedVinylAt?: string | null;
+  celebratedLosslessAt?: string | null;
+  wishlistItems?: ApiPopWishlistItem[];
   studioEntries: PopDiscogEntry[];
   otherOwnedAlbums: PopAlbum[];
 };
@@ -973,11 +995,25 @@ function createSyntheticSomethinElseAlbum(): PopAlbum {
     playbackStatus: "playable",
     backupStatus: "backed_up",
     tracks: [
-      { no: 1, title: "Autumn Leaves", duration: "11:01" },
-      { no: 2, title: "Love for Sale", duration: "7:06" },
-      { no: 3, title: "Somethin' Else", duration: "8:15" },
-      { no: 4, title: "One for Daddy-O", duration: "8:26" },
-      { no: 5, title: "Dancing in the Dark", duration: "4:07" },
+      {
+        no: 1,
+        disc: 1,
+        title: "Autumn Leaves",
+        duration: "11:01",
+        hasLyrics: true,
+        releaseId: "r-somethin-bn",
+      },
+      { no: 2, disc: 1, title: "Love for Sale", duration: "7:06" },
+      { no: 3, disc: 1, title: "Somethin' Else", duration: "8:15" },
+      { no: 4, disc: 1, title: "One for Daddy-O", duration: "8:26" },
+      {
+        no: 5,
+        disc: 1,
+        title: "Dancing in the Dark",
+        duration: "4:07",
+        hasLyrics: true,
+        releaseId: "r-somethin-bn",
+      },
     ],
     copies: [
       {
@@ -1130,9 +1166,9 @@ export function evaluateArtistCertification(
   }
 ): PopArtistCertification {
   const artistAlbums = albums.filter((a) => a.artist === artist);
-  const losslessVerified =
-    artistAlbums.length > 0 &&
-    artistAlbums.every((a) => a.playbackStatus === "playable");
+
+  const isLosslessBacked = (a: PopAlbum): boolean =>
+    a.playbackStatus === "playable" && a.backupStatus === "backed_up";
 
   const rawCatalog =
     options.catalogOverride ??
@@ -1141,6 +1177,8 @@ export function evaluateArtistCertification(
       : undefined);
 
   if (!rawCatalog) {
+    const losslessVerified =
+      artistAlbums.length > 0 && artistAlbums.every(isLosslessBacked);
     return {
       artist,
       hasDiscographyCatalog: false,
@@ -1182,6 +1220,9 @@ export function evaluateArtistCertification(
   const studioTitleSet = new Set(
     studioEntries.map((e) => e.title.trim().toLowerCase())
   );
+  const ownedStudioAlbums = artistAlbums.filter((a) =>
+    studioTitleSet.has(a.title.trim().toLowerCase())
+  );
   const otherOwnedAlbums = artistAlbums.filter(
     (a) => !studioTitleSet.has(a.title.trim().toLowerCase())
   );
@@ -1190,12 +1231,34 @@ export function evaluateArtistCertification(
   const ownedStudioCount = studioEntries.filter((e) => e.owned).length;
   const studioComplete =
     totalStudioCount > 0 && ownedStudioCount >= totalStudioCount;
-  const vinylComplete =
-    studioComplete &&
+
+  // Strict rule: vinylComplete only counts studio entries with vinylAvailable !== false.
+  const vinylEligible = studioEntries.filter((e) => e.vinylAvailable !== false);
+  const allArtistOwnedVinyl =
     artistAlbums.length > 0 &&
     artistAlbums.every((a) =>
       a.mergedFormats.some((f) => f.format === "Vinyl")
     );
+  const vinylComplete =
+    vinylEligible.length > 0 &&
+    vinylEligible.every((e) => {
+      if (!e.owned) return false;
+      const matched = artistAlbums.find(
+        (a) =>
+          (e.albumId && a.id === e.albumId) ||
+          a.title.trim().toLowerCase() === e.title.trim().toLowerCase()
+      );
+      if (matched) {
+        return matched.mergedFormats.some((f) => f.format === "Vinyl");
+      }
+      // Synthetic completed catalog entry with no backing copy row: inherit artist's vinyl status.
+      return allArtistOwnedVinyl;
+    });
+
+  // Strict rule: losslessVerified requires owned studio albums non-empty AND every one
+  // satisfies playbackStatus === "playable" && backupStatus === "backed_up".
+  const losslessVerified =
+    ownedStudioAlbums.length > 0 && ownedStudioAlbums.every(isLosslessBacked);
 
   return {
     artist,
@@ -1353,15 +1416,525 @@ export async function loadPopAlbums(
   dataSource?: DataSourceMode
 ): Promise<PopAlbum[]> {
   const effectiveSource = dataSource ?? collectionApi.getDataSource();
+  if (effectiveSource === "live") {
+    const bundle = await loadPopGalleryBundle(mode, effectiveSource);
+    return bundle.albums;
+  }
   const views = await collectionApi.listCopies(mode);
-  const albums = adaptCopiesToPopAlbums(views, { dataSource: effectiveSource });
-  if (
-    effectiveSource === "synthetic" &&
-    !albums.some((a) => a.id === "w-somethin")
-  ) {
+  const albums = annotateSyntheticLyrics(
+    adaptCopiesToPopAlbums(views, { dataSource: effectiveSource })
+  );
+  if (!albums.some((a) => a.id === "w-somethin")) {
     albums.push(createSyntheticSomethinElseAlbum());
   }
   return albums;
+}
+
+// --- Live /api/v1/pop/* adapters, dominant RGB parser, LRC stripper & demo lyrics ---
+
+export function parseDominantRgb(raw?: string | null): RgbTuple | undefined {
+  if (!raw) return undefined;
+  const parts = raw.split(",").map((s) => s.trim());
+  if (parts.length !== 3) return undefined;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+    return undefined;
+  }
+  return [Math.round(nums[0]), Math.round(nums[1]), Math.round(nums[2])];
+}
+
+const LRC_TIMESTAMP_RE = /\[\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\]/g;
+const LRC_META_RE = /^\[(ti|ar|al|by|offset|re|ve|length):[^\]]*\]$/i;
+
+/**
+ * 剥离 LRC 时间标签（如 [01:23.45]）与常见元数据标签，保留纯文本换行排版。
+ */
+export function stripLrcTimestamps(raw: string): string {
+  if (!raw) return "";
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (LRC_META_RE.test(trimmed)) continue;
+    const stripped = trimmed.replace(LRC_TIMESTAMP_RE, "").trim();
+    if (stripped === "") {
+      if (out.length > 0 && out[out.length - 1] !== "") {
+        out.push("");
+      }
+      continue;
+    }
+    out.push(stripped);
+  }
+  while (out.length > 0 && out[out.length - 1] === "") {
+    out.pop();
+  }
+  return out.join("\n");
+}
+
+function mapApiReleaseToDomain(
+  dto: ApiPopAlbumRelease["release"],
+  workId: string,
+  coverUrl?: string
+): Release {
+  return {
+    id: dto.id,
+    workId,
+    format: dto.format || "",
+    label: dto.label || "",
+    catalogNo: dto.catalog_number || "",
+    barcode: dto.barcode || undefined,
+    country: dto.country || "",
+    releaseYear: dto.release_year ?? undefined,
+    status: dto.status,
+    editionDetail: dto.notes || undefined,
+    coverUrl,
+  };
+}
+
+export function adaptApiPopAlbumToPopAlbum(dto: ApiPopAlbum): PopAlbum {
+  const workId = dto.work_id || dto.id;
+  const copies: PopCopyItem[] = [];
+  const personalNotes: PopPersonalNote[] = [];
+  const releaseEntries: PopReleaseEntry[] = [];
+  let tracks: Track[] = [];
+  let latestAddedAt: string | undefined;
+
+  for (const relGroup of dto.releases ?? []) {
+    const rel = mapApiReleaseToDomain(relGroup.release, workId, relGroup.cover_url);
+    releaseEntries.push(toReleaseEntry(rel));
+
+    if (tracks.length === 0 && (relGroup.tracks ?? []).length > 0) {
+      tracks = relGroup.tracks.map((t) => ({
+        no: t.track_number,
+        disc: t.disc_number || 1,
+        title: t.title,
+        duration: t.duration || "",
+        hasLyrics: Boolean(t.has_lyrics),
+        releaseId: relGroup.release.id,
+      }));
+    }
+
+    for (const cs of relGroup.copies ?? []) {
+      const apiItem = cs.item;
+      const mappedCopy: Copy = {
+        id: apiItem.id,
+        releaseId: apiItem.release_id,
+        kind: apiItem.kind,
+        inventoryNo: apiItem.id.slice(0, 8).toUpperCase(),
+        location:
+          apiItem.kind === "physical" && apiItem.shelf_location
+            ? { shelf: apiItem.shelf_location }
+            : undefined,
+        conditionText: apiItem.condition || undefined,
+        acquiredAt: apiItem.acquired_on || undefined,
+        source: apiItem.acquisition_channel || undefined,
+        note: apiItem.notes || undefined,
+        assetStatus: {
+          digitizationStatus: cs.asset_status.digitization_status,
+          backupStatus: cs.asset_status.backup_status,
+          consistencyVerified: Boolean(cs.asset_status.consistency_verified),
+          storageIndependence: cs.asset_status.storage_independence,
+          lastVerifiedAt: cs.asset_status.last_verified_at ?? null,
+          playable: Boolean(cs.asset_status.playable),
+          copyCount: cs.asset_status.copy_count,
+          fileSetCount: cs.asset_status.file_set_count,
+          distinctLocations: cs.asset_status.distinct_locations,
+          verifiedLocations: cs.asset_status.verified_locations,
+          fileSets: [],
+        },
+      };
+
+      const digital = deriveCopyDigitalStates(mappedCopy);
+      const editionLabel = buildEditionLabel(rel);
+      const note = cleanString(apiItem.notes);
+      if (apiItem.acquired_on && (!latestAddedAt || apiItem.acquired_on > latestAddedAt)) {
+        latestAddedAt = apiItem.acquired_on;
+      }
+
+      copies.push({
+        id: mappedCopy.id,
+        releaseId: mappedCopy.releaseId,
+        inventoryNo: mappedCopy.inventoryNo,
+        kind: mappedCopy.kind,
+        formatCategory: normalizePopFormat(rel.format, mappedCopy.kind),
+        rawFormat: cleanString(rel.format),
+        editionLabel,
+        label: cleanReleaseField(rel.label, rel.status),
+        catalogNo: cleanReleaseField(rel.catalogNo, rel.status),
+        barcode: cleanReleaseField(rel.barcode, rel.status),
+        country: cleanReleaseField(rel.country, rel.status),
+        releaseYear: rel.releaseYear,
+        releaseStatus: rel.status,
+        locationText: formatLocationText(mappedCopy),
+        conditionText: formatConditionText(mappedCopy),
+        acquiredAt: cleanString(apiItem.acquired_on),
+        source: cleanString(apiItem.acquisition_channel),
+        note,
+        playbackStatus: digital.playbackStatus,
+        playbackDetailText: digital.playbackDetailText,
+        backupStatus: digital.backupStatus,
+        backupDetailText: digital.backupDetailText,
+        digitalCodec: digital.digitalCodec,
+        consistencyVerified: digital.consistencyVerified,
+        lastVerifiedAt: digital.lastVerifiedAt,
+      });
+
+      if (note) {
+        personalNotes.push({
+          id: `note-${mappedCopy.id}`,
+          copyId: mappedCopy.id,
+          inventoryNo: mappedCopy.inventoryNo,
+          editionLabel: editionLabel || undefined,
+          note,
+        });
+      }
+    }
+  }
+
+  const year = dto.first_release_year ?? undefined;
+  const decade = year !== undefined ? `${Math.floor(year / 10) * 10}s` : undefined;
+  const primaryRel = releaseEntries[0];
+  const primaryFacts: PopReleaseFact[] = [];
+  if (primaryRel) {
+    if (primaryRel.label) primaryFacts.push({ key: "label", label: "首版厂牌", value: primaryRel.label });
+    if (year !== undefined) primaryFacts.push({ key: "year", label: "发行年份", value: String(year) });
+    if (primaryRel.catalogNo) primaryFacts.push({ key: "catalogNo", label: "目录编号", value: primaryRel.catalogNo });
+    if (primaryRel.country) primaryFacts.push({ key: "country", label: "发行地区", value: primaryRel.country });
+    if (primaryRel.barcode) primaryFacts.push({ key: "barcode", label: "条形码", value: primaryRel.barcode });
+    if (primaryRel.editionDetail) primaryFacts.push({ key: "editionDetail", label: "版本说明", value: primaryRel.editionDetail });
+  }
+
+  const isPendingOnly =
+    releaseEntries.length > 0 &&
+    releaseEntries.every((r) => r.status === "pending_confirmation");
+
+  return {
+    id: dto.id,
+    workId,
+    title: dto.title,
+    artist: dto.artist_display || "",
+    artistId: dto.primary_artist_id || undefined,
+    year,
+    decade,
+    latestAddedAt,
+    coverUrl: dto.cover_url || undefined,
+    dominantRgb: parseDominantRgb(dto.dominant_rgb),
+    lastViewedAt: dto.last_viewed_at || undefined,
+    vinylAvailable: dto.vinyl_available,
+    releaseType: dto.release_type || undefined,
+    mergedFormats: computeMergedFormats(copies),
+    playbackStatus: rollupPlaybackStatus(copies),
+    backupStatus: rollupBackupStatus(copies),
+    tracks,
+    copies,
+    personalNotes,
+    releaseArchive: {
+      tier: dto.archive?.tier ?? "minimal",
+      isPendingOnly,
+      linerNotes: cleanString(dto.archive?.liner_notes),
+      primaryFacts: dto.archive?.tier === "minimal" ? [] : primaryFacts,
+      credits: (dto.archive?.credits ?? []).map((c) => ({
+        role: c.role,
+        name: c.value,
+      })),
+      releases: releaseEntries,
+    },
+  };
+}
+
+export function adaptApiPopArtistToCertification(
+  dto: ApiPopArtist,
+  albums: PopAlbum[]
+): PopArtistCertification {
+  const displayName = dto.display_name || dto.canonical_name;
+  const studioEntries: PopDiscogEntry[] = [];
+  const otherOwnedAlbums: PopAlbum[] = [];
+
+  for (const w of dto.works ?? []) {
+    const matched = albums.find(
+      (a) => a.workId === w.work_id || a.id === w.work_id
+    );
+    if (w.release_type === "studio") {
+      studioEntries.push({
+        title: w.title,
+        year: w.first_release_year ?? undefined,
+        albumType: "studio",
+        owned: w.owned,
+        albumId: matched?.id ?? (w.owned ? w.work_id : undefined),
+        vinylAvailable: w.vinyl_available,
+      });
+    } else if (matched) {
+      otherOwnedAlbums.push(matched);
+    }
+  }
+
+  // Also include wishlist items as unowned studio entries if not already present.
+  const existingTitles = new Set(
+    studioEntries.map((e) => e.title.trim().toLowerCase())
+  );
+  for (const wl of dto.wishlist ?? []) {
+    if (wl.release_type !== "studio") continue;
+    const key = wl.work_title.trim().toLowerCase();
+    if (existingTitles.has(key)) continue;
+    existingTitles.add(key);
+    studioEntries.push({
+      title: wl.work_title,
+      year: wl.release_year ?? undefined,
+      albumType: "studio",
+      owned: false,
+      vinylAvailable: true,
+    });
+  }
+
+  const hasCatalog =
+    dto.badges.studio_total > 0 || dto.studio_total_override !== null;
+
+  return {
+    artist: displayName,
+    artistId: dto.artist_id,
+    heroImageUrl: dto.hero_image_url || undefined,
+    bioShort: dto.bio_short || undefined,
+    hasDiscographyCatalog: hasCatalog,
+    ownedStudioCount: dto.badges.studio_owned,
+    totalStudioCount: hasCatalog ? dto.badges.studio_total : null,
+    studioComplete: dto.badges.studio_complete,
+    vinylComplete: dto.badges.vinyl_complete,
+    losslessVerified: dto.badges.lossless_verified,
+    celebratedStudioAt: dto.celebrated_studio_at,
+    celebratedVinylAt: dto.celebrated_vinyl_at,
+    celebratedLosslessAt: dto.celebrated_lossless_at,
+    wishlistItems: dto.wishlist ?? [],
+    studioEntries,
+    otherOwnedAlbums,
+  };
+}
+
+export function buildTodayFeedFromApi(
+  today: ApiPopTodayResponse,
+  albums: PopAlbum[],
+  clearedDustIds: Record<string, boolean> = {}
+): PopTodayEntry[] {
+  if (albums.length === 0) return [];
+  const byWork = new Map<string, PopAlbum>();
+  for (const a of albums) {
+    byWork.set(a.id, a);
+    byWork.set(a.workId, a);
+  }
+  const entries: PopTodayEntry[] = [];
+  const used = new Set<string>();
+
+  for (const item of today.on_this_day ?? []) {
+    const alb = byWork.get(item.work_id);
+    if (!alb || used.has(alb.id)) continue;
+    used.add(alb.id);
+    entries.push({
+      album: alb,
+      editorial: {
+        type: "on_this_day",
+        badgeLabel: item.match_precision === "day" ? "历史上的今天" : "本月发行纪念",
+        headline: `${item.release_year} 年发行 · ${item.first_release_date}`,
+      },
+    });
+  }
+
+  for (const item of today.set_completed ?? []) {
+    const alb = albums.find(
+      (a) =>
+        !used.has(a.id) &&
+        (a.artistId === item.artist_id || a.artist === item.artist_name)
+    );
+    if (!alb) continue;
+    used.add(alb.id);
+    const badgeLabel =
+      item.badge === "vinyl"
+        ? "黑胶全集达成"
+        : item.badge === "lossless"
+          ? "数字无损全校验"
+          : "艺人全集已达成";
+    entries.push({
+      album: alb,
+      editorial: {
+        type: "set_completed",
+        badgeLabel,
+        headline: `${item.artist_name} · ${badgeLabel}`,
+      },
+    });
+  }
+
+  for (const item of today.long_unplayed ?? []) {
+    const alb = byWork.get(item.work_id);
+    if (!alb || used.has(alb.id) || clearedDustIds[alb.id]) continue;
+    used.add(alb.id);
+    entries.push({
+      album: alb,
+      editorial: {
+        type: "long_unplayed",
+        badgeLabel: "尘封许久",
+        headline: `${item.days_unviewed} 天未翻牌`,
+        unplayedDays: item.days_unviewed,
+      },
+    });
+  }
+
+  if (entries.length === 0) {
+    return albums.map((album) => ({ album }));
+  }
+  return entries;
+}
+
+export type PopGalleryBundle = {
+  albums: PopAlbum[];
+  today: ApiPopTodayResponse | null;
+  artists: Record<string, PopArtistCertification> | null;
+  usedLivePopApi: boolean;
+};
+
+export async function loadPopGalleryBundle(
+  mode: DatasetMode = "standard",
+  dataSource?: DataSourceMode,
+  api?: {
+    fetchPopAlbums: () => Promise<ApiPopAlbumsResponse>;
+    fetchPopToday: () => Promise<ApiPopTodayResponse>;
+    fetchPopArtists: () => Promise<ApiPopArtistsResponse>;
+  }
+): Promise<PopGalleryBundle> {
+  const effectiveSource = dataSource ?? collectionApi.getDataSource();
+  if (effectiveSource !== "live") {
+    const albums = await loadPopAlbums(mode, effectiveSource);
+    return { albums, today: null, artists: null, usedLivePopApi: false };
+  }
+
+  const client = api ?? popGalleryApi;
+  try {
+    const albumsRes = await client.fetchPopAlbums();
+    const albums = (albumsRes.albums ?? []).map(adaptApiPopAlbumToPopAlbum);
+
+    const [todayRes, artistsRes] = await Promise.allSettled([
+      client.fetchPopToday(),
+      client.fetchPopArtists(),
+    ]);
+
+    const today = todayRes.status === "fulfilled" ? todayRes.value : null;
+    let artists: Record<string, PopArtistCertification> | null = null;
+    if (artistsRes.status === "fulfilled") {
+      artists = {};
+      for (const dto of artistsRes.value.artists ?? []) {
+        const cert = adaptApiPopArtistToCertification(dto, albums);
+        artists[cert.artist] = cert;
+        artists[dto.canonical_name] = cert;
+      }
+    }
+
+    return { albums, today, artists, usedLivePopApi: true };
+  } catch (err) {
+    // Only fall back to legacy /api/v1/copies aggregation when the server lacks /api/v1/pop/albums (404).
+    if (err instanceof PopApiHttpError && err.status === 404) {
+      const views = await collectionApi.listCopies(mode);
+      return {
+        albums: adaptCopiesToPopAlbums(views, { dataSource: effectiveSource }),
+        today: null,
+        artists: null,
+        usedLivePopApi: false,
+      };
+    }
+    throw err;
+  }
+}
+
+const SYNTHETIC_DEMO_LYRICS: Record<string, ApiPopTrackLyrics> = {
+  "r-somethin-bn:1:1": {
+    id: "demo-lyr-1",
+    release_id: "r-somethin-bn",
+    disc_number: 1,
+    track_number: 1,
+    track_title: "Autumn Leaves",
+    plain_text: [
+      "（合成演示歌词）",
+      "The falling leaves drift by the window",
+      "The autumn leaves of red and gold",
+      "",
+      "I see your lips, the summer kisses",
+      "The sunburned hands I used to hold",
+      "",
+      "Since you went away the days grow long",
+      "And soon I'll hear old winter's song",
+    ].join("\n"),
+    source: "manual",
+    updated_at: "2026-12-29T00:00:00Z",
+  },
+  "r-somethin-bn:1:5": {
+    id: "demo-lyr-2",
+    release_id: "r-somethin-bn",
+    disc_number: 1,
+    track_number: 5,
+    track_title: "Dancing in the Dark",
+    synced_lrc: [
+      "[ti:Dancing in the Dark]",
+      "[ar:Cannonball Adderley]",
+      "[00:00.00]（合成演示 LRC · 自动剥离时间标签）",
+      "[00:12.40]Dancing in the dark till the tune ends",
+      "[00:24.80]We're dancing in the dark and it soon ends",
+      "[00:38.10]We're waltzing in the wonder of why we're here",
+      "[00:52.00]Time hurries by, we're here and we're gone",
+    ].join("\n"),
+    source: "lrclib",
+    updated_at: "2026-12-29T00:00:00Z",
+  },
+  "r-undercurrent-dig:1:1": {
+    id: "demo-lyr-3",
+    release_id: "r-undercurrent-dig",
+    disc_number: 1,
+    track_number: 1,
+    track_title: "My Funny Valentine",
+    plain_text: [
+      "（合成演示歌词）",
+      "My funny valentine, sweet comic valentine",
+      "You make me smile with my heart",
+      "",
+      "Stay, little valentine, stay",
+      "Each day is Valentine's day",
+    ].join("\n"),
+    source: "manual",
+    updated_at: "2026-12-29T00:00:00Z",
+  },
+  "r-undercurrent-dig:1:2": {
+    id: "demo-lyr-4",
+    release_id: "r-undercurrent-dig",
+    disc_number: 1,
+    track_number: 2,
+    track_title: "I Hear a Rhapsody",
+    synced_lrc: [
+      "[00:00.00]（合成演示 LRC · 自动剥离时间标签）",
+      "[00:15.20]And when I hear you call",
+      "[00:28.50]Softly, my sweet, I hear a rhapsody",
+    ].join("\n"),
+    source: "lrclib",
+    updated_at: "2026-12-29T00:00:00Z",
+  },
+};
+
+function annotateSyntheticLyrics(albums: PopAlbum[]): PopAlbum[] {
+  return albums.map((alb) => {
+    const primaryReleaseId = alb.copies[0]?.releaseId;
+    if (!primaryReleaseId) return alb;
+    const tracks = alb.tracks.map((t) => {
+      const disc = t.disc ?? 1;
+      const key = `${primaryReleaseId}:${disc}:${t.no}`;
+      if (SYNTHETIC_DEMO_LYRICS[key]) {
+        return { ...t, disc, releaseId: primaryReleaseId, hasLyrics: true };
+      }
+      return t;
+    });
+    return { ...alb, tracks };
+  });
+}
+
+export function getSyntheticTrackLyrics(
+  releaseId: string,
+  disc: number,
+  track: number
+): ApiPopTrackLyrics | null {
+  return SYNTHETIC_DEMO_LYRICS[`${releaseId}:${disc}:${track}`] ?? null;
 }
 
 // --- 封面主色提取与内存缓存（低饱和暗色氛围光，零重复像素计算） ---

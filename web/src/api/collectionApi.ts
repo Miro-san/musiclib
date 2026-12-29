@@ -666,6 +666,7 @@ export function createCollectionApi(deps?: {
           backendMeta = {
             mode: "live",
             readonly: Boolean(meta.readonly),
+            gallery_writable: Boolean(meta.gallery_writable),
             app: meta.app ?? "MusicLib",
             version: meta.version ?? "dev",
             schema_version: meta.schema_version,

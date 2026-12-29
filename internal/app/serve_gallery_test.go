@@ -578,3 +578,122 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 		t.Fatalf("GET cover missing = %d, want 404", rec.Code)
 	}
 }
+
+func TestServeGalleryArtistHeroImage(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "hero.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ledger := NewLedgerService(db)
+	assets := NewAssetService(db)
+	gStore := storage.NewGalleryStore(db)
+
+	artOK, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Hero Artist"})
+	if err != nil {
+		t.Fatalf("CreateArtist ok: %v", err)
+	}
+	artBad, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Traversal Artist"})
+	if err != nil {
+		t.Fatalf("CreateArtist bad: %v", err)
+	}
+	artSym, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Symlink Artist"})
+	if err != nil {
+		t.Fatalf("CreateArtist sym: %v", err)
+	}
+	artEmpty, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Empty Hero"})
+	if err != nil {
+		t.Fatalf("CreateArtist empty: %v", err)
+	}
+
+	coverDir := t.TempDir()
+	outsideDir := t.TempDir()
+	// Minimal valid PNG header so http.DetectContentType returns image/png.
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R'}
+	if err := os.WriteFile(filepath.Join(coverDir, "hero-ok.png"), pngBytes, 0o600); err != nil {
+		t.Fatalf("write hero png: %v", err)
+	}
+	outsideFile := filepath.Join(outsideDir, "secret.png")
+	if err := os.WriteFile(outsideFile, pngBytes, 0o600); err != nil {
+		t.Fatalf("write outside png: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(coverDir, "hero-link.png")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	for _, p := range []storage.GalleryArtistProfileRow{
+		{ArtistID: artOK.Value.ID, HeroImageRelPath: "hero-ok.png"},
+		{ArtistID: artBad.Value.ID, HeroImageRelPath: "../secret.png"},
+		{ArtistID: artSym.Value.ID, HeroImageRelPath: "hero-link.png"},
+		{ArtistID: artEmpty.Value.ID, HeroImageRelPath: ""},
+	} {
+		if _, err := gStore.UpsertArtistProfile(ctx, p); err != nil {
+			t.Fatalf("UpsertArtistProfile %s: %v", p.ArtistID, err)
+		}
+	}
+
+	handler := NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
+		AppVersion: "test",
+		CoverDir:   coverDir,
+	})
+
+	// PopArtistDTO.HeroImageURL returns API route when set, empty string when unset.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/artists/"+artOK.Value.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET artist ok = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var dtoOK PopArtistDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &dtoOK)
+	wantURL := "/api/v1/gallery/artists/" + artOK.Value.ID + "/hero"
+	if dtoOK.HeroImageURL != wantURL {
+		t.Fatalf("HeroImageURL = %q, want %q", dtoOK.HeroImageURL, wantURL)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/artists/"+artEmpty.Value.ID, nil))
+	var dtoEmpty PopArtistDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &dtoEmpty)
+	if dtoEmpty.HeroImageURL != "" {
+		t.Fatalf("expected empty HeroImageURL, got %q", dtoEmpty.HeroImageURL)
+	}
+
+	// Valid hero route returns 200 with detected Content-Type and Cache-Control.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, wantURL, nil))
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("GET hero ok = %d len=%d", rec.Code, rec.Body.Len())
+	}
+	if rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("Cache-Control") != "public, max-age=86400" {
+		t.Fatalf("unexpected hero headers: %+v", rec.Header())
+	}
+
+	// Traversal & escaping symlink return 403.
+	for _, badID := range []string{artBad.Value.ID, artSym.Value.ID} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/gallery/artists/"+badID+"/hero", nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("GET hero %s = %d body=%s, want 403", badID, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Empty path or missing profile returns 404.
+	for _, missID := range []string{artEmpty.Value.ID, "no-such-artist"} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/gallery/artists/"+missID+"/hero", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET hero %s = %d, want 404", missID, rec.Code)
+		}
+	}
+
+	// Unconfigured CoverDir returns 404.
+	noCoverHandler := NewReadOnlyAPIHandler(ledger, assets, ServeOptions{AppVersion: "test"})
+	rec = httptest.NewRecorder()
+	noCoverHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, wantURL, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET hero without cover dir = %d, want 404", rec.Code)
+	}
+}

@@ -668,6 +668,62 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 	})
 
+	mux.HandleFunc("/api/v1/gallery/artists/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/gallery/artists/")
+		if !strings.HasSuffix(rest, "/hero") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist asset not found", "")
+			return
+		}
+		artistID := strings.TrimSpace(strings.TrimSuffix(rest, "/hero"))
+		if artistID == "" || strings.Contains(artistID, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist asset not found", "")
+			return
+		}
+		coverDir := strings.TrimSpace(opts.CoverDir)
+		if coverDir == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover directory is not configured", "")
+			return
+		}
+		prof, err := gallerySvc.GetArtistProfile(r.Context(), artistID)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+			return
+		}
+		if err != nil {
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		if strings.TrimSpace(prof.HeroImageRelPath) == "" {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+			return
+		}
+		fullPath, code, msg := resolveSafeCoverPath(coverDir, prof.HeroImageRelPath)
+		if code != 0 {
+			errCode := "NOT_FOUND"
+			if code == http.StatusForbidden {
+				errCode = "FORBIDDEN"
+			}
+			writeHTTPError(w, code, errCode, msg, "")
+			return
+		}
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		w.Header().Set("Content-Type", http.DetectContentType(data))
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+	})
+
 	// --- Opt-in lightweight gallery_* write endpoints (--gallery-state only) ---
 
 	mux.HandleFunc("/api/v1/pop/views", func(w http.ResponseWriter, r *http.Request) {

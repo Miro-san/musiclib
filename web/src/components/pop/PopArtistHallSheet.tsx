@@ -233,7 +233,15 @@ export function PopArtistHallSheet({
                         active.artist,
                         entry.title
                       );
-                      const wished = Boolean(wishlist[wishKey]);
+                      const wished =
+                        Boolean(wishlist[wishKey]) ||
+                        Boolean(
+                          activeCert.wishlistItems?.some(
+                            (wl) =>
+                              wl.work_title.trim().toLowerCase() ===
+                              entry.title.trim().toLowerCase()
+                          )
+                        );
 
                       if (entry.owned) {
                         return (
