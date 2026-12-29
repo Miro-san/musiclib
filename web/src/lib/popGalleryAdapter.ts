@@ -161,6 +161,45 @@ export type PopArtistBucket = {
   count: number;
 };
 
+export type PopTodayCardType =
+  | "on_this_day"
+  | "set_completed"
+  | "long_unplayed";
+
+export type PopTodayCardMeta = {
+  type: PopTodayCardType;
+  badgeLabel: string;
+  headline: string;
+  unplayedDays?: number;
+};
+
+export type PopTodayEntry = {
+  album: PopAlbum;
+  editorial?: PopTodayCardMeta;
+};
+
+export type PopDiscogAlbumType = "studio" | "live" | "compilation" | "single";
+
+export type PopDiscogEntry = {
+  title: string;
+  year?: number;
+  albumType: PopDiscogAlbumType;
+  owned: boolean;
+  albumId?: string;
+};
+
+export type PopArtistCertification = {
+  artist: string;
+  hasDiscographyCatalog: boolean;
+  ownedStudioCount: number;
+  totalStudioCount: number | null;
+  studioComplete: boolean;
+  vinylComplete: boolean;
+  losslessVerified: boolean;
+  studioEntries: PopDiscogEntry[];
+  otherOwnedAlbums: PopAlbum[];
+};
+
 export type PopArtistLetterGroup = {
   letter: string;
   artists: PopArtistBucket[];
@@ -907,12 +946,422 @@ export function getPopStageAlbums(
   return filterPopAlbumsByQuery(ordered, searchQuery);
 }
 
+// --- PR 3: 合成演示补充、艺人录音室全集铭牌、防重复庆祝守卫与今日策展流 ---
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const SYNTHETIC_DEFAULT_DUSTY_ALBUM_ID = "w-somethin";
+const SYNTHETIC_DEFAULT_DUSTY_DAYS = 182;
+
+function createSyntheticSomethinElseAlbum(): PopAlbum {
+  return {
+    id: "w-somethin",
+    workId: "w-somethin",
+    title: "Somethin' Else",
+    artist: "Cannonball Adderley",
+    year: 1958,
+    decade: "1950s",
+    latestAddedAt: "2026-06-30",
+    coverUrl: "/covers/somethin.jpg",
+    mergedFormats: [
+      {
+        format: "Vinyl",
+        count: 1,
+        label: "Vinyl",
+        firstCopyId: "c-pop-somethin-demo",
+      },
+    ],
+    playbackStatus: "playable",
+    backupStatus: "backed_up",
+    tracks: [
+      { no: 1, title: "Autumn Leaves", duration: "11:01" },
+      { no: 2, title: "Love for Sale", duration: "7:06" },
+      { no: 3, title: "Somethin' Else", duration: "8:15" },
+      { no: 4, title: "One for Daddy-O", duration: "8:26" },
+      { no: 5, title: "Dancing in the Dark", duration: "4:07" },
+    ],
+    copies: [
+      {
+        id: "c-pop-somethin-demo",
+        releaseId: "r-somethin-bn",
+        inventoryNo: "ML-DEMO",
+        kind: "physical",
+        formatCategory: "Vinyl",
+        rawFormat: "LP",
+        editionLabel: "Blue Note Classic Vinyl Series",
+        label: "Blue Note",
+        catalogNo: "BLP 1595",
+        country: "美国",
+        releaseYear: 1958,
+        releaseStatus: "confirmed",
+        locationText: "客厅爵士柜 B #2",
+        conditionText: "盘面 NM · 封套 NM",
+        acquiredAt: "2026-06-30",
+        source: "流行馆合成演示样本",
+        note: "合成演示样本：点击艺人名可在殿堂中补齐最后一张录音室专辑以体验集齐庆祝。",
+        playbackStatus: "playable",
+        playbackDetailText: "已校验可播放",
+        backupStatus: "backed_up",
+        backupDetailText: "已双位置验证备份",
+        digitalCodec: "FLAC 24/192",
+      },
+    ],
+    personalNotes: [
+      {
+        id: "note-somethin-demo",
+        copyId: "c-pop-somethin-demo",
+        inventoryNo: "ML-DEMO",
+        editionLabel: "Blue Note Classic Vinyl Series",
+        note: "《Autumn Leaves》开场号角在深夜里格外克制。",
+      },
+    ],
+    releaseArchive: {
+      tier: "credits",
+      isPendingOnly: false,
+      primaryFacts: [
+        { key: "label", label: "首版厂牌", value: "Blue Note" },
+        { key: "year", label: "发行年份", value: "1958" },
+        { key: "catalogNo", label: "目录编号", value: "BLP 1595" },
+        { key: "country", label: "发行地区", value: "美国" },
+      ],
+      credits: [],
+      releases: [
+        {
+          id: "r-somethin-bn",
+          format: "LP",
+          label: "Blue Note",
+          catalogNo: "BLP 1595",
+          country: "美国",
+          releaseYear: 1958,
+          status: "confirmed",
+        },
+      ],
+    },
+  };
+}
+
+const SYNTHETIC_DISCOGRAPHY: Record<string, PopDiscogEntry[]> = {
+  "Bill Evans & Jim Hall": [
+    {
+      title: "Undercurrent",
+      year: 1962,
+      albumType: "studio",
+      owned: true,
+      albumId: "w-undercurrent",
+    },
+    {
+      title: "Intermodulation",
+      year: 1966,
+      albumType: "studio",
+      owned: true,
+      albumId: "w-undercurrent",
+    },
+    {
+      title: "Live in Concert (Demo Excluded)",
+      year: 1964,
+      albumType: "live",
+      owned: false,
+    },
+  ],
+  "Cannonball Adderley": [
+    {
+      title: "Somethin' Else",
+      year: 1958,
+      albumType: "studio",
+      owned: true,
+      albumId: "w-somethin",
+    },
+    {
+      title: "Know What I Mean?",
+      year: 1961,
+      albumType: "studio",
+      owned: false,
+    },
+    {
+      title: "Greatest Hits (Excluded)",
+      year: 1968,
+      albumType: "compilation",
+      owned: false,
+    },
+  ],
+  "Miles Davis": [
+    { title: "Milestones", year: 1958, albumType: "studio", owned: false },
+    {
+      title: "Kind of Blue",
+      year: 1959,
+      albumType: "studio",
+      owned: true,
+      albumId: "w-kob",
+    },
+    { title: "In a Silent Way", year: 1969, albumType: "studio", owned: false },
+  ],
+  "本田竹広 Trio": [
+    { title: "This Is Honda", year: 1972, albumType: "studio", owned: false },
+    {
+      title: "Live at Pit Inn 1979",
+      year: 1979,
+      albumType: "live",
+      owned: true,
+      albumId: "w-pitinn",
+    },
+  ],
+};
+
+export function getSyntheticArtistDiscography(
+  artist: string
+): PopDiscogEntry[] | undefined {
+  const entries = SYNTHETIC_DISCOGRAPHY[artist];
+  return entries ? entries.map((e) => ({ ...e })) : undefined;
+}
+
+/**
+ * 评估艺人收藏认证铭牌（仅统计录音室专辑，剔除精选集/单曲/现场）：
+ * - studioComplete: 仅在存在录音室总目且全部集齐时为 true
+ * - vinylComplete: 仅在录音室全集达成且该艺人名下每张在藏专辑均含 Vinyl 介质时为 true
+ * - losslessVerified: 该艺人名下全部在藏专辑的 playbackStatus 均为 playable 时为 true
+ * live 模式下若无外部总目（catalogOverride），不伪造 totalStudioCount / studioComplete / vinylComplete。
+ */
+export function evaluateArtistCertification(
+  artist: string,
+  albums: PopAlbum[],
+  options: {
+    dataSource: DataSourceMode;
+    catalogOverride?: PopDiscogEntry[];
+    syntheticCompleted?: Record<string, boolean>;
+  }
+): PopArtistCertification {
+  const artistAlbums = albums.filter((a) => a.artist === artist);
+  const losslessVerified =
+    artistAlbums.length > 0 &&
+    artistAlbums.every((a) => a.playbackStatus === "playable");
+
+  const rawCatalog =
+    options.catalogOverride ??
+    (options.dataSource === "synthetic"
+      ? getSyntheticArtistDiscography(artist)
+      : undefined);
+
+  if (!rawCatalog) {
+    return {
+      artist,
+      hasDiscographyCatalog: false,
+      ownedStudioCount: artistAlbums.length,
+      totalStudioCount: null,
+      studioComplete: false,
+      vinylComplete: false,
+      losslessVerified,
+      studioEntries: [],
+      otherOwnedAlbums: artistAlbums,
+    };
+  }
+
+  const completedMap = options.syntheticCompleted ?? {};
+  const ownedTitleSet = new Set(
+    artistAlbums.map((a) => a.title.trim().toLowerCase())
+  );
+
+  const studioEntries: PopDiscogEntry[] = rawCatalog
+    .filter((entry) => entry.albumType === "studio")
+    .map((entry) => {
+      const matchedAlbum = artistAlbums.find(
+        (a) => a.title.trim().toLowerCase() === entry.title.trim().toLowerCase()
+      );
+      const isCompletedManually = Boolean(
+        completedMap[`${artist}::${entry.title}`]
+      );
+      const owned =
+        entry.owned ||
+        isCompletedManually ||
+        ownedTitleSet.has(entry.title.trim().toLowerCase());
+      return {
+        ...entry,
+        owned,
+        albumId: entry.albumId ?? matchedAlbum?.id,
+      };
+    });
+
+  const studioTitleSet = new Set(
+    studioEntries.map((e) => e.title.trim().toLowerCase())
+  );
+  const otherOwnedAlbums = artistAlbums.filter(
+    (a) => !studioTitleSet.has(a.title.trim().toLowerCase())
+  );
+
+  const totalStudioCount = studioEntries.length;
+  const ownedStudioCount = studioEntries.filter((e) => e.owned).length;
+  const studioComplete =
+    totalStudioCount > 0 && ownedStudioCount >= totalStudioCount;
+  const vinylComplete =
+    studioComplete &&
+    artistAlbums.length > 0 &&
+    artistAlbums.every((a) =>
+      a.mergedFormats.some((f) => f.format === "Vinyl")
+    );
+
+  return {
+    artist,
+    hasDiscographyCatalog: true,
+    ownedStudioCount,
+    totalStudioCount,
+    studioComplete,
+    vinylComplete,
+    losslessVerified,
+    studioEntries,
+    otherOwnedAlbums,
+  };
+}
+
+/**
+ * 集齐庆祝防重复触发幂等守卫：
+ * 仅在首次从未集齐 -> 已集齐，且 celebratedAt 为空时返回 true。
+ */
+export function shouldTriggerArtistCelebration(params: {
+  wasStudioComplete: boolean;
+  isStudioComplete: boolean;
+  celebratedAt?: string | null;
+}): boolean {
+  if (params.wasStudioComplete || !params.isStudioComplete) return false;
+  return !params.celebratedAt || params.celebratedAt.trim().length === 0;
+}
+
+/**
+ * 构建「今日策展流（Today）」：
+ * 1) 历史上的今天 / 本月（On This Day / This Month）
+ * 2) 刚补齐的艺人全集（Set Completed）
+ * 3) 尘封许久的老唱片（Long Unplayed）
+ * 若 live 模式下暂无可策展条目，优雅降级为全部流行馆唱片（无空壳）。
+ */
+export function buildTodayFeed(
+  albums: PopAlbum[],
+  options: {
+    dataSource: DataSourceMode;
+    now?: Date;
+    lastViewedMap?: Record<string, string>;
+    artistCerts: Record<string, PopArtistCertification>;
+    clearedDustIds?: Record<string, boolean>;
+  }
+): PopTodayEntry[] {
+  if (albums.length === 0) return [];
+
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
+  const nowYear = now.getFullYear();
+  const lastViewedMap = options.lastViewedMap ?? {};
+  const clearedDustIds = options.clearedDustIds ?? {};
+
+  const entries: PopTodayEntry[] = [];
+  const usedIds = new Set<string>();
+
+  // 1) 历史上的今天 / 周年纪念
+  if (options.dataSource === "synthetic") {
+    const kob = albums.find((a) => a.id === "w-kob");
+    if (kob) {
+      usedIds.add(kob.id);
+      entries.push({
+        album: kob,
+        editorial: {
+          type: "on_this_day",
+          badgeLabel: "历史上的今天",
+          headline: "1959 年哥伦比亚 30 街教堂录音棚，调式爵士的呼吸坐标",
+        },
+      });
+    }
+  } else {
+    const milestone = albums.find((a) => {
+      if (a.year === undefined) return false;
+      const age = nowYear - a.year;
+      return age > 0 && age % 5 === 0;
+    });
+    if (milestone && milestone.year !== undefined) {
+      const age = nowYear - milestone.year;
+      usedIds.add(milestone.id);
+      entries.push({
+        album: milestone,
+        editorial: {
+          type: "on_this_day",
+          badgeLabel: "发行周年",
+          headline: `${milestone.year} 年发行 · 距今 ${age} 周年`,
+        },
+      });
+    }
+  }
+
+  // 2) 刚补齐的艺人全集
+  const completedAlbum = albums.find((a) => {
+    if (usedIds.has(a.id)) return false;
+    return Boolean(options.artistCerts[a.artist]?.studioComplete);
+  });
+  if (completedAlbum) {
+    usedIds.add(completedAlbum.id);
+    entries.push({
+      album: completedAlbum,
+      editorial: {
+        type: "set_completed",
+        badgeLabel: "艺人全集已达成",
+        headline: `${completedAlbum.artist} 录音室全集已集齐`,
+      },
+    });
+  }
+
+  // 3) 尘封许久的老唱片（>= 30 天未翻牌；synthetic 模式默认预置 1 张 182 天）
+  let dustyCandidate: { album: PopAlbum; days: number } | null = null;
+  for (const alb of albums) {
+    if (usedIds.has(alb.id) || clearedDustIds[alb.id]) continue;
+    const rawDate = lastViewedMap[alb.id];
+    let days: number | null = null;
+    if (rawDate) {
+      const parsed = Date.parse(rawDate);
+      if (Number.isFinite(parsed)) {
+        days = Math.floor((nowMs - parsed) / MS_PER_DAY);
+      }
+    } else if (
+      options.dataSource === "synthetic" &&
+      alb.id === SYNTHETIC_DEFAULT_DUSTY_ALBUM_ID
+    ) {
+      days = SYNTHETIC_DEFAULT_DUSTY_DAYS;
+    }
+
+    if (days !== null && days >= 30) {
+      if (!dustyCandidate || days > dustyCandidate.days) {
+        dustyCandidate = { album: alb, days };
+      }
+    }
+  }
+
+  if (dustyCandidate) {
+    usedIds.add(dustyCandidate.album.id);
+    entries.push({
+      album: dustyCandidate.album,
+      editorial: {
+        type: "long_unplayed",
+        badgeLabel: "尘封许久",
+        headline: `${dustyCandidate.days} 天未翻牌`,
+        unplayedDays: dustyCandidate.days,
+      },
+    });
+  }
+
+  // 优雅降级：若没有任何策展条目命中，返回全部流行馆唱片（无空壳）
+  if (entries.length === 0) {
+    return albums.map((album) => ({ album }));
+  }
+
+  return entries;
+}
+
 export async function loadPopAlbums(
   mode: DatasetMode = "standard",
   dataSource?: DataSourceMode
 ): Promise<PopAlbum[]> {
+  const effectiveSource = dataSource ?? collectionApi.getDataSource();
   const views = await collectionApi.listCopies(mode);
-  return adaptCopiesToPopAlbums(views, { dataSource });
+  const albums = adaptCopiesToPopAlbums(views, { dataSource: effectiveSource });
+  if (
+    effectiveSource === "synthetic" &&
+    !albums.some((a) => a.id === "w-somethin")
+  ) {
+    albums.push(createSyntheticSomethinElseAlbum());
+  }
+  return albums;
 }
 
 // --- 封面主色提取与内存缓存（低饱和暗色氛围光，零重复像素计算） ---

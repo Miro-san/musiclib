@@ -824,6 +824,344 @@
   font-weight: 600;
 }
 
+/* 今日策展杂志感顶部条 */
+.pop-editorial-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-height: 44px;
+}
+
+.pop-editorial-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--pop-text-2);
+}
+
+.pop-editorial-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: var(--pop-text-2);
+}
+
+.pop-editorial-badge.is-gold {
+  color: #dfc28c;
+}
+
+.pop-editorial-badge.is-gold .pop-editorial-dot {
+  background-color: #dfc28c;
+}
+
+.pop-editorial-headline {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--pop-text-2);
+}
+
+/* 暖暗金微光描边（全集已达成卡片） */
+.pop-flip-front.is-gold-aura {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6),
+    0 0 0 1.5px rgba(223, 194, 140, 0.45);
+}
+
+/* 尘封老唱片离屏预模糊雾面（零实时 backdrop-filter） */
+.pop-dust-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  overflow: hidden;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(
+    circle at 50% 42%,
+    rgba(24, 28, 38, 0.72),
+    rgba(10, 12, 17, 0.88)
+  );
+  opacity: 1;
+  transition: opacity 400ms var(--pop-ease-out);
+  cursor: pointer;
+}
+
+.pop-dust-veil.is-clearing {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pop-dust-veil:focus-visible {
+  outline: 2px solid var(--pop-text);
+  outline-offset: -3px;
+}
+
+.pop-dust-mist-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.pop-dust-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.pop-dust-days {
+  font-size: 32px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: #f4f5f8;
+}
+
+.pop-dust-sub {
+  font-size: 12px;
+  font-weight: 500;
+  color: #d6dce8;
+  letter-spacing: 0.04em;
+}
+
+/* 艺人触发按钮（>= 44px 触控高度）与差异化几何铭牌 */
+.pop-artist-btn {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 7px;
+  min-height: 44px;
+  padding: 2px 4px 2px 0;
+  margin: -6px 0;
+  border: none;
+  background: transparent;
+  color: var(--pop-text-2);
+  font-size: 15px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  transition: color 180ms ease, opacity 150ms ease;
+}
+
+.pop-artist-btn.is-studio-complete {
+  color: #dfc28c;
+}
+
+.pop-artist-btn:active {
+  opacity: 0.78;
+}
+
+.pop-artist-btn:focus-visible {
+  outline: 2px solid var(--pop-text);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+.pop-artist-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.pop-badge-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 艺人收藏殿堂（Artist Hall） */
+.pop-artist-hero {
+  position: relative;
+  min-height: 152px;
+  border-radius: 16px;
+  border: 1px solid var(--pop-border);
+  background-color: var(--pop-surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 18px;
+}
+
+.pop-artist-hero.is-complete {
+  border-color: rgba(223, 194, 140, 0.36);
+}
+
+.pop-artist-hero-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center 24%;
+  filter: grayscale(1) contrast(1.16) brightness(0.42);
+  transform: scale(1.05);
+  transition: filter 550ms var(--pop-ease-out);
+}
+
+.pop-artist-hero.is-complete .pop-artist-hero-bg {
+  filter: grayscale(0.7) sepia(0.32) contrast(1.12) brightness(0.46);
+}
+
+.pop-artist-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(18, 20, 26, 0.22) 0%,
+    rgba(18, 20, 26, 0.76) 62%,
+    rgba(18, 20, 26, 0.96) 100%
+  );
+}
+
+.pop-artist-hero.is-complete .pop-artist-hero-scrim {
+  background: linear-gradient(
+    180deg,
+    rgba(223, 194, 140, 0.14) 0%,
+    rgba(18, 20, 26, 0.74) 60%,
+    rgba(18, 20, 26, 0.96) 100%
+  );
+}
+
+.pop-artist-hero.is-sweeping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(223, 194, 140, 0.36) 50%,
+    transparent 80%
+  );
+  animation: popGoldSweep 1100ms var(--pop-ease-out) forwards;
+}
+
+@keyframes popGoldSweep {
+  from {
+    transform: translate3d(-100%, 0, 0);
+  }
+  to {
+    transform: translate3d(120%, 0, 0);
+  }
+}
+
+.pop-artist-hero-content {
+  position: relative;
+  z-index: 2;
+}
+
+.pop-hero-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--pop-border-strong);
+  background-color: rgba(18, 20, 26, 0.72);
+}
+
+.pop-hero-chip.is-gold {
+  color: #dfc28c;
+  border-color: rgba(223, 194, 140, 0.42);
+}
+
+.pop-hero-chip.is-amber {
+  color: #e6be96;
+  border-color: rgba(212, 164, 118, 0.42);
+}
+
+.pop-hero-chip.is-silver {
+  color: #c8d6e8;
+  border-color: rgba(200, 214, 232, 0.4);
+}
+
+.pop-discog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--pop-border);
+  background-color: var(--pop-surface);
+}
+
+.pop-discog-row.is-owned {
+  cursor: pointer;
+  border-color: var(--pop-border-strong);
+  transition: background-color 180ms ease;
+}
+
+.pop-discog-row.is-owned:focus-visible {
+  outline: 2px solid var(--pop-text);
+  outline-offset: 2px;
+}
+
+.pop-hall-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--pop-border-strong);
+  background-color: var(--pop-surface-elevated);
+  color: var(--pop-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  position: relative;
+  transition: transform 150ms var(--pop-ease-out), background-color 180ms ease;
+}
+
+.pop-hall-chip-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px -2px;
+}
+
+.pop-hall-chip-btn:active {
+  transform: scale(0.95);
+}
+
+.pop-hall-chip-btn:focus-visible {
+  outline: 2px solid var(--pop-text);
+  outline-offset: 2px;
+}
+
+.pop-hall-chip-btn.is-wished {
+  color: #cbd5e1;
+  border-color: rgba(203, 213, 225, 0.36);
+}
+
+.pop-hall-chip-btn.is-gold {
+  color: #dfc28c;
+  border-color: rgba(223, 194, 140, 0.45);
+  background-color: rgba(223, 194, 140, 0.12);
+}
+
+/* 集齐庆祝粒子画布 */
+.pop-celebration-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+}
+
 /* 底部专辑信息区 */
 .pop-meta {
   display: flex;
@@ -1283,6 +1621,10 @@
   .pop-hall-enter-btn:hover {
     background-color: rgba(255, 255, 255, 0.09);
   }
+
+  .pop-discog-row.is-owned:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+  }
 }
 
 /* 尊重 prefers-reduced-motion：关闭视差/高光位移/脊柱弹动，3D 翻转与弹层降级为柔和淡入淡出 */
@@ -1399,7 +1741,17 @@
   .pop-back-link:active,
   .pop-zoom-close:active,
   .pop-sound-btn:active,
-  .pop-hall-enter-btn:active {
+  .pop-hall-enter-btn:active,
+  .pop-hall-chip-btn:active {
     transform: none;
+  }
+
+  .pop-artist-hero.is-sweeping::after {
+    animation: none;
+    display: none;
+  }
+
+  .pop-dust-veil {
+    transition: opacity 220ms ease;
   }
 }

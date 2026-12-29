@@ -101,3 +101,52 @@ export function triggerDetent(options?: {
 export function resetDetentThrottle(): void {
   lastDetentAt = -Infinity;
 }
+
+function playCelebrationChord(): void {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return;
+  try {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const startAt = ctx.currentTime + i * 0.075;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, startAt);
+      gain.gain.setValueAtTime(0.045, startAt);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.42);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(startAt);
+      osc.stop(startAt + 0.45);
+    });
+  } catch {
+    // ignore Web Audio failure on constrained devices
+  }
+}
+
+/**
+ * 艺人全集补齐庆祝：三段式节拍震动 + 可选柔和四音和弦。
+ * 开启 prefers-reduced-motion: reduce 时自动跳过。
+ */
+export function triggerCelebration(options?: {
+  soundEnabled?: boolean;
+  reducedMotion?: boolean;
+}): boolean {
+  const reduced = options?.reducedMotion ?? isReducedMotionPreferred();
+  if (reduced) return false;
+
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate([18, 60, 18, 60, 42]);
+    } catch {
+      // ignore unsupported vibration errors
+    }
+  }
+
+  if (options?.soundEnabled) {
+    playCelebrationChord();
+  }
+
+  return true;
+}

@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Disc3 } from "lucide-react";
-import type { PopAlbum, PopFormatCategory } from "../../lib/popGalleryAdapter";
+import { Check, ChevronRight, Disc3 } from "lucide-react";
+import type {
+  PopAlbum,
+  PopArtistCertification,
+  PopFormatCategory,
+  PopTodayCardMeta,
+} from "../../lib/popGalleryAdapter";
+import { PopArtistBadges } from "./PopArtistBadges";
+import { PopDustVeil } from "./PopDustVeil";
 import { useCoverParallax } from "./useCoverParallax";
 
 export type PopAlbumCardProps = {
@@ -8,6 +15,12 @@ export type PopAlbumCardProps = {
   index: number;
   priority: boolean;
   parallaxEnabled: boolean;
+  editorial?: PopTodayCardMeta;
+  artistCert?: PopArtistCertification;
+  dustCleared?: boolean;
+  soundEnabled: boolean;
+  onClearDust?: (albumId: string) => void;
+  onOpenArtist: (artist: string) => void;
   onOpenZoom: (
     album: PopAlbum,
     initialFormat: PopFormatCategory | null,
@@ -30,6 +43,12 @@ export function PopAlbumCard({
   index,
   priority,
   parallaxEnabled,
+  editorial,
+  artistCert,
+  dustCleared = false,
+  soundEnabled,
+  onClearDust,
+  onOpenArtist,
   onOpenZoom,
   onOpenRelease,
   registerSwipeTarget,
@@ -41,8 +60,15 @@ export function PopAlbumCard({
   const tiltRef = useRef<HTMLDivElement | null>(null);
   const sheenRef = useRef<HTMLDivElement | null>(null);
 
+  const isDusty =
+    editorial?.type === "long_unplayed" &&
+    !dustCleared &&
+    editorial.unplayedDays !== undefined;
+  const isGoldCard =
+    editorial?.type === "set_completed" || Boolean(artistCert?.studioComplete);
+
   useCoverParallax({
-    enabled: parallaxEnabled && !flipped,
+    enabled: parallaxEnabled && !flipped && !isDusty,
     tiltRef,
     sheenRef,
   });
@@ -71,6 +97,20 @@ export function PopAlbumCard({
       aria-label={album.artist ? `${album.title} — ${album.artist}` : album.title}
     >
       <div className="pop-slide-inner">
+        {editorial && (
+          <div className="pop-editorial-strip">
+            <div
+              className={`pop-editorial-badge ${
+                editorial.type === "set_completed" ? "is-gold" : ""
+              }`}
+            >
+              <span className="pop-editorial-dot" aria-hidden="true" />
+              <span>{editorial.badgeLabel}</span>
+            </div>
+            <p className="pop-editorial-headline">{editorial.headline}</p>
+          </div>
+        )}
+
         {/* 封面舞台 */}
         <div className="pop-cover-slot">
           <div
@@ -91,7 +131,12 @@ export function PopAlbumCard({
                   onClick={() => setFlipped((prev) => !prev)}
                 >
                   {/* 正面：专辑封面 */}
-                  <div className="pop-flip-face pop-flip-front" ref={coverFaceRef}>
+                  <div
+                    className={`pop-flip-face pop-flip-front ${
+                      isGoldCard ? "is-gold-aura" : ""
+                    }`}
+                    ref={coverFaceRef}
+                  >
                     {showCoverImg ? (
                       <img
                         src={album.coverUrl}
@@ -133,6 +178,15 @@ export function PopAlbumCard({
                       ref={sheenRef}
                       aria-hidden="true"
                     />
+                    {isDusty && onClearDust && editorial.unplayedDays !== undefined && (
+                      <PopDustVeil
+                        albumId={album.id}
+                        coverUrl={showCoverImg ? album.coverUrl : undefined}
+                        days={editorial.unplayedDays}
+                        soundEnabled={soundEnabled}
+                        onCleared={onClearDust}
+                      />
+                    )}
                   </div>
 
                   {/* 背面：曲目表 */}
@@ -193,7 +247,20 @@ export function PopAlbumCard({
           </button>
 
           {album.artist && (
-            <p className="pop-artist-line truncate">{album.artist}</p>
+            <button
+              type="button"
+              className={`pop-artist-btn ${
+                artistCert?.studioComplete ? "is-studio-complete" : ""
+              }`}
+              onClick={() => onOpenArtist(album.artist)}
+            >
+              <span className="truncate">{album.artist}</span>
+              <PopArtistBadges cert={artistCert} />
+              <ChevronRight
+                className="h-3.5 w-3.5 shrink-0 opacity-60"
+                aria-hidden="true"
+              />
+            </button>
           )}
 
           <div className="pop-meta-footer">

@@ -5,10 +5,12 @@ import { collectionApi } from "../src/api/collectionApi.ts";
 import {
   adaptCopiesToPopAlbums,
   buildReleaseArchive,
+  buildTodayFeed,
   clampAmbientRgb,
   clearCoverGlowCache,
   DEFAULT_AMBIENT_RGB,
   deriveCopyDigitalStates,
+  evaluateArtistCertification,
   extractCoverGlowColor,
   filterPopAlbumsByQuery,
   getArtistInitial,
@@ -16,8 +18,10 @@ import {
   getPopStageAlbums,
   groupPopAlbumsByArtistInitial,
   groupPopAlbumsByDecade,
+  loadPopAlbums,
   normalizePopFormat,
   samplePixelsDominantRgb,
+  shouldTriggerArtistCelebration,
   sortPopAlbumsByArtist,
   sortPopAlbumsByDecade,
   sortPopAlbumsByRecent,
@@ -25,8 +29,17 @@ import {
 import {
   DETENT_THROTTLE_MS,
   resetDetentThrottle,
+  triggerCelebration,
   triggerDetent,
 } from "../src/lib/popHaptics.ts";
+import {
+  loadPopPersistence,
+  makeArtistAlbumKey,
+  saveCelebratedArtist,
+  saveLastViewed,
+  saveSyntheticCompleted,
+  saveWishlist,
+} from "../src/lib/popStorage.ts";
 
 function makeView(overrides = {}) {
   return {
@@ -534,4 +547,201 @@ test("triggerDetent enforces >= 35ms throttle and suppresses on reduced motion",
   assert.equal(triggerDetent({ now: 134, reducedMotion: false }), false);
   assert.equal(triggerDetent({ now: 135, reducedMotion: false }), true);
   resetDetentThrottle();
+});
+
+test("evaluateArtistCertification enforces studio-only, vinylComplete, and losslessVerified boundaries", async () => {
+  collectionApi.setDataSource("synthetic");
+  const albums = await loadPopAlbums("standard", "synthetic");
+
+  // Bill Evans & Jim Hall: 2 studio albums owned (live excluded), Digital only, playable
+  const evans = evaluateArtistCertification("Bill Evans & Jim Hall", albums, {
+    dataSource: "synthetic",
+  });
+  assert.equal(evans.hasDiscographyCatalog, true);
+  assert.equal(evans.ownedStudioCount, 2);
+  assert.equal(evans.totalStudioCount, 2);
+  assert.equal(evans.studioComplete, true);
+  assert.equal(evans.vinylComplete, false);
+  assert.equal(evans.losslessVerified, true);
+
+  // Cannonball Adderley: 1/2 studio albums (compilation excluded), Vinyl + playable
+  const cbBefore = evaluateArtistCertification("Cannonball Adderley", albums, {
+    dataSource: "synthetic",
+  });
+  assert.equal(cbBefore.ownedStudioCount, 1);
+  assert.equal(cbBefore.totalStudioCount, 2);
+  assert.equal(cbBefore.studioComplete, false);
+  assert.equal(cbBefore.vinylComplete, false);
+  assert.equal(cbBefore.losslessVerified, true);
+
+  const completedKey = makeArtistAlbumKey(
+    "Cannonball Adderley",
+    "Know What I Mean?"
+  );
+  const cbAfter = evaluateArtistCertification("Cannonball Adderley", albums, {
+    dataSource: "synthetic",
+    syntheticCompleted: { [completedKey]: true },
+  });
+  assert.equal(cbAfter.ownedStudioCount, 2);
+  assert.equal(cbAfter.studioComplete, true);
+  assert.equal(cbAfter.vinylComplete, true);
+  assert.equal(cbAfter.losslessVerified, true);
+
+  // Honda Trio: Live at Pit Inn 1979 is live, so studio owned count stays 0/1
+  const honda = evaluateArtistCertification("本田竹広 Trio", albums, {
+    dataSource: "synthetic",
+  });
+  assert.equal(honda.ownedStudioCount, 0);
+  assert.equal(honda.totalStudioCount, 1);
+  assert.equal(honda.studioComplete, false);
+  assert.equal(honda.otherOwnedAlbums.length, 1);
+  assert.equal(honda.losslessVerified, false);
+});
+
+test("evaluateArtistCertification and buildTodayFeed degrade honestly in live mode", () => {
+  const liveAlbums = adaptCopiesToPopAlbums(
+    [
+      makeView({
+        copy: {
+          id: "live-c1",
+          assetStatus: {
+            digitizationStatus: "archived",
+            backupStatus: "verified_backed_up",
+            consistencyVerified: true,
+            storageIndependence: "distinct_device_unconfirmed",
+            lastVerifiedAt: "2026-12-20T00:00:00Z",
+            playable: true,
+            copyCount: 1,
+            fileSetCount: 2,
+            distinctLocations: 2,
+            verifiedLocations: 2,
+            fileSets: [],
+          },
+        },
+        release: { id: "live-r1", workId: "live-w1", releaseYear: 2023 },
+        work: {
+          id: "live-w1",
+          repertoire: undefined,
+          title: "Recent Live Album",
+          artist: "Miles Davis",
+          year: 2023,
+        },
+      }),
+    ],
+    { dataSource: "live" }
+  );
+
+  // Even if artist name matches synthetic catalog, live mode MUST NOT fabricate totals
+  const liveCert = evaluateArtistCertification("Miles Davis", liveAlbums, {
+    dataSource: "live",
+  });
+  assert.equal(liveCert.hasDiscographyCatalog, false);
+  assert.equal(liveCert.totalStudioCount, null);
+  assert.equal(liveCert.studioComplete, false);
+  assert.equal(liveCert.vinylComplete, false);
+  assert.equal(liveCert.losslessVerified, true);
+
+  // With no matching editorial items, live Today degrades gracefully to all albums
+  const liveFeed = buildTodayFeed(liveAlbums, {
+    dataSource: "live",
+    now: new Date("2026-12-29T00:00:00Z"),
+    artistCerts: { "Miles Davis": liveCert },
+  });
+  assert.equal(liveFeed.length, 1);
+  assert.equal(liveFeed[0].editorial, undefined);
+  assert.equal(liveFeed[0].album.id, "live-w1");
+});
+
+test("buildTodayFeed populates 3 curated cards in synthetic mode and clears long_unplayed once viewed", async () => {
+  collectionApi.setDataSource("synthetic");
+  const albums = await loadPopAlbums("standard", "synthetic");
+  const artistCerts = {};
+  for (const alb of albums) {
+    artistCerts[alb.artist] = evaluateArtistCertification(alb.artist, albums, {
+      dataSource: "synthetic",
+    });
+  }
+
+  const feed = buildTodayFeed(albums, {
+    dataSource: "synthetic",
+    now: new Date("2026-12-29T00:00:00Z"),
+    artistCerts,
+  });
+  assert.deepEqual(
+    feed.map((e) => e.editorial?.type),
+    ["on_this_day", "set_completed", "long_unplayed"]
+  );
+  assert.equal(feed[2].editorial.unplayedDays, 182);
+
+  const clearedFeed = buildTodayFeed(albums, {
+    dataSource: "synthetic",
+    now: new Date("2026-12-29T00:00:00Z"),
+    lastViewedMap: { "w-somethin": "2026-12-28T00:00:00Z" },
+    artistCerts,
+  });
+  assert.deepEqual(
+    clearedFeed.map((e) => e.editorial?.type),
+    ["on_this_day", "set_completed"]
+  );
+});
+
+test("shouldTriggerArtistCelebration is idempotent and triggerCelebration honors reducedMotion", () => {
+  assert.equal(
+    shouldTriggerArtistCelebration({
+      wasStudioComplete: false,
+      isStudioComplete: true,
+      celebratedAt: undefined,
+    }),
+    true
+  );
+  assert.equal(
+    shouldTriggerArtistCelebration({
+      wasStudioComplete: false,
+      isStudioComplete: true,
+      celebratedAt: "2026-12-29T00:00:00Z",
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerArtistCelebration({
+      wasStudioComplete: true,
+      isStudioComplete: true,
+      celebratedAt: undefined,
+    }),
+    false
+  );
+  assert.equal(
+    shouldTriggerArtistCelebration({
+      wasStudioComplete: false,
+      isStudioComplete: false,
+      celebratedAt: undefined,
+    }),
+    false
+  );
+
+  assert.equal(triggerCelebration({ reducedMotion: true }), false);
+  assert.equal(triggerCelebration({ reducedMotion: false }), true);
+});
+
+test("popStorage persists and restores lastViewed, wishlist, syntheticCompleted, and celebrated", () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, v),
+  };
+
+  saveLastViewed({ "w-somethin": "2026-12-29T00:00:00Z" }, mockStorage);
+  saveWishlist({ "Miles Davis::Milestones": true }, mockStorage);
+  saveSyntheticCompleted({ "Cannonball Adderley::Know What I Mean?": true }, mockStorage);
+  saveCelebratedArtist({ "Cannonball Adderley": "2026-12-29T01:00:00Z" }, mockStorage);
+
+  const loaded = loadPopPersistence(mockStorage);
+  assert.deepEqual(loaded.lastViewed, { "w-somethin": "2026-12-29T00:00:00Z" });
+  assert.deepEqual(loaded.wishlist, { "Miles Davis::Milestones": true });
+  assert.deepEqual(loaded.syntheticCompleted, {
+    "Cannonball Adderley::Know What I Mean?": true,
+  });
+  assert.deepEqual(loaded.celebrated, {
+    "Cannonball Adderley": "2026-12-29T01:00:00Z",
+  });
 });

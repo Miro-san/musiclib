@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ChevronLeft } from "lucide-react";
 import {
+  buildTodayFeed,
   DEFAULT_AMBIENT_RGB,
+  evaluateArtistCertification,
   extractCoverGlowColor,
   getArtistInitial,
   getCachedCoverGlow,
@@ -10,16 +12,33 @@ import {
   groupPopAlbumsByArtistInitial,
   groupPopAlbumsByDecade,
   loadPopAlbums,
+  shouldTriggerArtistCelebration,
   type PopAlbum,
+  type PopArtistCertification,
   type PopDimension,
   type PopFormatCategory,
   type PopHall,
+  type PopTodayEntry,
   type RgbTuple,
 } from "../../lib/popGalleryAdapter";
-import { isReducedMotionPreferred, triggerDetent } from "../../lib/popHaptics";
+import {
+  isReducedMotionPreferred,
+  triggerCelebration,
+  triggerDetent,
+} from "../../lib/popHaptics";
+import {
+  loadPopPersistence,
+  makeArtistAlbumKey,
+  saveCelebratedArtist,
+  saveLastViewed,
+  saveSyntheticCompleted,
+  saveWishlist,
+} from "../../lib/popStorage";
 import type { DatasetMode, DataSourceMode } from "../../types/collection";
 import { PopAlbumCard } from "./PopAlbumCard";
+import { PopArtistHallSheet } from "./PopArtistHallSheet";
 import { PopArtistScrubber } from "./PopArtistScrubber";
+import { PopCelebrationCanvas } from "./PopCelebrationCanvas";
 import { PopDecadeScrubber } from "./PopDecadeScrubber";
 import { PopQuickSearch } from "./PopQuickSearch";
 import { PopReleaseSheet } from "./PopReleaseSheet";
@@ -78,6 +97,13 @@ export function PopGalleryStage({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
+  // 本地持久化状态（lastViewed / 想收 / 合成补齐 / 防重复庆祝）
+  const [persistence, setPersistence] = useState(() => loadPopPersistence());
+  const [clearedDustIds, setClearedDustIds] = useState<Record<string, boolean>>({});
+  const [artistHallArtist, setArtistHallArtist] = useState<string | null>(null);
+  const [celebrationKey, setCelebrationKey] = useState(0);
+  const [heroSweepingArtist, setHeroSweepingArtist] = useState<string | null>(null);
+
   // 双层氛围光交叉过渡
   const [glowSlots, setGlowSlots] = useState<{
     active: 0 | 1;
@@ -104,6 +130,7 @@ export function PopGalleryStage({
   const suppressNextClickRef = useRef(false);
   const suppressTimerRef = useRef<number | null>(null);
   const spineTimerRef = useRef<number | null>(null);
+  const heroSweepTimerRef = useRef<number | null>(null);
 
   const gestureRef = useRef<{
     pointerId: number;
@@ -117,9 +144,48 @@ export function PopGalleryStage({
     album: PopAlbum | null;
   } | null>(null);
 
+  const isSearching = searchQuery.trim().length > 0;
+
+  const artistCerts = useMemo(() => {
+    const map: Record<string, PopArtistCertification> = {};
+    const seen = new Set<string>();
+    for (const alb of albums) {
+      if (!alb.artist || seen.has(alb.artist)) continue;
+      seen.add(alb.artist);
+      map[alb.artist] = evaluateArtistCertification(alb.artist, albums, {
+        dataSource,
+        syntheticCompleted: persistence.syntheticCompleted,
+      });
+    }
+    return map;
+  }, [albums, dataSource, persistence.syntheticCompleted]);
+
+  const stageEntries: PopTodayEntry[] = useMemo(() => {
+    if (dimension === "today" && !isSearching) {
+      return buildTodayFeed(albums, {
+        dataSource,
+        lastViewedMap: persistence.lastViewed,
+        artistCerts,
+        clearedDustIds,
+      });
+    }
+    return getPopStageAlbums(albums, dimension, searchQuery).map((album) => ({
+      album,
+    }));
+  }, [
+    albums,
+    dimension,
+    isSearching,
+    dataSource,
+    persistence.lastViewed,
+    artistCerts,
+    clearedDustIds,
+    searchQuery,
+  ]);
+
   const stageAlbums = useMemo(
-    () => getPopStageAlbums(albums, dimension, searchQuery),
-    [albums, dimension, searchQuery]
+    () => stageEntries.map((entry) => entry.album),
+    [stageEntries]
   );
 
   const decadeGroups = useMemo(
@@ -134,7 +200,6 @@ export function PopGalleryStage({
   );
 
   const currentAlbum = stageAlbums[activeIndex] ?? stageAlbums[0] ?? null;
-  const isSearching = searchQuery.trim().length > 0;
   const activeDecade = currentAlbum?.decade;
   const activeLetter = currentAlbum
     ? getArtistInitial(currentAlbum.artist)
@@ -150,6 +215,10 @@ export function PopGalleryStage({
       if (spineTimerRef.current !== null) {
         window.clearTimeout(spineTimerRef.current);
         spineTimerRef.current = null;
+      }
+      if (heroSweepTimerRef.current !== null) {
+        window.clearTimeout(heroSweepTimerRef.current);
+        heroSweepTimerRef.current = null;
       }
     };
   }, []);
@@ -333,6 +402,97 @@ export function PopGalleryStage({
     setReleaseAlbum(null);
   }, []);
 
+  const handleOpenArtist = useCallback((artist: string) => {
+    setArtistHallArtist(artist);
+  }, []);
+
+  const handleCloseArtist = useCallback(() => {
+    setArtistHallArtist(null);
+  }, []);
+
+  const handleClearDust = useCallback((albumId: string) => {
+    const nowIso = new Date().toISOString();
+    setClearedDustIds((prev) => ({ ...prev, [albumId]: true }));
+    setPersistence((prev) => {
+      const nextLastViewed = { ...prev.lastViewed, [albumId]: nowIso };
+      saveLastViewed(nextLastViewed);
+      return { ...prev, lastViewed: nextLastViewed };
+    });
+  }, []);
+
+  const handleToggleWishlist = useCallback(
+    (artist: string, title: string) => {
+      const key = makeArtistAlbumKey(artist, title);
+      triggerDetent({ soundEnabled });
+      setPersistence((prev) => {
+        const nextWishlist = { ...prev.wishlist };
+        if (nextWishlist[key]) delete nextWishlist[key];
+        else nextWishlist[key] = true;
+        saveWishlist(nextWishlist);
+        return { ...prev, wishlist: nextWishlist };
+      });
+    },
+    [soundEnabled]
+  );
+
+  const handleCompleteSyntheticAlbum = useCallback(
+    (artist: string, title: string) => {
+      if (dataSource !== "synthetic") return;
+      const beforeCert = evaluateArtistCertification(artist, albums, {
+        dataSource,
+        syntheticCompleted: persistence.syntheticCompleted,
+      });
+      const key = makeArtistAlbumKey(artist, title);
+      const nextCompleted = { ...persistence.syntheticCompleted, [key]: true };
+      saveSyntheticCompleted(nextCompleted);
+
+      const afterCert = evaluateArtistCertification(artist, albums, {
+        dataSource,
+        syntheticCompleted: nextCompleted,
+      });
+
+      const shouldCelebrate = shouldTriggerArtistCelebration({
+        wasStudioComplete: beforeCert.studioComplete,
+        isStudioComplete: afterCert.studioComplete,
+        celebratedAt: persistence.celebrated[artist],
+      });
+
+      if (shouldCelebrate) {
+        const nextCelebrated = {
+          ...persistence.celebrated,
+          [artist]: new Date().toISOString(),
+        };
+        saveCelebratedArtist(nextCelebrated);
+        setPersistence((prev) => ({
+          ...prev,
+          syntheticCompleted: nextCompleted,
+          celebrated: nextCelebrated,
+        }));
+        setCelebrationKey((k) => k + 1);
+        setHeroSweepingArtist(artist);
+        if (heroSweepTimerRef.current !== null) {
+          window.clearTimeout(heroSweepTimerRef.current);
+        }
+        heroSweepTimerRef.current = window.setTimeout(() => {
+          setHeroSweepingArtist(null);
+          heroSweepTimerRef.current = null;
+        }, 1200);
+        triggerCelebration({ soundEnabled });
+      } else {
+        setPersistence((prev) => ({
+          ...prev,
+          syntheticCompleted: nextCompleted,
+        }));
+        triggerDetent({ soundEnabled });
+      }
+    },
+    [albums, dataSource, persistence, soundEnabled]
+  );
+
+  const handleCelebrationDone = useCallback(() => {
+    setCelebrationKey(0);
+  }, []);
+
   const scrollToAlbumById = useCallback(
     (albumId: string) => {
       const idx = stageAlbums.findIndex((alb) => alb.id === albumId);
@@ -371,11 +531,11 @@ export function PopGalleryStage({
 
   // 统一无冲突空间滑轨 + 左滑 Zoom 手势控制器
   const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (zoomState.album || releaseAlbum) return;
+    if (zoomState.album || releaseAlbum || artistHallArtist) return;
     const target = e.target as HTMLElement;
     if (
       target.closest(
-        "[data-pop-scrubber], .pop-fmt-pill, .pop-title-btn, .pop-quick-search, .pop-search-notch-hit, .pop-wheel-viewport, .pop-sound-btn, .pop-edge-peek-cover, .pop-edge-spine-peek, a, input"
+        "[data-pop-scrubber], .pop-fmt-pill, .pop-title-btn, .pop-artist-btn, .pop-dust-veil, .pop-quick-search, .pop-search-notch-hit, .pop-wheel-viewport, .pop-sound-btn, .pop-edge-peek-cover, .pop-edge-spine-peek, a, input"
       )
     ) {
       return;
@@ -536,7 +696,21 @@ export function PopGalleryStage({
 
   const currentGlow = glowSlots.colors[glowSlots.active];
   const isParallaxActive =
-    depth === 2 && !zoomState.album && !releaseAlbum && !searchOpen;
+    depth === 2 &&
+    !zoomState.album &&
+    !releaseAlbum &&
+    !artistHallArtist &&
+    !searchOpen;
+  const activeArtistCert = artistHallArtist
+    ? artistCerts[artistHallArtist] ??
+      evaluateArtistCertification(artistHallArtist, albums, {
+        dataSource,
+        syntheticCompleted: persistence.syntheticCompleted,
+      })
+    : null;
+  const activeArtistHeroCover = artistHallArtist
+    ? albums.find((a) => a.artist === artistHallArtist && a.coverUrl)?.coverUrl
+    : undefined;
 
   return (
     <div className="pop-gallery-root" ref={rootRef}>
@@ -634,13 +808,6 @@ export function PopGalleryStage({
             title: currentAlbum?.title,
             onEnter: () => commitDepth(2),
           }}
-          footer={
-            dimension === "today" ? (
-              <p className="text-xs leading-relaxed text-[#7A8296]">
-                今日策展视图待后续接入历史发行与未翻牌记录，当前诚实陈列全部流行馆唱片。
-              </p>
-            ) : null
-          }
         />
 
         {/* Depth 2：全屏单卡舞台 */}
@@ -728,13 +895,19 @@ export function PopGalleryStage({
               className="pop-stage-scroll"
               aria-label="流行馆单卡画廊"
             >
-              {stageAlbums.map((album, idx) => (
+              {stageEntries.map((entry, idx) => (
                 <PopAlbumCard
-                  key={album.id}
-                  album={album}
+                  key={entry.album.id}
+                  album={entry.album}
                   index={idx}
                   priority={idx <= 1}
                   parallaxEnabled={isParallaxActive && idx === activeIndex}
+                  editorial={entry.editorial}
+                  artistCert={artistCerts[entry.album.artist]}
+                  dustCleared={Boolean(clearedDustIds[entry.album.id])}
+                  soundEnabled={soundEnabled}
+                  onClearDust={handleClearDust}
+                  onOpenArtist={handleOpenArtist}
                   onOpenZoom={handleOpenZoom}
                   onOpenRelease={handleOpenRelease}
                   registerSwipeTarget={registerSwipeTarget}
@@ -779,6 +952,28 @@ export function PopGalleryStage({
 
       {/* 客观制作与发行档案 Sheet */}
       <PopReleaseSheet album={releaseAlbum} onClose={handleCloseRelease} />
+
+      {/* 艺人收藏殿堂 Sheet */}
+      <PopArtistHallSheet
+        artist={artistHallArtist}
+        cert={activeArtistCert}
+        heroCoverUrl={activeArtistHeroCover}
+        isLiveMode={dataSource === "live"}
+        celebrating={
+          artistHallArtist !== null && heroSweepingArtist === artistHallArtist
+        }
+        wishlist={persistence.wishlist}
+        onClose={handleCloseArtist}
+        onJumpToAlbum={scrollToAlbumById}
+        onToggleWishlist={handleToggleWishlist}
+        onCompleteSyntheticAlbum={handleCompleteSyntheticAlbum}
+      />
+
+      {/* 集齐庆祝暗金粒子微爆（<= 36 颗，1.2s） */}
+      <PopCelebrationCanvas
+        triggerKey={celebrationKey}
+        onDone={handleCelebrationDone}
+      />
     </div>
   );
 }
