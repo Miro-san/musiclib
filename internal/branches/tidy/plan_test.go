@@ -80,7 +80,7 @@ func TestBuildPlanSingleMultiCompilationAndYearUnknown(t *testing.T) {
 		}
 	})
 
-	t.Run("multi-disc compilation and year_unknown override", func(t *testing.T) {
+	t.Run("multi-disc compilation requires explicit album_artist confirmation", func(t *testing.T) {
 		alb := hygiene.AlbumInput{
 			AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "comp"},
 			Tracks: []hygiene.TrackInput{
@@ -94,22 +94,145 @@ func TestBuildPlanSingleMultiCompilationAndYearUnknown(t *testing.T) {
 				},
 			},
 		}
-		plan, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/comp", alb)}, BuildOptions{
+		planPending, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/comp", alb)}, BuildOptions{
 			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
 			Overrides: DecisionOverrides{YearUnknown: true},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		if planPending.Albums[0].Status != AlbumStatusNeedsDecision {
+			t.Fatalf("expected needs_decision without explicit album_artist, got %s (pending=%v)", planPending.Albums[0].Status, planPending.Albums[0].PendingDecisions)
+		}
+
+		plan, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/comp", alb)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+			Overrides: DecisionOverrides{YearUnknown: true, AlbumArtist: "Various Artists"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		ap := plan.Albums[0]
 		if ap.Status != AlbumStatusReady {
-			t.Fatalf("expected ready with YearUnknown override, got %s (pending=%v)", ap.Status, ap.PendingDecisions)
+			t.Fatalf("expected ready with explicit Various Artists override, got %s (pending=%v)", ap.Status, ap.PendingDecisions)
 		}
 		if ap.TargetAlbumRelDir != "Various Artists/Comp" || !ap.YearUnknown || !ap.IsMultiDisc || !ap.IsCompilation {
 			t.Fatalf("unexpected album plan: %+v", ap)
 		}
 		if ap.Tracks[0].TargetRelPath != "Disc 01/01 - Alice - One.flac" || ap.Tracks[1].TargetRelPath != "Disc 02/01 - Bob - Two.flac" {
 			t.Fatalf("unexpected track targets: %q, %q", ap.Tracks[0].TargetRelPath, ap.Tracks[1].TargetRelPath)
+		}
+	})
+
+	t.Run("solo album with collab track is not treated as compilation", func(t *testing.T) {
+		alb := hygiene.AlbumInput{
+			AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "shesays"},
+			Tracks: []hygiene.TrackInput{
+				{FileName: "01.flac", RelPath: "01.flac", Ext: ".flac", SizeBytes: 10, SHA256: "1", Tags: core.Tags{Title: "她说", Artist: "林俊杰", Album: "她说", Track: "1", TrackTotal: "4"}},
+				{FileName: "02.flac", RelPath: "02.flac", Ext: ".flac", SizeBytes: 10, SHA256: "2", Tags: core.Tags{Title: "爱笑的眼睛", Artist: "林俊杰", Album: "她说", Track: "2", TrackTotal: "4"}},
+				{FileName: "03.flac", RelPath: "03.flac", Ext: ".flac", SizeBytes: 10, SHA256: "3", Tags: core.Tags{Title: "当你", Artist: "林俊杰", Album: "她说", Track: "3", TrackTotal: "4"}},
+				{FileName: "04.flac", RelPath: "04.flac", Ext: ".flac", SizeBytes: 10, SHA256: "4", Tags: core.Tags{Title: "保护色", Artist: "林俊杰,张韶涵", Album: "她说", Track: "4", TrackTotal: "4"}},
+			},
+		}
+		planPending, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/shesays", alb)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+			Overrides: DecisionOverrides{YearUnknown: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if planPending.Albums[0].Status != AlbumStatusNeedsDecision {
+			t.Fatalf("expected needs_decision for missing album_artist with collab track, got %s (pending=%v)", planPending.Albums[0].Status, planPending.Albums[0].PendingDecisions)
+		}
+
+		plan, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/shesays", alb)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+			Overrides: DecisionOverrides{YearUnknown: true, AlbumArtist: "林俊杰"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap := plan.Albums[0]
+		if ap.Status != AlbumStatusReady || ap.IsCompilation || ap.TargetAlbumRelDir != "林俊杰/她说" {
+			t.Fatalf("unexpected solo collab plan: status=%s comp=%v target=%q", ap.Status, ap.IsCompilation, ap.TargetAlbumRelDir)
+		}
+		if ap.Tracks[0].TargetRelPath != "01 - 她说.flac" || ap.Tracks[3].TargetRelPath != "04 - 保护色.flac" {
+			t.Fatalf("unexpected solo track filenames: %q, %q", ap.Tracks[0].TargetRelPath, ap.Tracks[3].TargetRelPath)
+		}
+		if ap.Tracks[0].TagPatch.Compilation != nil || ap.Tracks[0].TagPatch.AlbumArtist == nil || *ap.Tracks[0].TagPatch.AlbumArtist != "林俊杰" {
+			t.Fatalf("unexpected tag patch: %+v", ap.Tracks[0].TagPatch)
+		}
+
+		// Source tracks that already carry ALBUMARTIST=林俊杰 must also stay non-compilation.
+		albTagged := alb
+		albTagged.Tracks = append([]hygiene.TrackInput(nil), alb.Tracks...)
+		for i := range albTagged.Tracks {
+			albTagged.Tracks[i].Tags.AlbumArtist = "林俊杰"
+			albTagged.Tracks[i].Tags.Date = "2010"
+		}
+		planTagged, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/shesays", albTagged)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apt := planTagged.Albums[0]
+		if apt.Status != AlbumStatusReady || apt.IsCompilation || apt.Tracks[3].TargetRelPath != "04 - 保护色.flac" {
+			t.Fatalf("tagged solo album with collab track treated as compilation: %+v", apt)
+		}
+	})
+
+	t.Run("single-disc H-003 disc_total aligned with hygiene", func(t *testing.T) {
+		alb := hygiene.AlbumInput{
+			AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "single_disk"},
+			Tracks: []hygiene.TrackInput{
+				{
+					FileName: "01.m4a", RelPath: "01.m4a", Ext: ".m4a", SizeBytes: 10, SHA256: "1",
+					Tags:       core.Tags{Title: "Intro", Artist: "宋冬野", AlbumArtist: "宋冬野", Album: "再想想", Date: "2026"},
+					HasRawDisc: true, RawDiscNum: 1, RawDiscTotal: 1,
+					HasRawTrack: true, RawTrackNum: 1, RawTrackTotal: 2,
+				},
+				{
+					FileName: "02.m4a", RelPath: "02.m4a", Ext: ".m4a", SizeBytes: 10, SHA256: "2",
+					Tags:       core.Tags{Title: "Outro", Artist: "宋冬野", AlbumArtist: "宋冬野", Album: "再想想", Date: "2026"},
+					HasRawDisc: true, RawDiscNum: 1, RawDiscTotal: 0,
+					HasRawTrack: true, RawTrackNum: 2, RawTrackTotal: 0,
+				},
+			},
+		}
+		plan, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/single_disk", alb)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ap := plan.Albums[0]
+		if ap.IsMultiDisc {
+			t.Fatal("expected IsMultiDisc=false for single-disc album")
+		}
+		tp := ap.Tracks[1].TagPatch
+		if tp.TrackTotal == nil || *tp.TrackTotal != 2 || tp.DiscNumber == nil || *tp.DiscNumber != 1 || tp.DiscTotal == nil || *tp.DiscTotal != 1 {
+			t.Fatalf("expected track_total=2 and disc=1/1 patch, got %+v", tp)
+		}
+
+		// Single-disc album with NO disc tags must NOT patch DiscTotal.
+		albNoDisc := hygiene.AlbumInput{
+			AlbumRef: hygiene.LogicalRef{RootID: "inbox", RelPath: "no_disc"},
+			Tracks: []hygiene.TrackInput{
+				{
+					FileName: "01.flac", RelPath: "01.flac", Ext: ".flac", SizeBytes: 10, SHA256: "1",
+					Tags: core.Tags{Title: "A", Artist: "X", AlbumArtist: "X", Album: "Al", Date: "2024", Track: "1"},
+				},
+			},
+		}
+		pNoDisc, err := BuildPlan([]AlbumSource{evalSource(t, "/inbox/no_disc", albNoDisc)}, BuildOptions{
+			ArchiveRootID: "lib", ArchiveRootDir: "/lib", Config: cfg,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pNoDisc.Albums[0].Tracks[0].TagPatch.DiscTotal != nil {
+			t.Fatalf("unexpected DiscTotal patch when no disc tags present: %+v", pNoDisc.Albums[0].Tracks[0].TagPatch)
 		}
 	})
 

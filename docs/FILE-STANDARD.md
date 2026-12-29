@@ -17,9 +17,11 @@
 | 缺年份且用户选择留空 | `{album_artist}/{album}/{track:02} - {title}.{ext}`（不生成 `Unknown - 专辑名`，manifest 记 `year_unknown: true`） |
 
 缺 `album_artist` 时的回退顺序：
-1. 全曲 `artist` 一致 → 取该 `artist`；
-2. 存在多位不同 `artist` 或 `compilation=1` → 取 `Various Artists`（副本写 `ALBUMARTIST=Various Artists`）；
-3. 全空 → 取 `Unknown Artist`。
+1. 全曲 `artist` 一致且非合辑 → 自动采用该 `artist`；
+2. 存在多位不同 `artist`（含个人专辑合作曲目）或 `compilation=1` → 保持 `H-103` 待拍板状态，不自动静默归入 `Various Artists`，须通过 `--album-artist`（例如个人艺人名或 `Various Artists`）或 `--accept-lookup` 显式确认；
+3. 全空 → 保持 `H-103` 待拍板状态（预览路径占位 `Unknown Artist`）。
+
+已确认具体非 `Various Artists` 专辑艺人时（来自源标签、`--album-artist` 或 `--accept-lookup`），即使包含合唱曲目，曲目文件名仍按常规个人专辑模板 `{track:02} - {title}.{ext}` 命名（不视为合辑）。
 
 ## 2. 中文文件名与路径安全规范
 

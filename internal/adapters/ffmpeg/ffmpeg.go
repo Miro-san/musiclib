@@ -248,6 +248,16 @@ func probeBinaryVersion(ctx context.Context, bin, flag string) string {
 	return parseVersionOutput(string(out))
 }
 
+func looksLikeVersionToken(tok string) bool {
+	if len(tok) == 0 {
+		return false
+	}
+	if tok[0] >= '0' && tok[0] <= '9' {
+		return true
+	}
+	return len(tok) >= 2 && (tok[0] == 'v' || tok[0] == 'V') && tok[1] >= '0' && tok[1] <= '9'
+}
+
 func parseVersionOutput(out string) string {
 	line := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
 	if line == "" {
@@ -255,14 +265,14 @@ func parseVersionOutput(out string) string {
 	}
 	fields := strings.Fields(line)
 	for i := 0; i < len(fields)-1; i++ {
-		if strings.EqualFold(fields[i], "version") {
+		if strings.EqualFold(strings.TrimSuffix(fields[i], ":"), "version") && looksLikeVersionToken(fields[i+1]) {
 			return fields[i+1]
 		}
 	}
-	if len(fields) >= 2 && strings.HasPrefix(fields[1], "v") {
+	if len(fields) >= 2 && len(fields[1]) >= 2 && (fields[1][0] == 'v' || fields[1][0] == 'V') && fields[1][1] >= '0' && fields[1][1] <= '9' {
 		return fields[1]
 	}
-	return line
+	return strings.Join(fields, " ")
 }
 
 func parsePCMHashOutput(out string) (string, error) {

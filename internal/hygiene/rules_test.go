@@ -310,3 +310,47 @@ func TestMetadataJunkThreeTierH011AndPrivacyH109(t *testing.T) {
 		t.Fatalf("unexpected false positives: %+v", cleanMatches)
 	}
 }
+
+func TestH103DominantArtistHint(t *testing.T) {
+	soloCollab := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "shesays"},
+		Tracks: []TrackInput{
+			{FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "1", Tags: core.Tags{Title: "T1", Artist: "林俊杰", Album: "她说", Date: "2010", Track: "1", TrackTotal: "4"}},
+			{FileName: "02.flac", Ext: ".flac", SizeBytes: 100, SHA256: "2", Tags: core.Tags{Title: "T2", Artist: "林俊杰", Album: "她说", Date: "2010", Track: "2", TrackTotal: "4"}},
+			{FileName: "03.flac", Ext: ".flac", SizeBytes: 100, SHA256: "3", Tags: core.Tags{Title: "T3", Artist: "林俊杰", Album: "她说", Date: "2010", Track: "3", TrackTotal: "4"}},
+			{FileName: "04.flac", Ext: ".flac", SizeBytes: 100, SHA256: "4", Tags: core.Tags{Title: "T4", Artist: "林俊杰,张韶涵", Album: "她说", Date: "2010", Track: "4", TrackTotal: "4"}},
+		},
+	}
+	rep := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{soloCollab}, DefaultConfig(), nil, "2026-12-29T00:00:00Z")
+	f103, ok := hasRule(rep.Albums[0].Findings, RuleMissingMetadata)
+	if !ok || !strings.Contains(f103.MessageUser, "主歌手疑似 林俊杰") || !strings.Contains(f103.MessageUser, "林俊杰,张韶涵") {
+		t.Fatalf("expected dominant artist hint for collab album, got: %+v", f103)
+	}
+
+	comp := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "va"},
+		Tracks: []TrackInput{
+			{FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "1", Tags: core.Tags{Title: "T1", Artist: "Alice", Album: "VA", Date: "2020", Track: "1", TrackTotal: "3"}},
+			{FileName: "02.flac", Ext: ".flac", SizeBytes: 100, SHA256: "2", Tags: core.Tags{Title: "T2", Artist: "Bob", Album: "VA", Date: "2020", Track: "2", TrackTotal: "3"}},
+			{FileName: "03.flac", Ext: ".flac", SizeBytes: 100, SHA256: "3", Tags: core.Tags{Title: "T3", Artist: "Carol", Album: "VA", Date: "2020", Track: "3", TrackTotal: "3"}},
+		},
+	}
+	repComp := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{comp}, DefaultConfig(), nil, "2026-12-29T00:00:00Z")
+	fc, ok := hasRule(repComp.Albums[0].Findings, RuleMissingMetadata)
+	if !ok || !strings.Contains(fc.MessageUser, "可能是合辑 Various Artists") || !strings.Contains(fc.MessageUser, "--album-artist") {
+		t.Fatalf("expected Various Artists confirmation hint, got: %+v", fc)
+	}
+
+	duet := AlbumInput{
+		AlbumRef: LogicalRef{RootID: "inbox", RelPath: "duet"},
+		Tracks: []TrackInput{
+			{FileName: "01.flac", Ext: ".flac", SizeBytes: 100, SHA256: "1", Tags: core.Tags{Title: "T1", Artist: "Simon & Garfunkel", Album: "D", Date: "1970", Track: "1", TrackTotal: "2"}},
+			{FileName: "02.flac", Ext: ".flac", SizeBytes: 100, SHA256: "2", Tags: core.Tags{Title: "T2", Artist: "Simon & Garfunkel feat. Guest", Album: "D", Date: "1970", Track: "2", TrackTotal: "2"}},
+		},
+	}
+	repDuet := Evaluate(LogicalRef{RootID: "inbox"}, nil, nil, []AlbumInput{duet}, DefaultConfig(), nil, "2026-12-29T00:00:00Z")
+	fd, ok := hasRule(repDuet.Albums[0].Findings, RuleMissingMetadata)
+	if !ok || strings.Contains(fd.MessageUser, "主歌手疑似 Simon") {
+		t.Fatalf("duet tie must not falsely suggest one member: %+v", fd)
+	}
+}

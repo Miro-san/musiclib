@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Miro-san/musiclib/internal/adapters/rawmeta"
 	"github.com/Miro-san/musiclib/internal/branches/tidy"
 	"github.com/Miro-san/musiclib/internal/storage"
 )
@@ -275,5 +276,77 @@ func TestTidyCleansJunkTagsH011WhilePreservingProtectedAndPCM(t *testing.T) {
 	errs.Reset()
 	if c := RunDoctor([]string{"--strict", "--skip-quality", landedM4A}, &out, &errs); c != ExitOK {
 		t.Fatalf("doctor --strict failed on cleaned m4a (%d): %s %s", c, out.String(), errs.String())
+	}
+}
+
+func TestTidySingleDiscMP4MissingDiscTotalPassesGate4(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe", "AtomicParsley"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " unavailable")
+		}
+	}
+	tmp := t.TempDir()
+	src := filepath.Join(tmp, "src")
+	arch := filepath.Join(tmp, "arch")
+	stage := filepath.Join(tmp, "stage")
+	for _, d := range []string{src, arch, stage} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeTrack := func(name, title, track, disk string) string {
+		p := filepath.Join(src, name)
+		cmd := exec.Command("ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", "-c:a", "alac", p)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg %s: %v: %s", name, err, out)
+		}
+		ap := exec.Command("AtomicParsley", p,
+			"--artist", "Artist",
+			"--albumArtist", "Artist",
+			"--album", "SingleDisc",
+			"--title", title,
+			"--year", "2026",
+			"--tracknum", track,
+			"--disk", disk,
+			"--overWrite",
+		)
+		if out, err := ap.CombinedOutput(); err != nil {
+			t.Fatalf("AtomicParsley %s: %v: %s", name, err, out)
+		}
+		return p
+	}
+	makeTrack("01.m4a", "Intro", "1/2", "1/1")
+	makeTrack("02.m4a", "Outro", "2", "1")
+	if err := os.WriteFile(filepath.Join(src, "lyrics.zip"), []byte("PK\x05\x06"+strings.Repeat("\x00", 18)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	planPath := filepath.Join(tmp, "plan.json")
+	var out, errs bytes.Buffer
+	if c := RunTidy([]string{"plan", "--dir", src, "--archive-root", arch, "--staging-root", stage, "--skip-quality", "--out", planPath, "--json"}, &out, &errs); c != ExitOK {
+		t.Fatalf("tidy plan failed (%d): %s %s", c, out.String(), errs.String())
+	}
+	var plan tidy.TidyPlan
+	if err := json.Unmarshal(out.Bytes(), &plan); err != nil || plan.Status != tidy.PlanStatusReady {
+		t.Fatalf("plan not ready: err=%v status=%s %s", err, plan.Status, out.String())
+	}
+
+	out.Reset()
+	errs.Reset()
+	if c := RunTidy([]string{"apply", "--plan", planPath, "--approve", "--confirm-hash", plan.RequestHash, "--json"}, &out, &errs); c != ExitOK {
+		t.Fatalf("tidy apply failed (%d): %s %s", c, out.String(), errs.String())
+	}
+
+	landed := filepath.Join(arch, "Artist", "2026 - SingleDisc")
+	if _, err := os.Stat(filepath.Join(landed, "Booklet", "lyrics.zip")); err != nil {
+		t.Fatalf("expected Booklet/lyrics.zip: %v", err)
+	}
+	rm, err := rawmeta.ReadFile(filepath.Join(landed, "02 - Outro.m4a"))
+	if err != nil {
+		t.Fatalf("rawmeta.ReadFile: %v", err)
+	}
+	if rm.TrackNumber != 2 || rm.TrackTotal != 2 || rm.DiscNumber != 1 || rm.DiscTotal != 1 {
+		t.Fatalf("expected trkn=2/2 disk=1/1, got trkn=%d/%d disk=%d/%d", rm.TrackNumber, rm.TrackTotal, rm.DiscNumber, rm.DiscTotal)
 	}
 }

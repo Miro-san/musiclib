@@ -279,20 +279,24 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 	}
 
 	// Fallback order for album_artist (FILE-STANDARD.md §1.1).
-	isCompilation := anyComp || strings.EqualFold(albumArtist, "Various Artists") || len(artistSet) > 1
-	if albumArtist == "" {
+	explicitAlbumArtist := strings.TrimSpace(albumArtist)
+	albumArtistConfirmed := explicitAlbumArtist != ""
+	explicitNonVA := explicitAlbumArtist != "" && !strings.EqualFold(explicitAlbumArtist, "Various Artists")
+
+	if !albumArtistConfirmed {
 		switch {
-		case len(artistSet) == 1:
+		case len(artistSet) == 1 && !anyComp:
 			for a := range artistSet {
 				albumArtist = a
 			}
+			albumArtistConfirmed = true
 		case len(artistSet) > 1 || anyComp:
 			albumArtist = "Various Artists"
-			isCompilation = true
 		default:
 			albumArtist = "Unknown Artist"
 		}
 	}
+	isCompilation := strings.EqualFold(albumArtist, "Various Artists") || (!explicitNonVA && anyComp)
 	if albumTitle == "" {
 		albumTitle = path.Base(src.Input.AlbumRef.RelPath)
 		if albumTitle == "" || albumTitle == "." {
@@ -332,7 +336,7 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			continue
 		}
 		// Check whether an explicit override resolved this warning.
-		if f.RuleID == hygiene.RuleMissingMetadata && isAlbumMissingMetadataResolved(f, albumArtist, year, yearUnknown) {
+		if f.RuleID == hygiene.RuleMissingMetadata && isAlbumMissingMetadataResolved(f, albumArtistConfirmed, year, yearUnknown) {
 			continue
 		}
 		if f.RuleID == hygiene.RuleUnknownFile && (orphanPolicy == "booklet" || orphanPolicy == "skip") {
@@ -471,7 +475,8 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			}
 			diffs = append(diffs, fmt.Sprintf("TRACKTOTAL: (空) -> %d", tot))
 		}
-		if dt == 0 && ap.IsMultiDisc && discSeqOK {
+		hasDisc := tr.HasRawDisc || strings.TrimSpace(tr.Tags.Disc) != ""
+		if dt == 0 && discSeqOK && (ap.IsMultiDisc || maxClaimedDiscTotal > 0 || hasDisc) {
 			mt := maxDisc
 			patch.DiscTotal = &mt
 			dn := d
@@ -640,7 +645,7 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 	return ap
 }
 
-func isAlbumMissingMetadataResolved(f hygiene.Finding, albumArtist string, year int, yearUnknown bool) bool {
+func isAlbumMissingMetadataResolved(f hygiene.Finding, albumArtistConfirmed bool, year int, yearUnknown bool) bool {
 	if !strings.HasPrefix(f.DetailTech, "missing_album_fields=") {
 		return false
 	}
@@ -652,7 +657,7 @@ func isAlbumMissingMetadataResolved(f hygiene.Finding, albumArtist string, year 
 				return false
 			}
 		case "专辑艺人":
-			if strings.TrimSpace(albumArtist) == "" {
+			if !albumArtistConfirmed {
 				return false
 			}
 		default:
