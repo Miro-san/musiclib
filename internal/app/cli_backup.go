@@ -135,20 +135,29 @@ func RunRestore(args []string, stdout, stderr io.Writer) int {
 		return mapLedgerError(stderr, asJSON, err)
 	}
 	if asJSON {
+		cleanupErr := ""
+		if info.CleanupError != nil {
+			cleanupErr = info.CleanupError.Error()
+		}
 		_ = writeJSON(stdout, struct {
 			Path          string `json:"path"`
 			SchemaVersion int    `json:"schema_version"`
 			SHA256        string `json:"sha256"`
 			SizeBytes     int64  `json:"size_bytes"`
+			CleanupError  string `json:"cleanup_error,omitempty"`
 		}{
 			Path:          info.Path,
 			SchemaVersion: info.SchemaVersion,
 			SHA256:        info.SHA256,
 			SizeBytes:     info.SizeBytes,
+			CleanupError:  cleanupErr,
 		})
 		return ExitOK
 	}
 	fmt.Fprintf(stdout, "恢复完成并校验通过: %s\n  schema_version=%d ｜ 大小=%d 字节 ｜ SHA-256=%s\n",
 		info.Path, info.SchemaVersion, info.SizeBytes, info.SHA256)
+	if info.CleanupError != nil {
+		fmt.Fprintf(stderr, "警告: 恢复本身有效，但临时目录清理失败: %v\n", info.CleanupError)
+	}
 	return ExitOK
 }

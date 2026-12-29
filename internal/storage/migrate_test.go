@@ -122,6 +122,40 @@ func TestMigrationLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("gapped migration history is rejected as corrupt not pending upgrade", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gap.db")
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("initial Open: %v", err)
+		}
+		mustExec(t, db, `DELETE FROM schema_migrations WHERE version = 4`)
+		if err := db.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			open func(context.Context, string) (*sql.DB, error)
+		}{
+			{"Open", Open},
+			{"OpenNoMigrate", OpenNoMigrate},
+			{"OpenForInit", OpenForInit},
+			{"OpenForBackup", OpenForBackup},
+		} {
+			gotDB, err := tc.open(ctx, path)
+			if err == nil {
+				gotDB.Close()
+				t.Fatalf("%s succeeded with missing migration 004, want ErrMigrationHistoryCorrupt", tc.name)
+			}
+			if !errors.Is(err, ErrMigrationHistoryCorrupt) {
+				t.Fatalf("%s error = %v, want ErrMigrationHistoryCorrupt", tc.name, err)
+			}
+			if errors.Is(err, ErrSchemaUpgradeRequired) {
+				t.Fatalf("%s error = %v must not be ErrSchemaUpgradeRequired", tc.name, err)
+			}
+		}
+	})
+
 	t.Run("failing first migration rolls back completely with no schema_migrations table", func(t *testing.T) {
 		db, _ := openRawFixtureDB(t)
 		bad := fstest.MapFS{

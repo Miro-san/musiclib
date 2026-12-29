@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 )
 
 var (
@@ -14,8 +15,10 @@ var (
 	ErrRestoreTargetExists = errors.New("storage: restore target already exists")
 
 	// ErrRestoreVerificationFailed is returned when a restored copy fails any
-	// verification step (open, integrity_check, version compatibility, schema
-	// match, or data match). A failed target is never reported as usable.
+	// verification step (open, integrity_check, foreign_key_check, version
+	// compatibility, migration history/checksums, required tables, schema
+	// match, or data match). A failed target is never published or reported
+	// as usable.
 	ErrRestoreVerificationFailed = errors.New("storage: restore verification failed")
 
 	// ErrSchemaTooOld is returned when a database's schema version is below
@@ -41,22 +44,36 @@ type RestoreInfo struct {
 	SHA256 string
 	// SizeBytes is the size of the restored file in bytes.
 	SizeBytes int64
+	// CleanupError is non-nil only when the restored database at Path is
+	// published and valid but the private temporary artifacts created for it
+	// could not be fully removed.
+	CleanupError error
 }
 
-// Restore restores a consistent backup to a NEW path (destPath) and verifies
-// the result before claiming success.
+// restorePublishHook is a test-only seam invoked after the staged copy has
+// been verified and before it is linked to destPath. Production leaves it nil.
+// Tests that set it must not run in parallel.
+var restorePublishHook func(tempPath, destPath string) error
+
+// Restore restores a consistent backup to a NEW path (destPath) using
+// staged-then-publish and verifies the staged copy before publishing.
 //
-// The backup file is copied byte-for-byte into a newly created destination
-// only; an existing destination is never overwritten and in-place restore
-// over a live database is intentionally not implemented. The restored copy is
-// then reopened read-only and verified for: successful open,
-// PRAGMA integrity_check=ok, schema version within supported, identical schema
-// definitions (tables/indexes/triggers), and identical per-table row counts
-// and full row contents compared with the backup.
+//  1. A private 0700 temp directory is created inside filepath.Dir(destPath),
+//     and backupPath is copied byte-for-byte to restored.db inside it.
+//  2. The staged copy is reopened read-only and verified for: successful open,
+//     PRAGMA integrity_check=ok, PRAGMA foreign_key_check empty, schema
+//     version within supported, strict contiguous schema_migrations prefix
+//     with matching names and SHA-256 checksums, presence of all required
+//     tables for the declared schema version, identical schema definitions,
+//     and identical per-table row counts and full row contents compared with
+//     the backup.
+//  3. os.Link publishes the verified staged file to destPath without
+//     overwriting any existing path. EEXIST is reported as
+//     ErrRestoreTargetExists.
 //
-// Any verification failure returns an error and a zero RestoreInfo; the
-// destination is not claimed usable and is left on disk for inspection rather
-// than silently deleted.
+// Any failure before publication removes only the private temp directory
+// created by this call; destPath is never created, occupied, overwritten, or
+// deleted.
 func Restore(ctx context.Context, backupPath, destPath string, supported SchemaVersionRange) (RestoreInfo, error) {
 	if backupPath == "" {
 		return RestoreInfo{}, errors.New("storage: backup path is empty")
@@ -85,27 +102,57 @@ func Restore(ctx context.Context, backupPath, destPath string, supported SchemaV
 	if err := requireParentDir(destPath); err != nil {
 		return RestoreInfo{}, err
 	}
-	if err := copyFileExclusive(backupPath, destPath); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return RestoreInfo{}, fmt.Errorf("%w: %s", ErrRestoreTargetExists, destPath)
+
+	tempDir, err := os.MkdirTemp(filepath.Dir(destPath), ".musiclib-restore-*")
+	if err != nil {
+		return RestoreInfo{}, fmt.Errorf("storage: create private restore temp directory: %w", err)
+	}
+	tempPath := filepath.Join(tempDir, "restored.db")
+	cleanup := func() error { return removeTempDir(tempPath, tempDir, os.Remove) }
+	fail := func(cause error) (RestoreInfo, error) {
+		if cleanupErr := cleanup(); cleanupErr != nil {
+			return RestoreInfo{}, errors.Join(cause, fmt.Errorf("storage: clean restore temp directory %q: %w", tempDir, cleanupErr))
 		}
-		return RestoreInfo{}, err
+		return RestoreInfo{}, cause
 	}
 
-	version, err := verifyRestoredCopy(ctx, backupPath, destPath, supported)
-	if err != nil {
-		return RestoreInfo{}, fmt.Errorf("%w: %w", ErrRestoreVerificationFailed, err)
+	if err := copyFileExclusive(backupPath, tempPath); err != nil {
+		return fail(err)
 	}
 
-	sum, size, err := fileSHA256(destPath)
+	version, err := verifyRestoredCopy(ctx, backupPath, tempPath, supported)
 	if err != nil {
-		return RestoreInfo{}, fmt.Errorf("%w: %w", ErrRestoreVerificationFailed, err)
+		return fail(fmt.Errorf("%w: %w", ErrRestoreVerificationFailed, err))
+	}
+
+	sum, size, err := fileSHA256(tempPath)
+	if err != nil {
+		return fail(fmt.Errorf("%w: %w", ErrRestoreVerificationFailed, err))
+	}
+
+	if restorePublishHook != nil {
+		if err := restorePublishHook(tempPath, destPath); err != nil {
+			return fail(fmt.Errorf("storage: publish restore %q: %w", destPath, err))
+		}
+	}
+
+	if err := os.Link(tempPath, destPath); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fail(fmt.Errorf("%w: %s", ErrRestoreTargetExists, destPath))
+		}
+		return fail(fmt.Errorf("storage: publish restore %q: %w", destPath, err))
+	}
+
+	var cleanupErr error
+	if err := cleanup(); err != nil {
+		cleanupErr = fmt.Errorf("storage: clean restore temp directory %q: %w", tempDir, err)
 	}
 	return RestoreInfo{
 		Path:          destPath,
 		SchemaVersion: version,
 		SHA256:        sum,
 		SizeBytes:     size,
+		CleanupError:  cleanupErr,
 	}, nil
 }
 
@@ -158,6 +205,12 @@ func verifyRestoredCopy(ctx context.Context, backupPath, restoredPath string, su
 	if err := checkIntegrity(ctx, backupDB); err != nil {
 		return 0, fmt.Errorf("backup integrity_check: %w", err)
 	}
+	if err := checkForeignKeys(ctx, restoredDB); err != nil {
+		return 0, fmt.Errorf("restored target foreign_key_check: %w", err)
+	}
+	if err := checkForeignKeys(ctx, backupDB); err != nil {
+		return 0, fmt.Errorf("backup foreign_key_check: %w", err)
+	}
 
 	version, err := readSchemaVersion(ctx, restoredDB)
 	if err != nil {
@@ -170,6 +223,9 @@ func verifyRestoredCopy(ctx context.Context, backupPath, restoredPath string, su
 	if version < supported.Min {
 		return 0, fmt.Errorf("restored schema version %d is older than supported minimum %d: %w",
 			version, supported.Min, ErrSchemaTooOld)
+	}
+	if err := validateEmbeddedSchema(ctx, restoredDB, version); err != nil {
+		return 0, fmt.Errorf("restored target schema validation: %w", err)
 	}
 
 	backupState, err := captureDatabaseState(ctx, backupDB)

@@ -886,38 +886,15 @@ func (s *GalleryService) UpsertWork(ctx context.Context, row storage.GalleryWork
 }
 
 // EnsureAlbumDefaultRecording ensures an album-kind gallery_works row has at
-// least 1 gallery_recordings row, reusing an existing recording when present.
+// least 1 gallery_recordings row in a single write transaction, reusing an
+// existing recording when present and leaving recording_year_start/end nil when
+// no real recording-year evidence exists.
 func (s *GalleryService) EnsureAlbumDefaultRecording(ctx context.Context, workID string) (storage.GalleryRecordingRow, error) {
 	workID = strings.TrimSpace(workID)
 	if workID == "" {
 		return storage.GalleryRecordingRow{}, fmt.Errorf("%w: work_id is required", core.ErrInvalidInput)
 	}
-	work, err := s.store.GetWork(ctx, workID)
-	if err != nil {
-		return storage.GalleryRecordingRow{}, err
-	}
-	if work.Kind != string(gallery.WorkKindAlbum) {
-		return storage.GalleryRecordingRow{}, fmt.Errorf("%w: work %q has kind %q, expected album", core.ErrInvalidInput, workID, work.Kind)
-	}
-	existing, err := s.store.ListRecordingsByWork(ctx, workID)
-	if err != nil {
-		return storage.GalleryRecordingRow{}, err
-	}
-	if len(existing) > 0 {
-		return existing[0].Recording, nil
-	}
-	recID, err := core.NewUUIDv4()
-	if err != nil {
-		return storage.GalleryRecordingRow{}, err
-	}
-	return s.store.UpsertRecording(ctx, storage.GalleryRecordingRow{
-		ID:                 recID,
-		WorkID:             workID,
-		PerformersJSON:     "[]",
-		RecordingYearStart: work.FirstReleaseYear,
-		RecordingYearEnd:   work.FirstReleaseYear,
-		AudioChannel:       string(gallery.AudioChannelUnknown),
-	})
+	return s.store.EnsureAlbumDefaultRecording(ctx, workID)
 }
 
 // RecordWorkView records a view in gallery_activity without modifying gallery_works.

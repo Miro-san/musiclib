@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -823,7 +826,7 @@ func TestRestoreFailsOnCorruptedBackup(t *testing.T) {
 		if info != (RestoreInfo{}) {
 			t.Fatalf("failed restore returned info %+v, want zero RestoreInfo", info)
 		}
-		assertNotUsable(t, dest)
+		assertTargetAndTempAbsent(t, dest)
 	})
 
 	t.Run("tampered backup page header", func(t *testing.T) {
@@ -856,7 +859,7 @@ func TestRestoreFailsOnCorruptedBackup(t *testing.T) {
 		if info != (RestoreInfo{}) {
 			t.Fatalf("failed restore returned info %+v, want zero RestoreInfo", info)
 		}
-		assertNotUsable(t, dest)
+		assertTargetAndTempAbsent(t, dest)
 	})
 }
 
@@ -896,6 +899,7 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 		if info != (RestoreInfo{}) {
 			t.Fatalf("failed restore returned info %+v, want zero RestoreInfo", info)
 		}
+		assertTargetAndTempAbsent(t, dest)
 	})
 
 	t.Run("too old", func(t *testing.T) {
@@ -922,6 +926,7 @@ func TestRestoreRejectsIncompatibleSchemaVersion(t *testing.T) {
 		if info != (RestoreInfo{}) {
 			t.Fatalf("failed restore returned info %+v, want zero RestoreInfo", info)
 		}
+		assertTargetAndTempAbsent(t, dest)
 	})
 }
 
@@ -1079,7 +1084,338 @@ func TestA6RepeatedOperationsStable(t *testing.T) {
 			if info != (RestoreInfo{}) {
 				t.Fatalf("corrupt restore %d returned info %+v, want zero", i, info)
 			}
-			assertNotUsable(t, dest)
+			assertTargetAndTempAbsent(t, dest)
 		}
 	})
+}
+
+func assertTargetAndTempAbsent(t *testing.T, dest string) {
+	t.Helper()
+	if _, statErr := os.Lstat(dest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected destination %q to remain absent after failure, lstat err = %v", dest, statErr)
+	}
+	for _, entry := range readDirNames(t, filepath.Dir(dest)) {
+		if strings.HasPrefix(entry, ".musiclib-restore-") || strings.HasPrefix(entry, ".musiclib-backup-") {
+			t.Fatalf("unexpected temp residue %q left in %q", entry, filepath.Dir(dest))
+		}
+	}
+}
+
+func copyFileBytesForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read %q: %v", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		t.Fatalf("write %q: %v", dst, err)
+	}
+}
+
+func mutateSQLiteForTest(t *testing.T, path string, stmts ...string) {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatalf("abs %q: %v", path, err)
+	}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	q := url.Values{}
+	q.Add("_pragma", "foreign_keys(0)")
+	u.RawQuery = q.Encode()
+
+	db, err := sql.Open(sqliteDriverName, u.String())
+	if err != nil {
+		t.Fatalf("open mutate db %q: %v", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			_ = db.Close()
+			t.Fatalf("mutate exec %q: %v", stmt, err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close mutate db %q: %v", path, err)
+	}
+}
+
+func TestRestoreRejectsFourCorruptionClasses(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	seedBackupFixture(t, db)
+	store := NewGalleryStore(db)
+	if _, err := store.UpsertWork(ctx, GalleryWorkRow{
+		ID: "w-restore-1", Kind: "album", Title: "Restore Album", PrimaryArtistID: fixtureArtistID, ReleaseType: "studio",
+	}); err != nil {
+		t.Fatalf("UpsertWork: %v", err)
+	}
+	if _, err := store.TouchWorkView(ctx, "w-restore-1"); err != nil {
+		t.Fatalf("TouchWorkView: %v", err)
+	}
+	if _, err := store.CreateWishlistItem(ctx, GalleryWishlistRow{
+		ID: "wl-restore-1", ArtistID: fixtureArtistID, WorkTitle: "Wishlist Album",
+	}); err != nil {
+		t.Fatalf("CreateWishlistItem: %v", err)
+	}
+
+	baseBackup := filepath.Join(t.TempDir(), "base-v5.db")
+	if _, err := Backup(ctx, db, baseBackup); err != nil {
+		t.Fatalf("Backup base v5: %v", err)
+	}
+	supported := SchemaVersionRange{Min: 1, Max: LatestSchemaVersion}
+
+	cases := []struct {
+		name       string
+		mutate     []string
+		wantErr    error
+		notErr     error
+		wantSubstr []string
+	}{
+		{
+			name: "orphan foreign key in gallery_activity",
+			mutate: []string{
+				`INSERT INTO gallery_activity (work_id, last_viewed_at, view_count, updated_at) VALUES ('missing-work-id', '2026-12-29T00:00:00Z', 1, '2026-12-29T00:00:00Z')`,
+			},
+			wantErr:    ErrRestoreVerificationFailed,
+			wantSubstr: []string{"foreign_key_check", "gallery_activity"},
+		},
+		{
+			name: "missing gallery_wishlist table at schema v5",
+			mutate: []string{
+				`DROP TABLE gallery_wishlist`,
+			},
+			wantErr:    ErrRestoreVerificationFailed,
+			wantSubstr: []string{"gallery_wishlist"},
+		},
+		{
+			name: "corrupted 005 checksum",
+			mutate: []string{
+				`UPDATE schema_migrations SET checksum = '0000000000000000000000000000000000000000000000000000000000000000' WHERE version = 5`,
+			},
+			wantErr:    ErrMigrationChecksumMismatch,
+			wantSubstr: []string{"checksum"},
+		},
+		{
+			name: "missing 004 migration gap",
+			mutate: []string{
+				`DELETE FROM schema_migrations WHERE version = 4`,
+			},
+			wantErr:    ErrMigrationHistoryCorrupt,
+			notErr:     ErrSchemaUpgradeRequired,
+			wantSubstr: []string{"contiguous prefix", "expected version 4"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			badBackup := filepath.Join(t.TempDir(), "corrupt-backup.db")
+			copyFileBytesForTest(t, baseBackup, badBackup)
+			mutateSQLiteForTest(t, badBackup, tc.mutate...)
+
+			dest := filepath.Join(t.TempDir(), "restored.db")
+			info, err := Restore(ctx, badBackup, dest, supported)
+			if err == nil {
+				t.Fatalf("Restore succeeded for %s, want error", tc.name)
+			}
+			if !errors.Is(err, ErrRestoreVerificationFailed) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want ErrRestoreVerificationFailed and %v", err, tc.wantErr)
+			}
+			if tc.notErr != nil && errors.Is(err, tc.notErr) {
+				t.Fatalf("error = %v must not match %v", err, tc.notErr)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("error %q should contain %q", err.Error(), sub)
+				}
+			}
+			if info != (RestoreInfo{}) {
+				t.Fatalf("failed restore returned non-zero info: %+v", info)
+			}
+			assertTargetAndTempAbsent(t, dest)
+		})
+	}
+
+	t.Run("corrupt backup never modifies existing target", func(t *testing.T) {
+		badBackup := filepath.Join(t.TempDir(), "bad.db")
+		copyFileBytesForTest(t, baseBackup, badBackup)
+		mutateSQLiteForTest(t, badBackup, `DROP TABLE gallery_wishlist`)
+
+		dest := filepath.Join(t.TempDir(), "existing.db")
+		sentinel := []byte("preserve-me")
+		if err := os.WriteFile(dest, sentinel, 0o600); err != nil {
+			t.Fatalf("write sentinel: %v", err)
+		}
+		if _, err := Restore(ctx, badBackup, dest, supported); !errors.Is(err, ErrRestoreTargetExists) {
+			t.Fatalf("error = %v, want ErrRestoreTargetExists", err)
+		}
+		got, err := os.ReadFile(dest)
+		if err != nil || !bytes.Equal(got, sentinel) {
+			t.Fatalf("existing target altered: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("publish collision preserves racing target and cleans temp dir", func(t *testing.T) {
+		destDir := t.TempDir()
+		dest := filepath.Join(destDir, "race.db")
+		sentinel := []byte("racing-winner")
+		restorePublishHook = func(tempPath, destPath string) error {
+			return os.WriteFile(destPath, sentinel, 0o600)
+		}
+		t.Cleanup(func() { restorePublishHook = nil })
+
+		_, err := Restore(ctx, baseBackup, dest, supported)
+		if !errors.Is(err, ErrRestoreTargetExists) {
+			t.Fatalf("error = %v, want ErrRestoreTargetExists", err)
+		}
+		got, readErr := os.ReadFile(dest)
+		if readErr != nil || !bytes.Equal(got, sentinel) {
+			t.Fatalf("racing target altered: got=%q err=%v", got, readErr)
+		}
+		for _, entry := range readDirNames(t, destDir) {
+			if strings.HasPrefix(entry, ".musiclib-restore-") {
+				t.Fatalf("temp dir %q leaked after publish collision", entry)
+			}
+		}
+	})
+}
+
+func TestRestoreValidV4BackupAndUpgradeToV5(t *testing.T) {
+	ctx := context.Background()
+	v4FS := fstest.MapFS{}
+	for _, name := range []string{
+		"001_initial.sql",
+		"002_ledger_decisions.sql",
+		"003_core_k6.sql",
+		"004_asset_tables.sql",
+	} {
+		data, err := fs.ReadFile(EmbeddedMigrations(), name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		v4FS[name] = &fstest.MapFile{Data: data}
+	}
+
+	v4Path := filepath.Join(t.TempDir(), "v4.db")
+	raw, err := openRaw(ctx, v4Path)
+	if err != nil {
+		t.Fatalf("openRaw v4: %v", err)
+	}
+	if err := Migrate(ctx, raw, v4FS); err != nil {
+		_ = raw.Close()
+		t.Fatalf("Migrate v4: %v", err)
+	}
+	insertArtist(t, raw, fixtureArtistID, "David Tao")
+	insertRelease(t, raw, fixtureRelease1ID, "David Tao", 1997)
+	insertCollectionItem(t, raw, fixtureItem1ID, fixtureRelease1ID, "physical")
+	mustExec(t, raw,
+		`INSERT INTO asset_storage_locations (id, root_id, name, kind, created_at, updated_at)
+		 VALUES ('loc-v4', 'nas', 'NAS', 'primary_library', ?, ?)`, fixtureTimestamp, fixtureTimestamp)
+
+	v4Backup := filepath.Join(t.TempDir(), "musiclib-v4.db")
+	bInfo, err := Backup(ctx, raw, v4Backup)
+	_ = raw.Close()
+	if err != nil {
+		t.Fatalf("Backup v4: %v", err)
+	}
+	if bInfo.SchemaVersion != 4 {
+		t.Fatalf("v4 backup SchemaVersion = %d, want 4", bInfo.SchemaVersion)
+	}
+
+	restoredDir := t.TempDir()
+	restoredPath := filepath.Join(restoredDir, "restored-v4.db")
+	rInfo, err := Restore(ctx, v4Backup, restoredPath, SchemaVersionRange{Min: 1, Max: LatestSchemaVersion})
+	if err != nil {
+		t.Fatalf("Restore valid v4 backup: %v", err)
+	}
+	if rInfo.SchemaVersion != 4 || rInfo.CleanupError != nil {
+		t.Fatalf("unexpected RestoreInfo for v4: %+v", rInfo)
+	}
+
+	backupDir := makeBackupDir(t, restoredPath)
+	upgraded, err := OpenWithBackup(ctx, restoredPath)
+	if err != nil {
+		t.Fatalf("OpenWithBackup v4->v5 after restore: %v", err)
+	}
+	defer upgraded.Close()
+
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 5 {
+		t.Fatalf("SchemaVersion after upgrade = (%d, %v), want 5", sv, err)
+	}
+	if got := tableNames(t, upgraded); !reflect.DeepEqual(got, expectedTables) {
+		t.Fatalf("tables after upgrade = %v, want %v", got, expectedTables)
+	}
+	if got := queryString(t, upgraded, `SELECT canonical_name FROM artists WHERE id = ?`, fixtureArtistID); got != "David Tao" {
+		t.Fatalf("artist lost after v4->v5 upgrade: %q", got)
+	}
+	if got := queryInt(t, upgraded, `SELECT COUNT(*) FROM asset_storage_locations`); got != 1 {
+		t.Fatalf("asset row lost after v4->v5 upgrade: %d", got)
+	}
+	if entries := readDirNames(t, backupDir); len(entries) != 1 || !strings.HasPrefix(entries[0], "musiclib-v4-") {
+		t.Fatalf("expected one pre-migration v4 backup in %q, got %v", backupDir, entries)
+	}
+}
+
+func TestBackupRejectsCorruptSource(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name       string
+		mutate     []string
+		wantErr    error
+		wantSubstr string
+	}{
+		{
+			name: "orphan foreign key in gallery_activity",
+			mutate: []string{
+				`INSERT INTO gallery_activity (work_id, last_viewed_at, view_count, updated_at) VALUES ('orphan-work', '2026-12-29T00:00:00Z', 1, '2026-12-29T00:00:00Z')`,
+			},
+			wantErr:    ErrBackupVerificationFailed,
+			wantSubstr: "foreign_key_check",
+		},
+		{
+			name: "missing gallery_wishlist table at v5",
+			mutate: []string{
+				`DROP TABLE gallery_wishlist`,
+			},
+			wantErr:    ErrBackupVerificationFailed,
+			wantSubstr: "gallery_wishlist",
+		},
+		{
+			name: "missing 004 migration gap",
+			mutate: []string{
+				`DELETE FROM schema_migrations WHERE version = 4`,
+			},
+			wantErr:    ErrMigrationHistoryCorrupt,
+			wantSubstr: "contiguous prefix",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, path := openFixtureDB(t)
+			if err := db.Close(); err != nil {
+				t.Fatalf("close db: %v", err)
+			}
+			mutateSQLiteForTest(t, path, tc.mutate...)
+
+			raw, err := openRaw(ctx, path)
+			if err != nil {
+				t.Fatalf("reopen mutated db: %v", err)
+			}
+			defer raw.Close()
+
+			dest := filepath.Join(t.TempDir(), "should-fail.db")
+			_, err = Backup(ctx, raw, dest)
+			if err == nil {
+				t.Fatalf("Backup succeeded for %s, want error", tc.name)
+			}
+			if !errors.Is(err, ErrBackupVerificationFailed) || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want ErrBackupVerificationFailed and %v", err, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("error %q should contain %q", err.Error(), tc.wantSubstr)
+			}
+			assertTargetAndTempAbsent(t, dest)
+		})
+	}
 }

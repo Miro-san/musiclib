@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -307,10 +308,8 @@ func TestGalleryClassicalCDTwoSymphoniesAndDuplicatePosition(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("upsert rec-sym-7: %v", err)
 	}
-	if _, err := store.UpsertReleaseProfile(ctx, GalleryReleaseProfileRow{
-		ReleaseID: fixtureRelease1ID, Repertoire: "classical",
-	}); err != nil {
-		t.Fatalf("upsert release profile: %v", err)
+	if _, err := store.SetReleaseRepertoire(ctx, fixtureRelease1ID, "classical"); err != nil {
+		t.Fatalf("set release repertoire: %v", err)
 	}
 
 	if _, err := store.UpsertReleaseContent(ctx, GalleryReleaseContentRow{
@@ -656,5 +655,235 @@ func TestGalleryStoreRecordCelebrationAndLyrics(t *testing.T) {
 	}
 	if _, err := store.GetTrackLyrics(ctx, fixtureRelease1ID, 1, 2); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("GetTrackLyrics after delete = %v, want ErrNotFound", err)
+	}
+}
+
+func strPtrTest(s string) *string { return &s }
+
+func TestGalleryTrackLyricsManualProtection(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertRelease(t, db, fixtureRelease1ID, "David Tao", 1997)
+
+	t0 := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	cur := t0
+	store := NewGalleryStore(db)
+	store.SetClock(func() time.Time { return cur })
+
+	manual, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-manual-1", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TrackTitle: "Manual Title", PlainText: "Handcrafted lyrics", Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("insert manual lyrics: %v", err)
+	}
+
+	// Non-manual sources must never overwrite manual lyrics.
+	for _, src := range []string{"lrclib", "local_file", "embedded_tag"} {
+		cur = cur.Add(time.Minute)
+		got, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+			ID: "lyr-auto-" + src, ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+			TrackTitle: "Auto Title " + src, PlainText: "Auto lyrics " + src, Source: src,
+		})
+		if err != nil {
+			t.Fatalf("upsert %s over manual: %v", src, err)
+		}
+		if got.Source != "manual" || got.PlainText != "Handcrafted lyrics" ||
+			got.TrackTitle != "Manual Title" || got.UpdatedAt != manual.UpdatedAt {
+			t.Fatalf("source %s overwrote manual lyrics: got=%+v want=%+v", src, got, manual)
+		}
+	}
+
+	// Explicit manual edit updates normally.
+	cur = cur.Add(time.Minute)
+	edited, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-manual-edit", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 1,
+		TrackTitle: "Manual Title v2", PlainText: "Edited handcrafted lyrics", Source: "manual",
+	})
+	if err != nil {
+		t.Fatalf("manual edit: %v", err)
+	}
+	if edited.ID != "lyr-manual-1" || edited.Source != "manual" ||
+		edited.PlainText != "Edited handcrafted lyrics" || edited.TrackTitle != "Manual Title v2" ||
+		edited.UpdatedAt != formatTimestamp(cur) {
+		t.Fatalf("manual edit did not take effect: %+v", edited)
+	}
+
+	// ClearCachedTrackLyrics must exclude manual rows.
+	if _, err := store.UpsertTrackLyrics(ctx, GalleryTrackLyricsRow{
+		ID: "lyr-cache-2", ReleaseID: fixtureRelease1ID, DiscNumber: 1, TrackNumber: 2,
+		PlainText: "Cached lyrics", Source: "lrclib",
+	}); err != nil {
+		t.Fatalf("insert cached lyrics: %v", err)
+	}
+	deleted, err := store.ClearCachedTrackLyrics(ctx, fixtureRelease1ID)
+	if err != nil || deleted != 1 {
+		t.Fatalf("ClearCachedTrackLyrics = (%d, %v), want (1, nil)", deleted, err)
+	}
+	if _, err := store.GetTrackLyrics(ctx, fixtureRelease1ID, 1, 2); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("cached lyrics not cleared: err=%v", err)
+	}
+	stillManual, err := store.GetTrackLyrics(ctx, fixtureRelease1ID, 1, 1)
+	if err != nil || stillManual.Source != "manual" || stillManual.PlainText != "Edited handcrafted lyrics" {
+		t.Fatalf("manual lyrics damaged by ClearCachedTrackLyrics: (%+v, %v)", stillManual, err)
+	}
+}
+
+func TestGalleryReleaseProfileGuards(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertRelease(t, db, fixtureRelease1ID, "Goldberg Variations", 1981)
+	insertRelease(t, db, fixtureRelease2ID, "Pop Album", 1997)
+
+	store := NewGalleryStore(db)
+
+	// Set repertoire='classical' then populate liner_notes and tracklist_json.
+	prof, err := store.SetReleaseRepertoire(ctx, fixtureRelease1ID, "classical")
+	if err != nil || prof.Repertoire != "classical" {
+		t.Fatalf("SetReleaseRepertoire classical = (%+v, %v)", prof, err)
+	}
+	prof, err = store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:     fixtureRelease1ID,
+		TracklistJSON: strPtrTest(`[{"title":"Aria"}]`),
+		LinerNotes:    strPtrTest("Original liner notes"),
+		ArchiveSource: strPtrTest("musicbrainz"),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseArchiveCache initial: %v", err)
+	}
+	if prof.Repertoire != "classical" || prof.LinerNotes != "Original liner notes" || prof.TracklistJSON != `[{"title":"Aria"}]` {
+		t.Fatalf("unexpected initial archive cache profile: %+v", prof)
+	}
+
+	// Update credits_json ONLY; repertoire, liner_notes, tracklist_json, archive_source must be preserved.
+	prof, err = store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:   fixtureRelease1ID,
+		CreditsJSON: strPtrTest(`[{"role":"Piano","value":"Glenn Gould"}]`),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseArchiveCache credits only: %v", err)
+	}
+	if prof.Repertoire != "classical" ||
+		prof.LinerNotes != "Original liner notes" ||
+		prof.TracklistJSON != `[{"title":"Aria"}]` ||
+		prof.ArchiveSource != "musicbrainz" ||
+		prof.CreditsJSON != `[{"role":"Piano","value":"Glenn Gould"}]` {
+		t.Fatalf("partial archive cache update overwrote preserved fields: %+v", prof)
+	}
+
+	// Passing &"" explicitly clears only that column.
+	prof, err = store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:  fixtureRelease1ID,
+		LinerNotes: strPtrTest(""),
+	})
+	if err != nil {
+		t.Fatalf("UpsertReleaseArchiveCache clear liner_notes: %v", err)
+	}
+	if prof.LinerNotes != "" || prof.Repertoire != "classical" || prof.CreditsJSON != `[{"role":"Piano","value":"Glenn Gould"}]` {
+		t.Fatalf("explicit clear behaved unexpectedly: %+v", prof)
+	}
+
+	// SetReleaseRepertoire updates only repertoire and preserves cache columns.
+	prof, err = store.SetReleaseRepertoire(ctx, fixtureRelease1ID, "other")
+	if err != nil {
+		t.Fatalf("SetReleaseRepertoire other: %v", err)
+	}
+	if prof.Repertoire != "other" || prof.TracklistJSON != `[{"title":"Aria"}]` || prof.CreditsJSON != `[{"role":"Piano","value":"Glenn Gould"}]` {
+		t.Fatalf("SetReleaseRepertoire cleared cache fields: %+v", prof)
+	}
+
+	// ClearReleaseArchiveCache NULLs external cache columns without deleting the row or touching repertoire.
+	cleared, err := store.ClearReleaseArchiveCache(ctx, fixtureRelease1ID)
+	if err != nil || cleared != 1 {
+		t.Fatalf("ClearReleaseArchiveCache = (%d, %v), want (1, nil)", cleared, err)
+	}
+	prof, err = store.GetReleaseProfile(ctx, fixtureRelease1ID)
+	if err != nil {
+		t.Fatalf("GetReleaseProfile after clear: %v", err)
+	}
+	if prof.Repertoire != "other" || prof.TracklistJSON != "" || prof.CreditsJSON != "" || prof.LinerNotes != "" || prof.ArchiveSource != "" {
+		t.Fatalf("ClearReleaseArchiveCache damaged row: %+v", prof)
+	}
+
+	// New row created via UpsertReleaseArchiveCache defaults repertoire to 'pop'.
+	popProf, err := store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:  fixtureRelease2ID,
+		LinerNotes: strPtrTest("Pop notes"),
+	})
+	if err != nil || popProf.Repertoire != "pop" || popProf.LinerNotes != "Pop notes" {
+		t.Fatalf("new archive cache profile = (%+v, %v), want repertoire='pop'", popProf, err)
+	}
+}
+
+func TestGalleryEnsureAlbumDefaultRecordingConcurrencyAndNilYears(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	store := NewGalleryStore(db)
+
+	if _, err := store.UpsertWork(ctx, GalleryWorkRow{
+		ID: "w-album-1997", Kind: "album", Title: "David Tao", FirstReleaseYear: intPtrTest(1997), ReleaseType: "studio",
+	}); err != nil {
+		t.Fatalf("UpsertWork album: %v", err)
+	}
+	if _, err := store.UpsertWork(ctx, GalleryWorkRow{
+		ID: "w-comp-1997", Kind: "composition", Title: "BWV 988",
+	}); err != nil {
+		t.Fatalf("UpsertWork composition: %v", err)
+	}
+
+	// Composition rejected; nonexistent rejected.
+	if _, err := store.EnsureAlbumDefaultRecording(ctx, "w-comp-1997"); !errors.Is(err, core.ErrInvalidInput) {
+		t.Fatalf("composition err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := store.EnsureAlbumDefaultRecording(ctx, "w-does-not-exist"); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("missing work err = %v, want ErrNotFound", err)
+	}
+
+	// 16 concurrent callers must produce exactly one default recording with nil years.
+	const workers = 16
+	start := make(chan struct{})
+	type result struct {
+		rec GalleryRecordingRow
+		err error
+	}
+	results := make([]result, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			rec, err := store.EnsureAlbumDefaultRecording(ctx, "w-album-1997")
+			results[idx] = result{rec: rec, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	var firstID string
+	for i, res := range results {
+		if res.err != nil {
+			t.Fatalf("worker %d failed: %v", i, res.err)
+		}
+		if res.rec.RecordingYearStart != nil || res.rec.RecordingYearEnd != nil {
+			t.Fatalf("worker %d returned fabricated recording years: start=%v end=%v",
+				i, res.rec.RecordingYearStart, res.rec.RecordingYearEnd)
+		}
+		if firstID == "" {
+			firstID = res.rec.ID
+		} else if res.rec.ID != firstID {
+			t.Fatalf("worker %d got recording %s, want %s", i, res.rec.ID, firstID)
+		}
+	}
+
+	recs, err := store.ListRecordingsByWork(ctx, "w-album-1997")
+	if err != nil {
+		t.Fatalf("ListRecordingsByWork: %v", err)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("expected exactly 1 default recording, got %d", len(recs))
+	}
+	if recs[0].Recording.RecordingYearStart != nil || recs[0].Recording.RecordingYearEnd != nil {
+		t.Fatalf("stored default recording has non-nil years: %+v", recs[0].Recording)
 	}
 }

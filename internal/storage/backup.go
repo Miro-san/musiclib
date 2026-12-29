@@ -188,9 +188,15 @@ func Backup(ctx context.Context, db *sql.DB, destPath string) (BackupInfo, error
 // inside the private temporary directory, then removes the directory itself.
 // Every path it touches was created by this Backup call inside tempDir.
 func removeBackupTempDir(tempPath, tempDir string) error {
+	return removeTempDir(tempPath, tempDir, backupRemoveFile)
+}
+
+// removeTempDir removes tempPath, any SQLite sidecar files (-journal, -wal,
+// -shm) inside tempDir, and then tempDir itself.
+func removeTempDir(tempPath, tempDir string, removeFn func(string) error) error {
 	var errs []error
 	for _, p := range []string{tempPath, tempPath + "-journal", tempPath + "-wal", tempPath + "-shm"} {
-		if err := backupRemoveFile(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeFn(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
@@ -201,7 +207,9 @@ func removeBackupTempDir(tempPath, tempDir string) error {
 }
 
 // verifyBackupAgainstSource reopens backupPath read-only and checks that it is
-// intact and matches source in schema version, schema objects, and table data.
+// intact, satisfies foreign key constraints, matches source in schema version,
+// schema objects, and table data, and (for versions within [1, LatestSchemaVersion])
+// satisfies embedded migration history and required-table checks.
 func verifyBackupAgainstSource(ctx context.Context, source *sql.DB, backupPath string) (int, error) {
 	backupDB, err := openReadOnly(ctx, backupPath)
 	if err != nil {
@@ -211,6 +219,9 @@ func verifyBackupAgainstSource(ctx context.Context, source *sql.DB, backupPath s
 
 	if err := checkIntegrity(ctx, backupDB); err != nil {
 		return 0, fmt.Errorf("backup integrity_check: %w", err)
+	}
+	if err := checkForeignKeys(ctx, backupDB); err != nil {
+		return 0, fmt.Errorf("backup foreign_key_check: %w", err)
 	}
 
 	sourceState, err := captureDatabaseState(ctx, source)
@@ -223,6 +234,11 @@ func verifyBackupAgainstSource(ctx context.Context, source *sql.DB, backupPath s
 	}
 	if err := compareDatabaseStates(sourceState, "source", backupState, "backup"); err != nil {
 		return 0, err
+	}
+	if backupState.SchemaVersion >= 1 && backupState.SchemaVersion <= LatestSchemaVersion {
+		if err := validateEmbeddedSchema(ctx, backupDB, backupState.SchemaVersion); err != nil {
+			return 0, fmt.Errorf("backup schema validation: %w", err)
+		}
 	}
 	return backupState.SchemaVersion, nil
 }
@@ -317,6 +333,47 @@ func checkIntegrity(ctx context.Context, db *sql.DB) error {
 		return errors.New("PRAGMA integrity_check returned no rows")
 	}
 	return fmt.Errorf("PRAGMA integrity_check reported problems: %s", strings.Join(results, "; "))
+}
+
+// checkForeignKeys runs PRAGMA foreign_key_check and fails if any row violates
+// a declared foreign key constraint (for example, orphan rows in gallery_activity).
+func checkForeignKeys(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("PRAGMA foreign_key_check: %w", err)
+	}
+	defer rows.Close()
+
+	const maxDetails = 10
+	var details []string
+	total := 0
+	for rows.Next() {
+		var tbl, parent string
+		var rowid sql.NullInt64
+		var fkid int
+		if err := rows.Scan(&tbl, &rowid, &parent, &fkid); err != nil {
+			return fmt.Errorf("scan PRAGMA foreign_key_check: %w", err)
+		}
+		total++
+		if len(details) < maxDetails {
+			rowStr := "NULL"
+			if rowid.Valid {
+				rowStr = strconv.FormatInt(rowid.Int64, 10)
+			}
+			details = append(details, fmt.Sprintf("table=%q rowid=%s parent=%q fkid=%d", tbl, rowStr, parent, fkid))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate PRAGMA foreign_key_check: %w", err)
+	}
+	if total == 0 {
+		return nil
+	}
+	suffix := ""
+	if total > len(details) {
+		suffix = fmt.Sprintf("; ... (%d more)", total-len(details))
+	}
+	return fmt.Errorf("PRAGMA foreign_key_check reported %d violation(s): %s%s", total, strings.Join(details, "; "), suffix)
 }
 
 // schemaObject is one non-internal entry in sqlite_master.

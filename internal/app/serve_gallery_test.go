@@ -273,6 +273,10 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureAlbumDefaultRecording #1: %v", err)
 	}
+	if rec1.RecordingYearStart != nil || rec1.RecordingYearEnd != nil {
+		t.Fatalf("EnsureAlbumDefaultRecording fabricated years: start=%v end=%v, want nil",
+			rec1.RecordingYearStart, rec1.RecordingYearEnd)
+	}
 	rec2, err := gSvc.EnsureAlbumDefaultRecording(ctx, work.ID)
 	if err != nil || rec2.ID != rec1.ID {
 		t.Fatalf("EnsureAlbumDefaultRecording did not reuse recording: rec1=%s rec2=%s err=%v", rec1.ID, rec2.ID, err)
@@ -299,28 +303,30 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 	}
 
 	// Profiles: CD editorial with tracklist & 待核对 credit; Pending with notes (must downgrade); Classical excluded.
-	if _, err := gStore.UpsertReleaseProfile(ctx, storage.GalleryReleaseProfileRow{
+	cdTracklist := `[{"disc_number":1,"track_number":1,"title":"Airport 10:30"},{"disc_number":1,"track_number":2,"title":"Love Can Be So Simple"}]`
+	cdCredits := `[{"role":"Producer","value":"David Tao"},{"role":"Mix","value":"待核对"}]`
+	cdNotes := "Landmark Mandarin R&B debut."
+	cdSource := "manual"
+	if _, err := gStore.UpsertReleaseArchiveCache(ctx, storage.GalleryReleaseArchiveCachePatch{
 		ReleaseID:     relCD,
-		Repertoire:    "pop",
-		TracklistJSON: `[{"disc_number":1,"track_number":1,"title":"Airport 10:30"},{"disc_number":1,"track_number":2,"title":"Love Can Be So Simple"}]`,
-		CreditsJSON:   `[{"role":"Producer","value":"David Tao"},{"role":"Mix","value":"待核对"}]`,
-		LinerNotes:    "Landmark Mandarin R&B debut.",
-		ArchiveSource: "manual",
+		TracklistJSON: &cdTracklist,
+		CreditsJSON:   &cdCredits,
+		LinerNotes:    &cdNotes,
+		ArchiveSource: &cdSource,
 	}); err != nil {
-		t.Fatalf("UpsertReleaseProfile CD: %v", err)
+		t.Fatalf("UpsertReleaseArchiveCache CD: %v", err)
 	}
-	if _, err := gStore.UpsertReleaseProfile(ctx, storage.GalleryReleaseProfileRow{
+	pendingCredits := `[{"role":"Producer","value":"Real Name"}]`
+	pendingNotes := "Real notes that must degrade because release is pending_confirmation."
+	if _, err := gStore.UpsertReleaseArchiveCache(ctx, storage.GalleryReleaseArchiveCachePatch{
 		ReleaseID:   relPending,
-		Repertoire:  "pop",
-		CreditsJSON: `[{"role":"Producer","value":"Real Name"}]`,
-		LinerNotes:  "Real notes that must degrade because release is pending_confirmation.",
+		CreditsJSON: &pendingCredits,
+		LinerNotes:  &pendingNotes,
 	}); err != nil {
-		t.Fatalf("UpsertReleaseProfile pending: %v", err)
+		t.Fatalf("UpsertReleaseArchiveCache pending: %v", err)
 	}
-	if _, err := gStore.UpsertReleaseProfile(ctx, storage.GalleryReleaseProfileRow{
-		ReleaseID: relClassic, Repertoire: "classical",
-	}); err != nil {
-		t.Fatalf("UpsertReleaseProfile classical: %v", err)
+	if _, err := gStore.SetReleaseRepertoire(ctx, relClassic, "classical"); err != nil {
+		t.Fatalf("SetReleaseRepertoire classical: %v", err)
 	}
 
 	// Lyrics only on track 1 (must NOT appear inline in /api/v1/pop/albums).
