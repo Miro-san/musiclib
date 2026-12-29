@@ -68,6 +68,43 @@ func (c *MusicBrainzClient) LookupAlbum(ctx context.Context, q Query) (Result, e
 	return Result{Provider: ProviderMusicBrainz, Status: StatusNotFound, FetchedAt: c.now().UTC()}, nil
 }
 
+// SearchReleaseCandidates returns deduplicated MusicBrainz release candidates
+// without collapsing ties so downstream callers can apply strict auto-match
+// rules in pure branch logic.
+func (c *MusicBrainzClient) SearchReleaseCandidates(ctx context.Context, q Query) ([]AlbumCandidate, Evidence, error) {
+	queries := buildMBQueries(q.Album, q.Artist)
+	if len(queries) == 0 {
+		return nil, Evidence{Provider: ProviderMusicBrainz, FetchedAt: c.now().UTC()}, nil
+	}
+	seen := make(map[string]bool)
+	var all []AlbumCandidate
+	var lastEv Evidence
+	for _, lucene := range queries {
+		u := c.baseURL + "/ws/2/release/?query=" + url.QueryEscape(lucene) + "&fmt=json&limit=10"
+		var cands []AlbumCandidate
+		ev, err := c.fetch(ctx, u, func(raw []byte) error {
+			var err error
+			cands, err = parseMusicBrainzResponse(raw)
+			return err
+		})
+		if err != nil {
+			return nil, Evidence{}, err
+		}
+		lastEv = ev
+		for _, cand := range cands {
+			if seen[cand.MBID] {
+				continue
+			}
+			seen[cand.MBID] = true
+			all = append(all, cand)
+		}
+		if len(all) > 0 {
+			break
+		}
+	}
+	return all, lastEv, nil
+}
+
 func escapeLucenePhrase(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 	return r.Replace(strings.TrimSpace(s))

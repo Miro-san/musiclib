@@ -286,8 +286,8 @@ func TestGallerySyncEndToEndDryRunIdempotentAndHTTP(t *testing.T) {
 
 	// Create synthetic album A files.
 	dirA := filepath.Join(nasRoot, "Sync Artist", "Album A")
-	folderJPG := writeTestJPEG(t, filepath.Join(dirA, "folder.jpg"), color.NRGBA{R: 20, G: 120, B: 220, A: 255}, 24, 24)
-	_ = writeTestJPEG(t, filepath.Join(dirA, "large_cover.jpg"), color.NRGBA{R: 200, G: 40, B: 40, A: 255}, 24, 24)
+	_ = writeTestJPEG(t, filepath.Join(dirA, "folder.jpg"), color.NRGBA{R: 20, G: 120, B: 220, A: 255}, 24, 24)
+	largeCoverJPG := writeTestJPEG(t, filepath.Join(dirA, "large_cover.jpg"), color.NRGBA{R: 200, G: 40, B: 40, A: 255}, 24, 24)
 	writeSyntheticFLACWithCover(t, filepath.Join(dirA, "M5000001.flac"), nil, "image/jpeg")
 	writeSyntheticFLACWithCover(t, filepath.Join(dirA, "M5000002.flac"), nil, "image/jpeg")
 	writeSyntheticFLACWithCover(t, filepath.Join(dirA, "M5000003.flac"), nil, "image/jpeg")
@@ -406,9 +406,9 @@ func TestGallerySyncEndToEndDryRunIdempotentAndHTTP(t *testing.T) {
 		t.Fatalf("unexpected sync #1 summary: %+v", sum1)
 	}
 
-	// Verify folder.jpg beat large_cover.jpg for relA, and embedded PNG cached for relB.
-	folderSum := sha256.Sum256(folderJPG)
-	folderSHA := hex.EncodeToString(folderSum[:])
+	// Verify large_cover.jpg beat folder.jpg for relA, and embedded PNG cached for relB.
+	largeCoverSum := sha256.Sum256(largeCoverJPG)
+	largeCoverSHA := hex.EncodeToString(largeCoverSum[:])
 	pngSum := sha256.Sum256(embeddedPNG)
 	pngSHA := hex.EncodeToString(pngSum[:])
 
@@ -416,8 +416,8 @@ func TestGallerySyncEndToEndDryRunIdempotentAndHTTP(t *testing.T) {
 	for _, r := range sum1.Releases {
 		repByID[r.ReleaseID] = r
 	}
-	if repByID[relA].CoverSource != "external:folder.jpg" ||
-		repByID[relA].CoverRelPath != "by-sha256/"+folderSHA[:2]+"/"+folderSHA+".jpg" {
+	if repByID[relA].CoverSource != "external:large_cover.jpg" ||
+		repByID[relA].CoverRelPath != "by-sha256/"+largeCoverSHA[:2]+"/"+largeCoverSHA+".jpg" {
 		t.Fatalf("relA cover unexpected: %+v", repByID[relA])
 	}
 	if repByID[relB].CoverSource != "embedded:01.flac" ||

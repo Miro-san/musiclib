@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // PopGalleryBatchOptions selects which optional gallery_* tables/columns are
@@ -547,6 +549,222 @@ func (s *GalleryStore) LoadGallerySyncSnapshot(ctx context.Context, releaseID st
 	}
 	if err := lRows.Close(); err != nil {
 		return GallerySyncSnapshot{}, fmt.Errorf("storage: close gallery_track_lyrics sources: %w", err)
+	}
+
+	return snap, nil
+}
+
+// EnrichBatchReleaseRow holds one active release plus its active external IDs
+// and current gallery profile metadata loaded in a single read-only snapshot.
+type EnrichBatchReleaseRow struct {
+	ReleaseID            string
+	Title                string
+	ReleaseYear          *int
+	ReleaseDateText      string
+	PrimaryArtistID      string
+	PrimaryArtistName    string
+	CanonicalArtistName  string
+	MusicBrainzReleaseID string
+	DiscogsReleaseID     int64
+	Repertoire           string
+	TracklistJSON        string
+	CreditsJSON          string
+	ArchiveSource        string
+}
+
+// GalleryEnrichBatchSnapshot holds all data needed by `musiclib gallery enrich-batch`
+// loaded inside a single short read-only transaction (zero N+1 queries).
+type GalleryEnrichBatchSnapshot struct {
+	Releases             []EnrichBatchReleaseRow
+	ExistingLyrics       map[string]map[GalleryLyricTrackKey]GalleryTrackLyricsRow
+	ExistingTranslations map[string]map[GalleryLyricTrackKey]GalleryTrackLyricTranslationMeta
+}
+
+// LoadGalleryEnrichBatchSnapshot loads active releases (or only releaseID when
+// non-empty) together with active external_identities (musicbrainz/discogs),
+// gallery_release_profiles, gallery_track_lyrics, and
+// gallery_track_lyric_translations metadata for targetLang.
+func (s *GalleryStore) LoadGalleryEnrichBatchSnapshot(ctx context.Context, releaseID, targetLang string) (GalleryEnrichBatchSnapshot, error) {
+	releaseID = strings.TrimSpace(releaseID)
+	targetLang = strings.TrimSpace(targetLang)
+
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: begin read-only tx for gallery enrich-batch snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	snap := GalleryEnrichBatchSnapshot{
+		Releases:             []EnrichBatchReleaseRow{},
+		ExistingLyrics:       make(map[string]map[GalleryLyricTrackKey]GalleryTrackLyricsRow),
+		ExistingTranslations: make(map[string]map[GalleryLyricTrackKey]GalleryTrackLyricTranslationMeta),
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT r.id, r.title, r.release_year, COALESCE(r.release_date_text, ''),
+		       COALESCE(ra_main.artist_id, ''),
+		       COALESCE(NULLIF(trim(ra_main.credited_name), ''), ra_main.canonical_name, ''),
+		       COALESCE(ra_main.canonical_name, ''),
+		       COALESCE(p.repertoire, ''),
+		       COALESCE(p.tracklist_json, ''),
+		       COALESCE(p.credits_json, ''),
+		       COALESCE(p.archive_source, '')
+		  FROM releases r
+		  LEFT JOIN (
+		      SELECT ra.release_id, ra.artist_id, ra.credited_name, a.canonical_name,
+		             ROW_NUMBER() OVER (
+		                 PARTITION BY ra.release_id
+		                 ORDER BY CASE WHEN ra.role = 'main' THEN 0 ELSE 1 END, ra.position ASC, ra.artist_id ASC
+		             ) AS rn
+		        FROM release_artists ra
+		        LEFT JOIN artists a ON a.id = ra.artist_id
+		  ) ra_main ON ra_main.release_id = r.id AND ra_main.rn = 1
+		  LEFT JOIN gallery_release_profiles p ON p.release_id = r.id
+		 WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = r.id AND ci.status = 'active')
+		   AND (? = '' OR r.id = ?)
+		 ORDER BY r.id ASC`, releaseID, releaseID)
+	if err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: query active releases for enrich-batch: %w", err)
+	}
+	idxByRelease := make(map[string]int)
+	for rows.Next() {
+		var row EnrichBatchReleaseRow
+		var year sql.NullInt64
+		if err := rows.Scan(
+			&row.ReleaseID, &row.Title, &year, &row.ReleaseDateText,
+			&row.PrimaryArtistID, &row.PrimaryArtistName, &row.CanonicalArtistName,
+			&row.Repertoire, &row.TracklistJSON, &row.CreditsJSON, &row.ArchiveSource,
+		); err != nil {
+			_ = rows.Close()
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: scan enrich-batch release: %w", err)
+		}
+		row.ReleaseYear = intPtrFromNull(year)
+		idxByRelease[row.ReleaseID] = len(snap.Releases)
+		snap.Releases = append(snap.Releases, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: iterate enrich-batch releases: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: close enrich-batch releases: %w", err)
+	}
+
+	if len(snap.Releases) == 0 {
+		return snap, nil
+	}
+
+	// Load active external_identities (musicbrainz/discogs) for releases.
+	extRows, err := tx.QueryContext(ctx, `
+		SELECT entity_id, provider, external_id
+		  FROM external_identities
+		 WHERE entity_type = 'release'
+		   AND status = 'active'
+		   AND provider IN ('musicbrainz', 'discogs')
+		   AND length(trim(external_id)) > 0
+		   AND (? = '' OR entity_id = ?)
+		 ORDER BY entity_id ASC, provider ASC, created_at ASC, id ASC`, releaseID, releaseID)
+	if err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: query external_identities for enrich-batch: %w", err)
+	}
+	for extRows.Next() {
+		var relID, provider, extID string
+		if err := extRows.Scan(&relID, &provider, &extID); err != nil {
+			_ = extRows.Close()
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: scan external_identity for enrich-batch: %w", err)
+		}
+		pos, ok := idxByRelease[relID]
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(extID)
+		switch strings.ToLower(strings.TrimSpace(provider)) {
+		case "musicbrainz":
+			if snap.Releases[pos].MusicBrainzReleaseID == "" {
+				snap.Releases[pos].MusicBrainzReleaseID = trimmed
+			}
+		case "discogs":
+			if snap.Releases[pos].DiscogsReleaseID == 0 {
+				if id, perr := strconv.ParseInt(trimmed, 10, 64); perr == nil && id > 0 {
+					snap.Releases[pos].DiscogsReleaseID = id
+				}
+			}
+		}
+	}
+	if err := extRows.Err(); err != nil {
+		_ = extRows.Close()
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: iterate external_identities for enrich-batch: %w", err)
+	}
+	if err := extRows.Close(); err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: close external_identities for enrich-batch: %w", err)
+	}
+
+	// Load existing gallery_track_lyrics rows for active releases.
+	lRows, err := tx.QueryContext(ctx, `
+		SELECT id, release_id, disc_number, track_number, track_title, plain_text, synced_lrc, source, updated_at
+		  FROM gallery_track_lyrics
+		 WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = gallery_track_lyrics.release_id AND ci.status = 'active')
+		   AND (? = '' OR release_id = ?)
+		 ORDER BY release_id, disc_number, track_number`, releaseID, releaseID)
+	if err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: query gallery_track_lyrics for enrich-batch: %w", err)
+	}
+	for lRows.Next() {
+		var r GalleryTrackLyricsRow
+		var title, plain, synced sql.NullString
+		if err := lRows.Scan(&r.ID, &r.ReleaseID, &r.DiscNumber, &r.TrackNumber, &title, &plain, &synced, &r.Source, &r.UpdatedAt); err != nil {
+			_ = lRows.Close()
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: scan gallery_track_lyrics for enrich-batch: %w", err)
+		}
+		r.TrackTitle = title.String
+		r.PlainText = plain.String
+		r.SyncedLRC = synced.String
+		key := GalleryLyricTrackKey{DiscNumber: r.DiscNumber, TrackNumber: r.TrackNumber}
+		if snap.ExistingLyrics[r.ReleaseID] == nil {
+			snap.ExistingLyrics[r.ReleaseID] = make(map[GalleryLyricTrackKey]GalleryTrackLyricsRow)
+		}
+		snap.ExistingLyrics[r.ReleaseID][key] = r
+	}
+	if err := lRows.Err(); err != nil {
+		_ = lRows.Close()
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: iterate gallery_track_lyrics for enrich-batch: %w", err)
+	}
+	if err := lRows.Close(); err != nil {
+		return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: close gallery_track_lyrics for enrich-batch: %w", err)
+	}
+
+	// Load existing translation metadata when targetLang is specified.
+	if targetLang != "" {
+		tRows, err := tx.QueryContext(ctx, `
+			SELECT release_id, disc_number, track_number, provider, source_hash
+			  FROM gallery_track_lyric_translations
+			 WHERE target_lang = ?
+			   AND EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = gallery_track_lyric_translations.release_id AND ci.status = 'active')
+			   AND (? = '' OR release_id = ?)
+			 ORDER BY release_id, disc_number, track_number`, targetLang, releaseID, releaseID)
+		if err != nil {
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: query gallery_track_lyric_translations for enrich-batch: %w", err)
+		}
+		for tRows.Next() {
+			var relID string
+			var key GalleryLyricTrackKey
+			var meta GalleryTrackLyricTranslationMeta
+			if err := tRows.Scan(&relID, &key.DiscNumber, &key.TrackNumber, &meta.Provider, &meta.SourceHash); err != nil {
+				_ = tRows.Close()
+				return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: scan gallery_track_lyric_translations for enrich-batch: %w", err)
+			}
+			if snap.ExistingTranslations[relID] == nil {
+				snap.ExistingTranslations[relID] = make(map[GalleryLyricTrackKey]GalleryTrackLyricTranslationMeta)
+			}
+			snap.ExistingTranslations[relID][key] = meta
+		}
+		if err := tRows.Err(); err != nil {
+			_ = tRows.Close()
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: iterate gallery_track_lyric_translations for enrich-batch: %w", err)
+		}
+		if err := tRows.Close(); err != nil {
+			return GalleryEnrichBatchSnapshot{}, fmt.Errorf("storage: close gallery_track_lyric_translations for enrich-batch: %w", err)
+		}
 	}
 
 	return snap, nil

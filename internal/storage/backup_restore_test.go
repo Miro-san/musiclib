@@ -1338,8 +1338,8 @@ func TestRestoreValidV4BackupAndUpgradeToV5(t *testing.T) {
 	}
 	defer upgraded.Close()
 
-	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 5 {
-		t.Fatalf("SchemaVersion after upgrade = (%d, %v), want 5", sv, err)
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion after upgrade = (%d, %v), want %d", sv, err, LatestSchemaVersion)
 	}
 	if got := tableNames(t, upgraded); !reflect.DeepEqual(got, expectedTables) {
 		t.Fatalf("tables after upgrade = %v, want %v", got, expectedTables)

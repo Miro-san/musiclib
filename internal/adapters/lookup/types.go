@@ -12,9 +12,11 @@ import (
 
 // Provider constants identify read-only external metadata sources.
 const (
-	ProviderApple       = "apple"
-	ProviderMusicBrainz = "musicbrainz"
-	ProviderDiscogs     = "discogs"
+	ProviderApple        = "apple"
+	ProviderMusicBrainz  = "musicbrainz"
+	ProviderDiscogs      = "discogs"
+	ProviderLRCLIB       = "lrclib"
+	ProviderOpenAICompat = "openai_compat"
 )
 
 // EnvCacheDir optionally overrides the standalone lookup cache directory.

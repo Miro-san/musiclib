@@ -30,14 +30,20 @@ const (
 // galleryCLIDeps allows tests to inject mock HTTP endpoints, clients, and clocks
 // without exposing internal flags on the CLI surface.
 type galleryCLIDeps struct {
-	mbBaseURL      string
-	discogsBaseURL string
-	httpClient     *http.Client
-	prober         core.TagProber
-	now            func() time.Time
+	mbBaseURL        string
+	discogsBaseURL   string
+	lrclibBaseURL    string
+	translateBaseURL string
+	translateAPIKey  string
+	translateModel   string
+	minInterval      time.Duration
+	retryBase        time.Duration
+	httpClient       *http.Client
+	prober           core.TagProber
+	now              func() time.Time
 }
 
-// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|sync|status>`.
+// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status>`.
 func RunGallery(args []string, stdout, stderr io.Writer) int {
 	return runGalleryWithDeps(args, stdout, stderr, galleryCLIDeps{})
 }
@@ -46,7 +52,7 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
 		return writeCLIError(stderr, false, "USAGE_ERROR", "missing gallery subcommand",
-			"用法: musiclib gallery <cover-register|lyrics-import|enrich|sync|status> ...", ExitUsage)
+			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status> ...", ExitUsage)
 	}
 	switch args[0] {
 	case "cover-register":
@@ -55,13 +61,15 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 		return runGalleryLyricsImport(args[1:], stdout, stderr, deps)
 	case "enrich":
 		return runGalleryEnrich(args[1:], stdout, stderr, deps)
+	case "enrich-batch":
+		return runGalleryEnrichBatch(args[1:], stdout, stderr, deps)
 	case "sync":
 		return runGallerySync(args[1:], stdout, stderr, deps)
 	case "status":
 		return runGalleryStatus(args[1:], stdout, stderr)
 	default:
 		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown gallery subcommand %q", args[0]),
-			"可用子命令: cover-register, lyrics-import, enrich, sync, status", ExitUsage)
+			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status", ExitUsage)
 	}
 }
 
@@ -761,6 +769,6 @@ func runGalleryStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  已关联 gallery_works: %d\n", st.LinkedWorkReleases)
 	fmt.Fprintf(stdout, "  已注册封面: %d（含主色 dominant_rgb: %d）\n", st.ReleasesWithCover, st.ReleasesWithDominantRGB)
 	fmt.Fprintf(stdout, "  已有曲目表: %d，已有 Credits: %d\n", st.ReleasesWithTracklist, st.ReleasesWithCredits)
-	fmt.Fprintf(stdout, "  已有歌词发行: %d（曲目数: %d）\n", st.ReleasesWithLyrics, st.LyricTracks)
+	fmt.Fprintf(stdout, "  已有歌词发行: %d（曲目数: %d，已翻译曲目数: %d）\n", st.ReleasesWithLyrics, st.LyricTracks, st.TranslatedLyricTracks)
 	return ExitOK
 }
