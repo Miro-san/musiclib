@@ -52,11 +52,11 @@ const (
  "id":"r2","title":"Andante","first-release-date":"1993","relations":[
  {"target-type":"work","type":"performance","begin":null,"work":{"id":"w3","title":"Symphony, K. 550: II"}}]}}]}]}`
 	searchFixture = `{"pagination":{"page":1,"pages":2,"items":105,"per_page":100},"results":[
- {"type":"release","id":101,"title":"Artist - Album","year":"1999","label":["Label B"],"catno":"B-01","format":["Vinyl","LP"],"barcode":["001234"]},
+ {"type":"release","id":101,"master_id":707,"title":"Artist - Album","year":"1999","label":["Label B"],"catno":"B-01","format":["Vinyl","LP"],"barcode":["001234"]},
  {"type":"release","id":102,"title":"Artist - Album","year":"2001","label":["Label B"],"format":["CD","Album"],"barcode":["001234"]},
  {"type":"release","id":103,"title":"Download","format":["File","FLAC","Album"]},
  {"type":"master","id":104,"title":"Album","format":["CD"]}]}`
-	discFixture = `{"id":101,"title":"Album","artists":[{"name":"Artist","id":4}],"country":"US","year":1999,
+	discFixture = `{"id":101,"master_id":707,"title":"Album","artists":[{"name":"Artist","id":4}],"country":"US","year":1999,
  "labels":[{"id":5,"name":"Label B","catno":"B-01"},{"id":6,"name":"Label C","catno":"C-02"}],
  "formats":[{"name":"Vinyl","qty":"2","descriptions":["LP","Reissue"]}],
  "notes":"Gatefold","companies":[{"entity_type_name":"Pressed By","name":"Plant","id":71}],
@@ -172,7 +172,7 @@ func TestDiscogsEditions(t *testing.T) {
 			}
 			c.limiter = &rateLimiter{}
 			p, err := c.SearchReleases(t.Context(), tc.q)
-			if err != nil || len(p.Candidates) != 2 || p.Candidates[1].ID != 102 || p.Pages != 2 || strings.Contains(p.Evidence.URL, "fixture-token") {
+			if err != nil || len(p.Candidates) != 2 || p.Candidates[0].ID != 101 || p.Candidates[0].MasterID != 707 || p.Candidates[1].MasterID != 0 || p.Candidates[1].ID != 102 || p.Pages != 2 || strings.Contains(p.Evidence.URL, "fixture-token") {
 				t.Fatalf("search: %+v, %v", p.Candidates, err)
 			}
 			if _, err = c.SearchReleases(t.Context(), DiscogsQuery{CatNo: "bad"}); err == nil {
@@ -200,7 +200,7 @@ func TestDiscogsEvidenceAndOffline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Country != "US" || d.PressingCountry != "" || d.Companies[0].Role != "Pressed By" || d.Identifiers[1].Value != "B01-A" || d.Labels[1].CatNo != "C-02" || d.Year != 1999 || d.Formats[0].Quantity != "2" || d.Tracks[0].SubTracks[0].Credits[0].Name != "Guest" || d.Credits[0].Name != "Producer" || d.Notes != "Gatefold" || d.CoverURL != "https://images.invalid/front" {
+	if d.ID != 101 || d.MasterID != 707 || d.Country != "US" || d.PressingCountry != "" || d.Companies[0].Role != "Pressed By" || d.Identifiers[1].Value != "B01-A" || d.Labels[1].CatNo != "C-02" || d.Year != 1999 || d.Formats[0].Quantity != "2" || d.Tracks[0].SubTracks[0].Credits[0].Name != "Guest" || d.Credits[0].Name != "Producer" || d.Notes != "Gatefold" || d.CoverURL != "https://images.invalid/front" {
 		t.Fatalf("release: %+v", d)
 	}
 	if string(d.Evidence.RawJSON) != discFixture || d.Evidence.PayloadSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(discFixture))) {
