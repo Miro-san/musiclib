@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -819,33 +821,33 @@ func stageAndCleanAlbum(
 		}
 		snaps[tr.SourceRelPath] = sourceTrackSnapshot{pcmHash: origPCM, raw: origRM, tags: origTags}
 
-		if _, digest, err := localfs.CopyFileExclusive(srcPath, dstPath); err != nil {
+		ext := strings.ToLower(filepath.Ext(dstPath))
+		if tr.StripFLACTrailing {
+			if ext != ".flac" || tr.SourceSHA256 == "" {
+				return nil, fmt.Errorf("invalid H-010 plan")
+			}
+			if err := tagger.StageCleanFLAC(ctx, srcPath, dstPath, tr.SourceSHA256); err != nil {
+				return nil, err
+			}
+		} else if _, digest, err := localfs.CopyFileExclusive(srcPath, dstPath); err != nil {
 			return nil, err
 		} else if !strings.EqualFold(digest, tr.SourceSHA256) {
 			return nil, fmt.Errorf("source changed during staging: %s", tr.SourceRelPath)
 		}
-		ext := strings.ToLower(filepath.Ext(dstPath))
-		if tr.StripFLACTrailing && ext == ".flac" {
-			if err := tagger.StripFLACTrailingData(ctx, dstPath, tagger.Options{}); err != nil {
-				return nil, err
-			}
-		}
 		var normCover []byte
 		if tr.ResizeEmbedCover {
-			// Older plans predate the multiple-picture guard.
-			if len(origRM.EmbeddedCovers) != 1 {
-				return nil, fmt.Errorf("refusing ambiguous embedded artwork replacement: %s", tr.SourceRelPath)
+			rawCov, err := rawmeta.ExtractPrimaryCover(dstPath)
+			if err != nil {
+				return nil, err
 			}
-			rawCov, _, cerr := rawmeta.ExtractFirstCover(dstPath)
-			if cerr == nil {
-				resized, changed, rerr := tagger.NormalizeEmbeddedCover(rawCov, plan.MaxEmbedCoverPx)
-				if rerr != nil {
-					return nil, rerr
-				}
-				if changed {
-					normCover = resized
-				}
+			resized, changed, err := tagger.NormalizeEmbeddedCover(rawCov, plan.MaxEmbedCoverPx)
+			if err != nil {
+				return nil, err
 			}
+			if !changed {
+				return nil, fmt.Errorf("selected cover no longer needs resizing: %s", tr.SourceRelPath)
+			}
+			normCover = resized
 		}
 		patch := tagger.TagPatch{
 			Title:              tr.TagPatch.Title,
@@ -861,6 +863,25 @@ func stageAndCleanAlbum(
 			DeleteKeys:         tr.TagPatch.DeleteKeys,
 			DeletePrivacyAtoms: tr.TagPatch.DeletePrivacyAtoms,
 		}
+		var before *rawmeta.Artwork
+		var digest [32]byte
+		if tr.ResizeEmbedCover || tr.StripFLACTrailing || len(origRM.EmbeddedCovers) > 1 {
+			before, err = rawmeta.ReadArtwork(srcPath)
+			if err != nil {
+				return nil, err
+			}
+			if tr.StripFLACTrailing {
+				end, err := before.FLACEnd(srcPath)
+				if err != nil {
+					return nil, err
+				}
+				before.AudioEnd = end
+			}
+			digest, err = before.AudioDigest(srcPath)
+			if err != nil {
+				return nil, err
+			}
+		}
 		switch ext {
 		case ".flac":
 			if err := tagger.WriteFLAC(ctx, dstPath, patch, normCover, tagger.Options{}); err != nil {
@@ -873,6 +894,22 @@ func stageAndCleanAlbum(
 		case ".mp3":
 			if err := tagger.WriteMP3(dstPath, patch, normCover); err != nil {
 				return nil, err
+			}
+		}
+		if before != nil {
+			after, err := rawmeta.ReadArtwork(dstPath)
+			if err != nil {
+				return nil, err
+			}
+			if err = before.Verify(after, normCover); err != nil {
+				return nil, err
+			}
+			got, err := after.AudioDigest(dstPath)
+			if err != nil {
+				return nil, err
+			}
+			if got != digest || !bytes.Equal(before.StreamInfo, after.StreamInfo) || !slices.Equal(before.Special, after.Special) {
+				return nil, fmt.Errorf("audio or protected metadata changed: %s", tr.SourceRelPath)
 			}
 		}
 	}
@@ -904,7 +941,7 @@ func stageAndCleanAlbum(
 		}
 	case "extract_embedded":
 		srcTrk := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(ap.Cover.SourceTrackName))
-		data, _, err := rawmeta.ExtractFirstCover(srcTrk)
+		data, err := rawmeta.ExtractPrimaryCover(srcTrk)
 		if err != nil {
 			return nil, err
 		}

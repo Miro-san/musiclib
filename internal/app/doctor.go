@@ -429,7 +429,22 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 			tr.StreamInfoMD5 = rm.StreamInfoMD5
 			tr.RawDetail = rm.RawDetail
 			tr.PrivacyAtoms = rm.PrivacyAtoms
-			for _, c := range rm.EmbeddedCovers {
+			// Project only the display cover into H-005/H-006. A large
+			// back scan must not trigger a resize on every subsequent run.
+			covers := rm.EmbeddedCovers
+			if len(covers) > 1 {
+				art, err := rawmeta.ReadArtwork(full)
+				if err != nil {
+					tr.FormatMismatchError = err.Error()
+				} else if i, err := art.Primary(); err != nil {
+					tr.FormatMismatchError = err.Error()
+				} else if len(art.Pictures) != len(covers) {
+					tr.FormatMismatchError = "incomplete picture inventory"
+				} else {
+					covers = covers[i : i+1]
+				}
+			}
+			for _, c := range covers {
 				tr.EmbeddedCovers = append(tr.EmbeddedCovers, hygiene.CoverInfo{
 					MIMEType:    c.MIMEType,
 					Width:       c.Width,
@@ -442,9 +457,23 @@ func scanDoctorAlbum(ctx context.Context, dir, rootID, relAlbum string, prober *
 		}
 
 		if !skipDecode && tr.FormatMismatchError == "" && runner != nil {
-			if rm.LeadingTag != "" {
-				if _, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); ok {
-					tr.FLACLeadingTag = rm.LeadingTag
+			if rm.LeadingTag != "" || rm.TrailingTag != "" {
+				// A marker alone is not proof. Check the native endpoint even
+				// when the decoders silently tolerate these wrappers.
+				art, err := rawmeta.ReadArtwork(full)
+				if err != nil {
+					tr.FLACCheckError = err.Error()
+				} else if end, err := art.FLACEnd(full); err != nil {
+					tr.FLACCheckError = err.Error()
+				} else if art.FLACStart != 0 || end < art.AudioEnd {
+					if _, ok := verifyFLACBitPerfect(ctx, runner, ext, full, rm); !ok {
+						tr.FLACCheckError = "cannot verify wrapped FLAC PCM against STREAMINFO"
+					} else {
+						tr.FLACLeadingTag = rm.LeadingTag
+						if end < art.AudioEnd {
+							tr.FLACTrailingData = rm.TrailingTag
+						}
+					}
 				}
 			}
 			if derr := runner.DecodeCheck(ctx, full); derr != nil {
