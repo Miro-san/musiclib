@@ -191,6 +191,20 @@ test("synthetic visual-12 and scale-320 datasets stay clean and use root /covers
   }
 });
 
+test("PC distinguishes an empty live ledger from an incomplete or failed read", async () => {
+  const load = (response) => loadPcRecordAlbums({
+    dataSource: "live",
+    syntheticTier: "visual-12",
+    storage: null,
+    fetchPopAlbumsImpl: async () => response,
+  });
+  assert.deepEqual(await load({ albums: [], total: 0 }), []);
+  await assert.rejects(load({ total: 1 }), /收藏数据/);
+  await assert.rejects(load({ albums: [], total: 1 }), /收藏数据/);
+  await assert.rejects(load(Promise.reject(new Error("HTTP 503"))), /HTTP 503/);
+  assert.equal((await load({ albums: [makeLiveAlbumDto()], total: 1 })).length, 1);
+});
+
 test("loadPcRecordAlbums live mode sorts by acquired_on || created_at desc and badges lastViewed", async () => {
   const older = makeLiveAlbumDto({ id: "release:old", title: "Older" });
   older.releases[0].copies[0].item.created_at = "2026-01-01T00:00:00Z";
