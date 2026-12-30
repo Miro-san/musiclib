@@ -1,0 +1,536 @@
+/*
+ * MusicLib PC Gallery V4.0 — Semantic Layered Design Tokens
+ *
+ * Layering contract (Cross-Hall extensible for future Stage 5 Classical Hall):
+ *   1. `:root` holds hall-agnostic metrics ONLY (type scales, spacing, radii,
+ *      breakpoints, z-index layers, motion durations & easings).
+ *   2. `[data-hall="record"]` scopes ALL Record Hall palette values (L0–L4
+ *      surfaces, topbar material, WCAG AA text colors, accent, shadows, glow,
+ *      placeholders), with 3 selectable presets via `data-pc-theme`.
+ *   3. `[data-hall="classical"]` reserves Stage 5 ivory paper tokens without
+ *      implementing classical views.
+ *
+ * Hard rule: Never hardcode #15131C on body or inside component files.
+ */
+
+@property --pc-booth-glow-color {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #3880cc;
+}
+
+:root {
+  /* Typography */
+  --pc-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Helvetica Neue",
+    sans-serif;
+  --pc-font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+
+  --pc-text-artist-hero: 56px;
+  --pc-weight-artist-hero: 700;
+  --pc-text-booth-title: 40px;
+  --pc-weight-booth-title: 600;
+  --pc-text-card-title: 15px;
+  --pc-weight-card-title: 600;
+  --pc-text-cmdk-input: 17px;
+  --pc-text-body: 14px;
+  --pc-weight-body: 400;
+  --pc-text-meta: 12px;
+  --pc-weight-meta: 400;
+  --pc-text-tag: 11px;
+  --pc-weight-tag: 500;
+  --pc-text-rail-tick: 10px;
+  --pc-text-brand: 13px;
+  --pc-weight-brand: 700;
+  --pc-text-nav: 13px;
+  --pc-text-control: 12px;
+  --pc-text-ph-title: 22px;
+  --pc-text-ph-artist: 12px;
+  --pc-text-entity-section: 16px;
+
+  --pc-leading-none: 1;
+  --pc-leading-booth-title: 1.08;
+  --pc-leading-ph-title: 1.18;
+  --pc-leading-tight: 1.3;
+  --pc-leading-card-title: 1.32;
+  --pc-leading-kbd: 1.5;
+  --pc-leading-body: 1.62;
+
+  --pc-tracking-booth-title: -0.025em;
+  --pc-tracking-ph-title: -0.015em;
+  --pc-tracking-tight: 0.01em;
+  --pc-tracking-normal: 0.02em;
+  --pc-tracking-wide: 0.04em;
+  --pc-tracking-brand: 0.16em;
+
+  /* Opacity */
+  --pc-opacity-hidden: 0;
+  --pc-opacity-muted-tick: 0.34;
+  --pc-opacity-cta-hover: 0.9;
+  --pc-opacity-visible: 1;
+
+  /* Spacing */
+  --pc-space-0: 0px;
+  --pc-space-1: 4px;
+  --pc-space-2: 8px;
+  --pc-space-3: 12px;
+  --pc-space-4: 16px;
+  --pc-space-5: 20px;
+  --pc-space-6: 24px;
+  --pc-space-7: 28px;
+  --pc-space-8: 32px;
+  --pc-space-10: 40px;
+  --pc-space-12: 48px;
+  --pc-space-16: 64px;
+
+  /* Radii (Covers <= 2px; controls rounded) */
+  --pc-radius-cover: 2px;
+  --pc-radius-xs: 4px;
+  --pc-radius-sm: 6px;
+  --pc-radius-md: 10px;
+  --pc-radius-lg: 12px;
+  --pc-radius-booth: 16px;
+  --pc-radius-pill: 999px;
+
+  /* Control & Chrome Sizes */
+  --pc-size-hairline: 1px;
+  --pc-size-ring: 2px;
+  --pc-size-focus-offset: 2px;
+  --pc-size-dot: 6px;
+  --pc-size-scrollbar: 6px;
+  --pc-size-drawer-width: 396px;
+  --pc-size-drawer-max-h: 74vh;
+  --pc-size-control-h: 28px;
+  --pc-size-search-h: 32px;
+  --pc-size-cta-h: 32px;
+  --pc-size-decade-menu-w: 136px;
+  --pc-size-rail-width: 28px;
+  --pc-size-rail-width-decade: 46px;
+  --pc-size-rail-tick-h: 19px;
+  --pc-size-rail-tick-decade-h: 26px;
+  --pc-size-rail-tooltip-w: 224px;
+  --pc-size-tooltip-badge: 28px;
+  --pc-size-cmdk-width: 640px;
+  --pc-size-cmdk-max-h: 72vh;
+  --pc-size-cmdk-input-h: 54px;
+  --pc-size-cmdk-footer-h: 36px;
+  --pc-size-cmdk-thumb: 36px;
+  --pc-ph-grain-size: 160px;
+
+  /* Z-Index Layers */
+  --pc-z-l0: 0;
+  --pc-z-booth-glow: 1;
+  --pc-z-l2: 2;
+  --pc-z-l1: 40;
+  --pc-z-l3: 60;
+  --pc-z-l4: 80;
+
+  /* Motion Durations & Easings */
+  --pc-dur-instant: 0ms;
+  --pc-dur-popover: 100ms;
+  --pc-dur-fade-out: 120ms;
+  --pc-dur-hover: 150ms;
+  --pc-dur-hall: 200ms;
+  --pc-dur-rail: 200ms;
+  --pc-dur-switch: 250ms;
+  --pc-dur-flip: 300ms;
+  --pc-dur-shared: 400ms;
+  --pc-dur-glow: 600ms;
+  --pc-stagger-step: 20ms;
+
+  --pc-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --pc-ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --pc-ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+
+  /* Layout & Breakpoint Dimensions (>=1360px default: 1440x900 target) */
+  --pc-page-max-width: 1600px;
+  --pc-page-pad-x: 48px;
+  --pc-page-pad-right: 60px;
+  --pc-topbar-height: 52px;
+  --pc-wall-header-height: 46px;
+  --pc-chrome-total-height: calc(
+    var(--pc-topbar-height) + var(--pc-wall-header-height)
+  );
+  --pc-booth-width: 476px;
+  --pc-booth-pad: 24px;
+  --pc-layout-gap: 40px;
+  --pc-grid-gap-x: 26px;
+  --pc-grid-gap-y: 28px;
+  --pc-card-cover-min: 224px;
+  --pc-booth-sticky-top: calc(var(--pc-chrome-total-height) + var(--pc-space-5));
+  --pc-booth-max-height: calc(
+    100vh - var(--pc-chrome-total-height) - var(--pc-space-10)
+  );
+  --pc-size-detail-max-w: 1180px;
+  --pc-size-detail-cover-w: 420px;
+  --pc-size-entity-single-max-w: 460px;
+  --pc-drawer-offset: 24px;
+  --pc-rail-right-offset: 18px;
+  --pc-cmdk-top-offset: 14vh;
+  --pc-hover-lift-y: -2px;
+  --pc-press-scale: 0.97;
+  --pc-popover-offset-y: 4px;
+  --pc-switch-offset-y: 6px;
+  --pc-topbar-blur: 20px;
+  --pc-booth-glow-inset-top: -38px;
+  --pc-booth-glow-inset-x: -36px;
+  --pc-booth-glow-inset-bottom: -24px;
+  --pc-booth-glow-blur: 36px;
+  --pc-booth-glow-color: #3880cc;
+  --pc-ph-grain-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+}
+
+/* 1024px–1359px Breakpoint (1280x800 target: booth cover 320–360px, 3 wall columns) */
+@media (max-width: 1359px) {
+  :root {
+    --pc-page-pad-x: 32px;
+    --pc-page-pad-right: 54px;
+    --pc-booth-width: 392px;
+    --pc-booth-pad: 20px;
+    --pc-layout-gap: 28px;
+    --pc-grid-gap-x: 20px;
+    --pc-grid-gap-y: 24px;
+    --pc-card-cover-min: 210px;
+    --pc-text-booth-title: 34px;
+    --pc-size-detail-cover-w: 360px;
+    --pc-booth-sticky-top: calc(
+      var(--pc-chrome-total-height) + var(--pc-space-4)
+    );
+    --pc-booth-max-height: calc(
+      100vh - var(--pc-chrome-total-height) - var(--pc-space-8)
+    );
+  }
+}
+
+/* Lower end of 1024–1359px range: booth cover ~320px */
+@media (max-width: 1120px) {
+  :root {
+    --pc-page-pad-x: 24px;
+    --pc-page-pad-right: 50px;
+    --pc-booth-width: 360px;
+    --pc-layout-gap: 24px;
+  }
+}
+
+/* <1024px Breakpoint (Plan B: single-column wall + full-page detail) */
+@media (max-width: 1023px) {
+  :root {
+    --pc-page-pad-x: 24px;
+    --pc-page-pad-right: 48px;
+    --pc-grid-gap-x: 18px;
+    --pc-grid-gap-y: 22px;
+    --pc-card-cover-min: 180px;
+    --pc-text-artist-hero: 40px;
+    --pc-text-booth-title: 32px;
+    --pc-size-detail-cover-w: 340px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --pc-dur-popover: 150ms;
+    --pc-dur-fade-out: 150ms;
+    --pc-dur-hover: 150ms;
+    --pc-dur-hall: 150ms;
+    --pc-dur-rail: 150ms;
+    --pc-dur-switch: 150ms;
+    --pc-dur-flip: 150ms;
+    --pc-dur-shared: 150ms;
+    --pc-dur-glow: 150ms;
+    --pc-hover-lift-y: 0px;
+    --pc-press-scale: 1;
+    --pc-popover-offset-y: 0px;
+    --pc-switch-offset-y: 0px;
+  }
+}
+
+/* ── Record Hall Theme 1 (Default): 深紫墨 (purple-ink) ── */
+[data-hall="record"],
+[data-hall="record"][data-pc-theme="purple-ink"] {
+  color-scheme: dark;
+  --pc-surface-l0: #15131c;
+  --pc-surface-l1: rgba(28, 26, 37, 0.78);
+  --pc-surface-l2: #221f2c;
+  --pc-surface-l3: #2a2736;
+  --pc-surface-l4: #312d3f;
+
+  --pc-topbar-bg: var(--pc-surface-l1);
+  --pc-topbar-blur: 20px;
+  --pc-topbar-border: rgba(255, 255, 255, 0.08);
+
+  --pc-surface-control: rgba(255, 255, 255, 0.045);
+  --pc-surface-control-hover: rgba(255, 255, 255, 0.09);
+  --pc-surface-control-active: rgba(255, 255, 255, 0.13);
+  --pc-surface-kbd: rgba(255, 255, 255, 0.07);
+  --pc-surface-row-hover: rgba(255, 255, 255, 0.06);
+  --pc-surface-cmdk-active: rgba(255, 255, 255, 0.07);
+  --pc-scrim-l4: rgba(10, 9, 14, 0.2);
+
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --pc-border-subtle: rgba(255, 255, 255, 0.06);
+  --pc-border-divider: rgba(255, 255, 255, 0.065);
+  --pc-border-control: rgba(255, 255, 255, 0.11);
+  --pc-border-control-hover: rgba(255, 255, 255, 0.2);
+  --pc-border-floating: rgba(255, 255, 255, 0.07);
+  --pc-border-transparent: transparent;
+
+  --pc-text-primary: #f3f1f8;
+  --pc-text-secondary: #b8b3c7;
+  --pc-text-muted: #a39db6;
+  --pc-text-dim: #756f88;
+  --pc-text-on-accent: #0a1318;
+  --pc-text-ph-primary: rgba(243, 241, 248, 0.88);
+  --pc-text-ph-secondary: rgba(243, 241, 248, 0.66);
+
+  --pc-accent: #22e4ff;
+  --pc-accent-soft: rgba(34, 228, 255, 0.12);
+  --pc-accent-soft-strong: rgba(34, 228, 255, 0.18);
+  --pc-accent-ring: rgba(34, 228, 255, 0.92);
+  --pc-status-playable: #3ddc84;
+  --pc-status-self-declared: #d4b88a;
+
+  --pc-booth-glow-outer-peak: 54%;
+  --pc-booth-glow-outer-mid: 24%;
+  --pc-booth-glow-outer-fade: 0%;
+  --pc-booth-glow-top-wash: 20%;
+  --pc-booth-glow-edge-wash: 12%;
+
+  --pc-ph-cobalt-top: #374f66;
+  --pc-ph-cobalt-bot: #233344;
+  --pc-ph-ochre-top: #63493b;
+  --pc-ph-ochre-bot: #3e2d25;
+  --pc-ph-terracotta-top: #66423d;
+  --pc-ph-terracotta-bot: #402825;
+  --pc-ph-plum-top: #4b4056;
+  --pc-ph-plum-bot: #2f2837;
+  --pc-ph-rose-top: #633d52;
+  --pc-ph-rose-bot: #3d2532;
+  --pc-ph-sage-top: #3c524e;
+  --pc-ph-sage-bot: #263533;
+  --pc-ph-slate-top: #424452;
+  --pc-ph-slate-bot: #2a2c36;
+  --pc-ph-indigo-top: #444263;
+  --pc-ph-indigo-bot: #2b2a40;
+  --pc-ph-grain-opacity: 0.22;
+  --pc-ph-highlight-edge: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --pc-shadow-cover: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --pc-shadow-cover-hover: 0 10px 24px rgba(0, 0, 0, 0.52);
+  --pc-shadow-l2: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --pc-shadow-l3: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --pc-shadow-l4: 0 28px 80px rgba(0, 0, 0, 0.65);
+
+  --pc-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --pc-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --pc-selection-bg: rgba(34, 228, 255, 0.24);
+  --pc-selection-fg: #f3f1f8;
+}
+
+/* ── Record Hall Theme 2: 暖画廊浅底 (warm-gallery) ── */
+[data-hall="record"][data-pc-theme="warm-gallery"] {
+  color-scheme: light;
+  --pc-surface-l0: #f4f1ea;
+  --pc-surface-l1: rgba(248, 246, 241, 0.82);
+  --pc-surface-l2: #fcfbf8;
+  --pc-surface-l3: #ffffff;
+  --pc-surface-l4: #ffffff;
+
+  --pc-topbar-bg: var(--pc-surface-l1);
+  --pc-topbar-blur: 20px;
+  --pc-topbar-border: rgba(27, 25, 23, 0.1);
+
+  --pc-surface-control: rgba(27, 25, 23, 0.045);
+  --pc-surface-control-hover: rgba(27, 25, 23, 0.08);
+  --pc-surface-control-active: rgba(27, 25, 23, 0.11);
+  --pc-surface-kbd: rgba(27, 25, 23, 0.07);
+  --pc-surface-row-hover: rgba(27, 25, 23, 0.045);
+  --pc-surface-cmdk-active: rgba(27, 25, 23, 0.065);
+  --pc-scrim-l4: rgba(28, 25, 20, 0.18);
+
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --pc-border-subtle: rgba(27, 25, 23, 0.07);
+  --pc-border-divider: rgba(27, 25, 23, 0.08);
+  --pc-border-control: rgba(27, 25, 23, 0.12);
+  --pc-border-control-hover: rgba(27, 25, 23, 0.24);
+  --pc-border-floating: rgba(27, 25, 23, 0.09);
+
+  --pc-text-primary: #1b1917;
+  --pc-text-secondary: #4d4842;
+  --pc-text-muted: #666058;
+  --pc-text-dim: #9c958b;
+  --pc-text-on-accent: #ffffff;
+  --pc-text-ph-primary: rgba(27, 25, 23, 0.86);
+  --pc-text-ph-secondary: rgba(27, 25, 23, 0.66);
+
+  --pc-accent: #00758a;
+  --pc-accent-soft: rgba(0, 117, 138, 0.1);
+  --pc-accent-soft-strong: rgba(0, 117, 138, 0.16);
+  --pc-accent-ring: rgba(0, 117, 138, 0.92);
+  --pc-status-playable: #167a47;
+  --pc-status-self-declared: #8a5a1a;
+
+  --pc-booth-glow-outer-peak: 24%;
+  --pc-booth-glow-outer-mid: 11%;
+  --pc-booth-glow-top-wash: 10%;
+  --pc-booth-glow-edge-wash: 5%;
+
+  --pc-ph-cobalt-top: #cad5df;
+  --pc-ph-cobalt-bot: #b4c3d0;
+  --pc-ph-ochre-top: #dfd2c5;
+  --pc-ph-ochre-bot: #ccbaa9;
+  --pc-ph-terracotta-top: #decbc4;
+  --pc-ph-terracotta-bot: #cbb2a9;
+  --pc-ph-plum-top: #d6d0dc;
+  --pc-ph-plum-bot: #c1b9c9;
+  --pc-ph-rose-top: #decbd5;
+  --pc-ph-rose-bot: #cbb2bf;
+  --pc-ph-sage-top: #ccd8d4;
+  --pc-ph-sage-bot: #b5c6c0;
+  --pc-ph-slate-top: #d5d6da;
+  --pc-ph-slate-bot: #c0c2c8;
+  --pc-ph-indigo-top: #cfcfe0;
+  --pc-ph-indigo-bot: #b9b9cf;
+  --pc-ph-grain-opacity: 0.14;
+  --pc-ph-highlight-edge: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+
+  --pc-shadow-cover: 0 3px 10px rgba(27, 25, 23, 0.1);
+  --pc-shadow-cover-hover: 0 10px 22px rgba(27, 25, 23, 0.16);
+  --pc-shadow-l2: 0 18px 48px rgba(27, 25, 23, 0.08),
+    0 2px 6px rgba(27, 25, 23, 0.04);
+  --pc-shadow-l3: 0 10px 28px rgba(27, 25, 23, 0.12),
+    0 2px 6px rgba(27, 25, 23, 0.05);
+  --pc-shadow-l4: 0 24px 64px rgba(27, 25, 23, 0.18),
+    0 4px 12px rgba(27, 25, 23, 0.06);
+
+  --pc-scrollbar-thumb: rgba(27, 25, 23, 0.18);
+  --pc-scrollbar-thumb-hover: rgba(27, 25, 23, 0.3);
+  --pc-selection-bg: rgba(0, 117, 138, 0.18);
+  --pc-selection-fg: #1b1917;
+}
+
+/* ── Record Hall Theme 3: 中性暖炭深底 (warm-charcoal) ── */
+[data-hall="record"][data-pc-theme="warm-charcoal"] {
+  color-scheme: dark;
+  --pc-surface-l0: #1c1b1a;
+  --pc-surface-l1: rgba(36, 35, 33, 0.8);
+  --pc-surface-l2: #252422;
+  --pc-surface-l3: #2e2d2a;
+  --pc-surface-l4: #363532;
+
+  --pc-topbar-bg: var(--pc-surface-l1);
+  --pc-topbar-blur: 20px;
+  --pc-topbar-border: rgba(255, 255, 255, 0.08);
+
+  --pc-surface-control: rgba(255, 255, 255, 0.045);
+  --pc-surface-control-hover: rgba(255, 255, 255, 0.09);
+  --pc-surface-control-active: rgba(255, 255, 255, 0.13);
+  --pc-surface-kbd: rgba(255, 255, 255, 0.07);
+  --pc-surface-row-hover: rgba(255, 255, 255, 0.055);
+  --pc-surface-cmdk-active: rgba(255, 255, 255, 0.07);
+  --pc-scrim-l4: rgba(12, 11, 10, 0.22);
+
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --pc-border-subtle: rgba(255, 255, 255, 0.06);
+  --pc-border-divider: rgba(255, 255, 255, 0.065);
+  --pc-border-control: rgba(255, 255, 255, 0.11);
+  --pc-border-control-hover: rgba(255, 255, 255, 0.2);
+  --pc-border-floating: rgba(255, 255, 255, 0.07);
+
+  --pc-text-primary: #f7f8f8;
+  --pc-text-secondary: #b4b7be;
+  --pc-text-muted: #9fa3ac;
+  --pc-text-dim: #737780;
+  --pc-text-on-accent: #0a1318;
+  --pc-text-ph-primary: rgba(247, 248, 248, 0.88);
+  --pc-text-ph-secondary: rgba(247, 248, 248, 0.66);
+
+  --pc-accent: #22e4ff;
+  --pc-accent-soft: rgba(34, 228, 255, 0.11);
+  --pc-accent-soft-strong: rgba(34, 228, 255, 0.17);
+  --pc-accent-ring: rgba(34, 228, 255, 0.9);
+  --pc-status-playable: #3ddc84;
+  --pc-status-self-declared: #d4b88a;
+
+  --pc-booth-glow-outer-peak: 42%;
+  --pc-booth-glow-outer-mid: 18%;
+  --pc-booth-glow-top-wash: 16%;
+  --pc-booth-glow-edge-wash: 9%;
+
+  --pc-ph-cobalt-top: #3b4c5c;
+  --pc-ph-cobalt-bot: #27323c;
+  --pc-ph-ochre-top: #5c493c;
+  --pc-ph-ochre-bot: #3c3027;
+  --pc-ph-terracotta-top: #5e433e;
+  --pc-ph-terracotta-bot: #3d2b28;
+  --pc-ph-plum-top: #4b434e;
+  --pc-ph-plum-bot: #322c34;
+  --pc-ph-rose-top: #5c404d;
+  --pc-ph-rose-bot: #3c2a32;
+  --pc-ph-sage-top: #3e4f4b;
+  --pc-ph-sage-bot: #283431;
+  --pc-ph-slate-top: #444340;
+  --pc-ph-slate-bot: #2c2b29;
+  --pc-ph-indigo-top: #444457;
+  --pc-ph-indigo-bot: #2c2c39;
+  --pc-ph-grain-opacity: 0.2;
+  --pc-ph-highlight-edge: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  --pc-shadow-cover: 0 4px 12px rgba(0, 0, 0, 0.32);
+  --pc-shadow-cover-hover: 0 10px 24px rgba(0, 0, 0, 0.48);
+  --pc-shadow-l2: 0 24px 64px rgba(0, 0, 0, 0.44);
+  --pc-shadow-l3: 0 12px 32px rgba(0, 0, 0, 0.48);
+  --pc-shadow-l4: 0 28px 80px rgba(0, 0, 0, 0.58);
+
+  --pc-scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --pc-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --pc-selection-bg: rgba(34, 228, 255, 0.22);
+  --pc-selection-fg: #f7f8f8;
+}
+
+/* ── Reserved Stage 5 Classical Hall Tokens (Frozen placeholder only) ── */
+[data-hall="classical"] {
+  color-scheme: light;
+  --pc-surface-l0: #f4efe4;
+  --pc-surface-l1: rgba(244, 239, 228, 0.84);
+  --pc-surface-l2: #f9f6ef;
+  --pc-surface-l3: #fffdf8;
+  --pc-surface-l4: #fffdf8;
+
+  --pc-topbar-bg: var(--pc-surface-l1);
+  --pc-topbar-blur: 20px;
+  --pc-topbar-border: rgba(26, 24, 21, 0.1);
+
+  --pc-surface-control: rgba(26, 24, 21, 0.045);
+  --pc-surface-control-hover: rgba(26, 24, 21, 0.08);
+  --pc-surface-control-active: rgba(26, 24, 21, 0.12);
+  --pc-surface-kbd: rgba(26, 24, 21, 0.07);
+  --pc-surface-row-hover: rgba(26, 24, 21, 0.05);
+  --pc-surface-cmdk-active: rgba(26, 24, 21, 0.065);
+  --pc-scrim-l4: rgba(26, 24, 21, 0.18);
+
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --pc-border-subtle: rgba(26, 24, 21, 0.08);
+  --pc-border-divider: rgba(26, 24, 21, 0.09);
+  --pc-border-control: rgba(26, 24, 21, 0.14);
+  --pc-border-control-hover: rgba(26, 24, 21, 0.24);
+  --pc-border-floating: rgba(26, 24, 21, 0.1);
+  --pc-border-transparent: transparent;
+
+  --pc-text-primary: #1a1815;
+  --pc-text-secondary: #4e4941;
+  --pc-text-muted: #686258;
+  --pc-text-dim: #9b9488;
+  --pc-text-on-accent: #f4efe4;
+
+  --pc-accent: #1a1815;
+  --pc-accent-soft: rgba(26, 24, 21, 0.07);
+  --pc-accent-soft-strong: rgba(26, 24, 21, 0.12);
+  --pc-accent-ring: rgba(26, 24, 21, 0.8);
+  --pc-status-playable: #167a47;
+  --pc-status-self-declared: #8a5a1a;
+
+  --pc-shadow-l3: 0 10px 28px rgba(26, 24, 21, 0.12);
+  --pc-selection-bg: rgba(26, 24, 21, 0.14);
+  --pc-selection-fg: #1a1815;
+}

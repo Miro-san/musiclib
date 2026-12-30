@@ -1,0 +1,261 @@
+// Node 22.6+   node --experimental-strip-types --test test/pcRecordAdapter.test.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  adaptApiPopAlbumToPcAlbum,
+  getArtistGroupAndSortKey,
+  loadPcRecordAlbums,
+} from "../src/components/pc/adapter/pcRecordAdapter.ts";
+import { getPcSyntheticAlbums } from "../src/components/pc/adapter/pcSyntheticData.ts";
+import {
+  createCmdkSectionRegistry,
+  createDefaultRecordCmdkRegistry,
+} from "../src/components/pc/cmdk/sectionRegistry.ts";
+
+function makeLiveAlbumDto(overrides = {}) {
+  return {
+    id: "release:rel-1",
+    title: "Kind of Blue",
+    primary_artist_id: "artist-md",
+    artist_display: "Miles Davis",
+    first_release_year: 1959,
+    vinyl_available: true,
+    studio_catalog_order: null,
+    archive: {
+      tier: "minimal",
+      credits: [],
+      liner_notes: "",
+      release_status: "confirmed",
+    },
+    last_viewed_at: null,
+    view_count: 0,
+    copy_count: 1,
+    release_count: 1,
+    releases: [
+      {
+        release: {
+          id: "rel-1",
+          title: "Kind of Blue",
+          label: "Columbia",
+          catalog_number: "CL 1355",
+          barcode: "",
+          release_year: 1959,
+          year_precision: "exact",
+          release_date_text: "1959",
+          country: "US",
+          format: "LP",
+          status: "confirmed",
+          notes: "",
+          artist_display: "Miles Davis",
+          artists: [
+            {
+              artist_id: "artist-md",
+              position: 1,
+              role: "main",
+              credited_name: "Miles Davis",
+              canonical_name: "Miles Davis",
+            },
+          ],
+          version: 1,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+        },
+        copies: [
+          {
+            item: {
+              id: "item-11111111",
+              release_id: "rel-1",
+              kind: "physical",
+              status: "active",
+              acquired_on: "",
+              created_at: "2026-12-10T08:00:00Z",
+              updated_at: "2026-12-10T08:00:00Z",
+              condition: "VG+",
+              shelf_location: "Rack A",
+              notes: "六眼单声道",
+            },
+            release: {
+              id: "rel-1",
+              title: "Kind of Blue",
+              label: "Columbia",
+              catalog_number: "CL 1355",
+              barcode: "",
+              release_year: 1959,
+              year_precision: "exact",
+              release_date_text: "1959",
+              country: "US",
+              format: "LP",
+              status: "confirmed",
+              notes: "",
+              artist_display: "Miles Davis",
+              artists: [],
+              version: 1,
+              created_at: "2026-12-01T00:00:00Z",
+              updated_at: "2026-12-01T00:00:00Z",
+            },
+            duplicate_count: 1,
+            duplicate_index: 1,
+            asset_status: {
+              digitization_status: "digitized",
+              backup_status: "single_copy_only",
+              consistency_verified: false,
+              storage_independence: "unknown",
+              last_verified_at: null,
+              playable: true,
+              copy_count: 1,
+              file_set_count: 1,
+              distinct_locations: 1,
+              verified_locations: 0,
+              file_sets: [
+                {
+                  file_set_id: "fs-1",
+                  digital_copy_id: "dc-1",
+                  root_id: "nas",
+                  location_name: "NAS",
+                  location_kind: "primary_library",
+                  role: "primary",
+                  rel_dir: "Miles Davis/1959 - Kind of Blue [EAC]",
+                  verify_status: "unverified",
+                  audio_files: 5,
+                  total_files: 7,
+                  total_bytes: 300000000,
+                },
+              ],
+            },
+          },
+        ],
+        tracks: [],
+        archive: {
+          tier: "minimal",
+          credits: [],
+          liner_notes: "",
+          release_status: "confirmed",
+        },
+        repertoire: "pop",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test("live adapter retains file_sets[].rel_dir, falls back to created_at, obeys R8, and counts K2 honestly", () => {
+  const album = adaptApiPopAlbumToPcAlbum(makeLiveAlbumDto(), {
+    "release:rel-1": "2026-12-25T10:00:00Z",
+  });
+
+  assert.equal(album.copies.length, 1);
+  const copy = album.copies[0];
+  // Must retain file_sets[].rel_dir (fixing popGalleryAdapter dropping it).
+  assert.deepEqual(copy.ripPaths, [
+    "NAS: Miles Davis/1959 - Kind of Blue [EAC]",
+  ]);
+  // Must fall back to item.created_at when acquired_on is empty.
+  assert.equal(album.addedSortKey, "2026-12-10T08:00:00Z");
+  // R8 honesty: never invent role, personal notes, or codec bitrates.
+  assert.equal(copy.role, undefined);
+  assert.equal(copy.attachedRipLabel, "已关联数字抓轨");
+  assert.equal(album.albumNote, undefined);
+  // K2: physical rip does NOT count as a Digital copy.
+  assert.equal(album.mediaSet.has("Vinyl"), true);
+  assert.equal(album.mediaSet.has("Digital"), false);
+  // Merged localStorage lastViewed for unlinked release:<uuid>.
+  assert.equal(album.lastViewedAt, "2026-12-25T10:00:00Z");
+});
+
+test("getArtistGroupAndSortKey maps English, Japanese Romaji, and Chinese Pinyin", () => {
+  assert.equal(getArtistGroupAndSortKey("Miles Davis").artistGroup, "M");
+  assert.equal(getArtistGroupAndSortKey("坂本龍一").artistGroup, "S");
+  assert.equal(getArtistGroupAndSortKey("山下達郎").artistGroup, "Y");
+  assert.equal(getArtistGroupAndSortKey("王菲").artistGroup, "W");
+  assert.equal(getArtistGroupAndSortKey("10cc").artistGroup, "#");
+});
+
+test("synthetic visual-12 and scale-320 datasets stay clean and use root /covers/ paths", () => {
+  const visual = getPcSyntheticAlbums("visual-12");
+  assert.equal(visual.length, 12);
+  const realCovers = visual.filter((a) => a.coverUrl);
+  assert.equal(realCovers.length, 4);
+  for (const a of realCovers) {
+    assert.ok(a.coverUrl.startsWith("/covers/"));
+  }
+
+  const scale = getPcSyntheticAlbums("scale-320");
+  assert.equal(scale.length, 320);
+  for (const a of scale) {
+    assert.ok(!(a.albumNote || "").includes("沉浸感"));
+    assert.ok(!(a.albumNote || "").includes("用于验证规模数据"));
+    for (const c of a.copies) {
+      assert.ok(!(c.attachedRipLabel || "").includes("不另计藏品"));
+      assert.ok(!(c.note || "").includes("规模验证样本"));
+    }
+  }
+});
+
+test("loadPcRecordAlbums live mode sorts by acquired_on || created_at desc and badges lastViewed", async () => {
+  const older = makeLiveAlbumDto({ id: "release:old", title: "Older" });
+  older.releases[0].copies[0].item.created_at = "2026-01-01T00:00:00Z";
+  const newer = makeLiveAlbumDto({
+    id: "release:new",
+    title: "Newer",
+    last_viewed_at: "2026-12-29T00:00:00Z",
+  });
+  newer.releases[0].copies[0].item.created_at = "2026-12-20T00:00:00Z";
+
+  const albums = await loadPcRecordAlbums({
+    dataSource: "live",
+    syntheticTier: "visual-12",
+    fetchPopAlbumsImpl: async () => ({ albums: [older, newer], total: 2 }),
+    storage: null,
+  });
+
+  assert.deepEqual(
+    albums.map((a) => a.title),
+    ["Newer", "Older"]
+  );
+  assert.equal(albums[0].factLabel, "上次看到这里");
+  assert.equal(albums[1].factLabel, undefined);
+});
+
+test("cmdk Section Registry registers Record Hall 4 core groups + catalog/files and allows future hall registration", () => {
+  const registry = createDefaultRecordCmdkRegistry();
+  const recordIds = registry.getForHall("record").map((s) => s.id);
+  assert.deepEqual(recordIds, [
+    "record-catalog-exact",
+    "record-rip-files",
+    "record-albums",
+    "record-artists",
+    "record-copies",
+    "record-notes",
+  ]);
+  assert.equal(registry.getForHall("classical").length, 0);
+
+  // Verify exact catalog match hits uncapped with CL 1355 normalized lookup.
+  const albums = getPcSyntheticAlbums("visual-12");
+  const ctx = {
+    albums,
+    onOpenAlbum: () => {},
+    onOpenCopy: () => {},
+    onOpenArtist: () => {},
+  };
+  const catSection = registry
+    .getForHall("record")
+    .find((s) => s.id === "record-catalog-exact");
+  assert.equal(catSection.maxVisible, null);
+  assert.equal(catSection.when("cl1355", ctx), true);
+  const hits = catSection.resolve("cl1355", ctx);
+  assert.equal(hits.length, 1);
+  assert.ok(hits[0].title.includes("Kind of Blue"));
+
+  // Future Stage 5 Classical Hall plug-in check.
+  const custom = createCmdkSectionRegistry();
+  custom.register({
+    id: "classical-works",
+    hall: "classical",
+    title: "作品",
+    priority: 10,
+    maxVisible: 3,
+    resolve: () => [],
+  });
+  assert.equal(custom.getForHall("record").length, 0);
+  assert.equal(custom.getForHall("classical").length, 1);
+});
