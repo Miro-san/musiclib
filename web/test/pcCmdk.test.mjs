@@ -106,6 +106,33 @@ test("catalog exact match pins first (normalized, uncapped) and deduplicates fro
   assert.equal(dupSections[0].hasMore, false);
 });
 
+test("same catalog number keeps pending and confirmed copies distinguishable", () => {
+  const release = (id, status, shelf) => ({
+    release: { id, status, catalog_number: "CL 1355", format: "LP" },
+    copies: [{
+      item: { id, kind: "physical", shelf_location: shelf },
+      asset_status: { file_sets: [] },
+    }],
+  });
+  const album = adaptApiPopAlbumToPcAlbum({
+    id: "blue", title: "Kind of Blue", artist_display: "Miles Davis",
+    releases: [
+      release("one", "pending_confirmation", "A-2"),
+      release("two", "confirmed", "B-3"),
+    ],
+  });
+  const { ctx, calls } = makeCtx([album]);
+  const [pinned] = resolveCmdkSections(createDefaultRecordCmdkRegistry(), "record", "CL 1355", ctx);
+  assert.equal(pinned.visibleItems.length, 2);
+  const [pending, confirmed] = pinned.visibleItems;
+  assert.match(pending.title, /版次待确认/);
+  assert.doesNotMatch(confirmed.title, /版次待确认/);
+  assert.match(pending.subtitle, /A-2/);
+  assert.match(confirmed.subtitle, /B-3/);
+  pending.onSelect();
+  assert.equal(calls[0].copyId, "one");
+});
+
 test("rip path search triggers only on path-like queries and works for live rel_dir", () => {
   assert.equal(isFileOrPathQuery("Kind of Blue"), false);
   assert.equal(isFileOrPathQuery("EAC"), true);

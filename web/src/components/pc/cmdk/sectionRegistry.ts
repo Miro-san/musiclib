@@ -128,7 +128,12 @@ export function createDefaultRecordCmdkRegistry() {
             out.push({
               id: `cat-${copy.copyId}`,
               title: `${album.title} — ${copy.edition}`,
-              subtitle: `${copy.catalogCode} · ${copy.medium ?? copy.rawFormat ?? ""} ${copy.indexLabel}${copy.role ? ` · ${copy.role}` : ""}`,
+              subtitle: [
+                copy.catalogCode,
+                copy.shelfLocation,
+                `${copy.medium ?? copy.rawFormat ?? ""} ${copy.indexLabel}`.trim(),
+                copy.role,
+              ].filter(Boolean).join(" · "),
               monoSubtitle: true,
               coverUrl: album.coverUrl,
               placeholderTone: album.placeholderTone,

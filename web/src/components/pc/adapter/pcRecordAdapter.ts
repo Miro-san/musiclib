@@ -175,6 +175,12 @@ export function adaptApiPopAlbumToPcAlbum(
     const relCatalog = cleanReleaseField(rel.catalog_number, rel.status);
     const relCountry = cleanReleaseField(rel.country, rel.status);
     const relYear = rel.release_year ?? undefined;
+    const edition = buildEditionText({
+      year: relYear,
+      format: cleanString(rel.format),
+      country: relCountry,
+      notes: rel.notes,
+    });
     const catalogParts = [
       relLabel,
       relCatalog,
@@ -228,12 +234,7 @@ export function adaptApiPopAlbumToPcAlbum(
         indexLabel: `#${copyIdx++}`,
         // R8: collection_items has no `role` column; never invent "主听盘" in live mode.
         role: undefined,
-        edition: buildEditionText({
-          year: relYear,
-          format: cleanString(rel.format),
-          country: relCountry,
-          notes: rel.notes,
-        }),
+        edition: rel.status === "pending_confirmation" ? `版次待确认 · ${edition}` : edition,
         label: relLabel,
         catalogCode: relCatalog,
         catalogDisplay: catalogParts.join(" · "),
