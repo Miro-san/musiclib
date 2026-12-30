@@ -117,3 +117,30 @@ test("history stack records hall field, preserves filter/scroll snapshot, and st
     decade: "1990s",
   });
 });
+
+test("jumping two entries in either direction preserves each skipped page's own snapshot", () => {
+  const wall = { type: "wall" };
+  const artist = { type: "artist", name: "Miles Davis" };
+  const detail = { type: "detail", albumId: "blue" };
+  const wallSnap = makeSnap({ scrollY: 1270, label: "唱片墙" });
+  const artistSnap = makeSnap({
+    label: "Miles Davis", scrollY: 321, sort: "artist",
+    selectedAlbumId: "blue", highlightedCopyId: "cl-1355",
+    filters: { media: ["CD"], decade: "1990s" },
+    preFilterSnapshot: { sort: "decade", scrollY: 1024 },
+    focusSelector: ".pc-entity-card-trigger",
+  });
+  const detailSnap = makeSnap({ scrollY: 48, label: "详情" });
+  const start = createInitialHistoryState("record", wall, "wall");
+  const middle = pushHistoryEntry(start, "record", artist, "artist", wallSnap);
+  const end = pushHistoryEntry(middle, "record", detail, "detail", artistSnap);
+
+  const back = applyPopStateToken(end, "wall", "record", wall, detailSnap);
+  assert.equal(back.restored.scrollY, 1270);
+  assert.deepEqual(back.state.forwardStack.at(-1), end.backStack.at(-1));
+  const forward = applyPopStateToken(back.state, "detail", "record", detail, wallSnap);
+  assert.equal(forward.restored.scrollY, 48);
+  assert.deepEqual(forward.state.backStack, end.backStack);
+  const returnToArtist = applyPopStateToken(forward.state, "artist", "record", artist, detailSnap);
+  assert.deepEqual(returnToArtist.restored, end.backStack.at(-1));
+});
