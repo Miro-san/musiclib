@@ -184,7 +184,12 @@ export function adaptApiPopAlbumToPcAlbum(
 
     for (const cs of relGroup.copies ?? []) {
       const apiItem = cs.item;
-      const medium = normalizePopFormat(rel.format, apiItem.kind);
+      // A release can be shared by a physical item and a separate digital purchase.
+      // Keep its original format in the edition, never infer ownership from it.
+      const format = normalizePopFormat(rel.format, apiItem.kind);
+      const medium = apiItem.kind === "digital"
+        ? "Digital"
+        : format === "Digital" ? null : format;
       if (medium) mediaSet.add(medium);
 
       const fileSets = cs.asset_status.file_sets ?? [];
@@ -217,7 +222,9 @@ export function adaptApiPopAlbumToPcAlbum(
         inventoryNo: apiItem.id.slice(0, 8).toUpperCase(),
         kind: apiItem.kind,
         medium,
-        rawFormat: cleanString(rel.format),
+        rawFormat: format === "Digital" && apiItem.kind === "physical"
+          ? undefined
+          : cleanString(rel.format),
         indexLabel: `#${copyIdx++}`,
         // R8: collection_items has no `role` column; never invent "主听盘" in live mode.
         role: undefined,
