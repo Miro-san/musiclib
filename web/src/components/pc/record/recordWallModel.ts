@@ -167,6 +167,10 @@ export function computeDecadeCounts(albums: readonly PcRecordAlbum[]): {
   return { total: albums.length, byDecade };
 }
 
+export function artistKey(album: PcRecordAlbum): string {
+  return album.artistId ? `id:${album.artistId}` : `name:${album.artist}`;
+}
+
 export function computeIndexRailBuckets(
   visibleAlbums: readonly PcRecordAlbum[],
   sort: PcSortMode
@@ -199,7 +203,7 @@ export function computeIndexRailBuckets(
     const firstArtist = items[0]?.artist ?? "";
     const uniqueArtistCount = isDecade
       ? 0
-      : new Set(items.map((x) => x.artist)).size;
+      : new Set(items.map(artistKey)).size;
 
     let tooltipText = "";
     if (count > 0) {
@@ -256,7 +260,7 @@ export function buildEntityRowData(
     .filter((a) =>
       isArtist
         ? route.artistId
-          ? a.artistId === route.artistId || a.artist === route.name
+          ? a.artistId === route.artistId
           : a.artist === route.name
         : a.label === route.name
     )
