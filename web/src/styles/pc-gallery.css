@@ -1753,6 +1753,10 @@
   flex-shrink: 0;
 }
 
+.pc-cmdk-item[data-selected="true"] .pc-cmdk-item-right {
+  color: var(--pc-text-secondary);
+}
+
 .pc-cmdk-chip {
   display: inline-flex;
   align-items: center;
