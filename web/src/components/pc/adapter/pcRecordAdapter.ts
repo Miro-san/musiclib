@@ -1,4 +1,4 @@
-import type { ApiPopAlbum, DataSourceMode } from "../../../types/collection.ts";
+import type { ApiAssetStatus, ApiPopAlbum, DataSourceMode } from "../../../types/collection.ts";
 import {
   getArtistInitial,
   normalizePopFormat,
@@ -128,39 +128,22 @@ function buildEditionText(params: {
   return cleanString(params.notes) || "发行版本";
 }
 
-function deriveScanFactText(params: {
-  playable: boolean;
-  backupStatus: string;
-  distinctLocations: number;
-  verifiedLocations: number;
-}): string | undefined {
-  if (!params.playable) return undefined;
-  if (
-    params.backupStatus === "verified_backed_up" ||
-    params.verifiedLocations >= 2
-  ) {
-    return "可播放 · 已校验备份";
+function deriveScanFactText(status: ApiAssetStatus): string | undefined {
+  // Only B2 knows whether every copy has an independent, matching backup.
+  if (status.backup_status === "attention_required") {
+    return status.playable ? "可播放 · 备份需检查" : "备份需检查";
   }
-  if (params.distinctLocations >= 2) {
-    return "可播放 · 多地存放";
+  if (!status.playable) return undefined;
+  switch (status.backup_status) {
+    case "verified_backed_up":
+      return "可播放 · 已校验备份";
+    case "backed_up_unverified":
+      return "可播放 · 备份未验证";
+    case "single_copy_only":
+      return "可播放 · 单份";
+    default:
+      return "可播放";
   }
-  return "可播放 · 单份";
-}
-
-function deriveAttachedRipLabel(params: {
-  kind: "physical" | "digital";
-  digitizationStatus: string;
-  fileSetsCount: number;
-}): string | undefined {
-  if (params.kind !== "physical") return undefined;
-  if (
-    params.digitizationStatus === "digitized" ||
-    params.digitizationStatus === "archived" ||
-    params.fileSetsCount > 0
-  ) {
-    return "已关联数字抓轨";
-  }
-  return undefined;
 }
 
 /**
@@ -254,19 +237,13 @@ export function adaptApiPopAlbumToPcAlbum(
         acquiredAt,
         createdAt,
         note: cleanString(apiItem.notes),
-        attachedRipLabel: deriveAttachedRipLabel({
-          kind: apiItem.kind,
-          digitizationStatus: cs.asset_status.digitization_status,
-          fileSetsCount: fileSets.length,
-        }),
+        attachedRipLabel:
+          apiItem.kind === "physical" && cs.asset_status.digitization_status === "digitized"
+            ? "已关联数字抓轨"
+            : undefined,
         ripPaths,
         playable,
-        scanStatusText: deriveScanFactText({
-          playable,
-          backupStatus: cs.asset_status.backup_status,
-          distinctLocations: cs.asset_status.distinct_locations,
-          verifiedLocations: cs.asset_status.verified_locations,
-        }),
+        scanStatusText: deriveScanFactText(cs.asset_status),
       });
     }
   }
