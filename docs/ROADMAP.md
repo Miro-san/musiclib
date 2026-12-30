@@ -15,7 +15,7 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-29，基线 `main` `4f34eba`）
+## 1. 当前状态（2026-12-29，基线 `main` `9a88fa0`）
 
 | 能力 | 状态 |
 | --- | --- |
@@ -60,7 +60,7 @@ flowchart LR
 | --- | --- | --- |
 | **B1 数字归档整理** | ✅ 已选 `#34` 为唯一写入主线，合入 `#33` 修复、评审补丁与 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签清理、`H-109` `--strip-privacy` 隐私原子清理、FLAC 前置 ID3v2 / 64 KiB 尾部扫描）。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
 | **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4，含 `physical_identity`）、逐份数字拷贝备份核验、同目录/符号链接/硬链接拒绝、一致性/独立性/验证时间分离输出、单件 SQL 下推查询及 `musiclib asset` CLI 已实现并验证。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
-| **B3 录入与唱片墙** | 🚧 Mobile Pop Gallery V3.0（`#40`）与 `musiclib gallery` 离线入库/批量同步 CLI（`#41`）已合入 `main`；下一步为 `gallery enrich-batch` 批量在线补全、本地实体条码快录与 PC 展厅前端落地 | Slice 2 |
+| **B3 录入与唱片墙** | 🚧 Mobile Pop Gallery V3.0（`#40`）、`musiclib gallery` 离线同步 CLI（`#41`）、B1 实测修复（`#43`）与 `gallery enrich-batch` 在线批量补全 / Schema v6 隔离译文表（`#44`）均已合入 `main`；下一步为展厅译文只读 API、PC 展厅前端与本地实体条码快录 | Slice 2 |
 | **B4 外部候选源** | ✅ 只读 MusicBrainz 图谱与 Discogs 版次/证据（含 `MasterID`）已合入 `main`（`#37`、`#39`），只提供候选与证据，不自动写内核 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
 | **B6 AI 淘碟** | 条码/目录号 → 单张图片 → 整箱识别 | Slice 6–7 |
@@ -68,6 +68,18 @@ flowchart LR
 | **后续愿望：唱片故事与跨版本对读** | 类 Roon 唱片故事体验（例如古尔德 1955 vs 1981 哥德堡变奏曲对照）：基于 B4 MusicBrainz `Work`/`Recording` + Wikipedia 公开事实 + 按需 AI 导赏与本地独立分支缓存，严守事实档案与 AI 导赏 / 个人手记隔离（不写入内核事实表） | Owner 新愿望（待排期） |
 
 每个分支开工前写一份 `docs/branches/<name>.md`（目标、分支表、调用的内核接口、验收），遵守 [CORE.md](CORE.md) §5 分支契约。
+
+### 4.1 后端暂缓优化清单（2026-12-29 实测沉淀，待批量导入 / 前端联调时按需收口）
+
+> 以下事项均已确认不阻塞当前主线，等展厅前端联调或真实曲库大批量导入后再按实际痛点排期：
+
+- **配合前端联调（最先做）**：`serve.go` 暴露 `gallery_track_lyric_translations` 只读译文接口；前端 `PopLyricSheet` 渲染时兼容/剥离增强型逐字 LRC（`<mm:ss.xxx>`）标签（保留数据库原始词级时间轴）。
+- **中文简繁与搜索偏好**：展示与入库尽量保留简体中文（已确认 MusicBrainz 覆写简体曲名符合偏好），后续在搜索层考虑繁简归一匹配（不改原始文件）。
+- **第二歌词源评估**：保持 LRCLIB 为默认主力；后续若缺口明显，优先加**网易云音乐**作为显式开启的本地个人回退源（补齐华语简体缺口与社区校对 `tlyric` 英中翻译），而非曲库偏小的 AMLL TTML。
+- **LRCLIB 脏数据交叉校验**：本地音频时长 vs `synced_lrc` 最大时间戳、同专辑曲目正文重复检测、极短过场曲可疑提示（错误条目手工覆盖标 `manual` 即可永久锁死）。
+- **外部 API 稳健性**：放大 MusicBrainz 公共接口 `HTTP 503` 退避重试（如 `2s → 4s → 8s`，3 次重试）；合辑（`Various Artists`）后续为 `tracklist_json` 补单曲艺人以提升 LRCLIB 命中率。
+- **Discogs 全面接入**：底层 `SearchReleases` / `GetRelease` 已就绪，待做**实体唱片条码/目录号快录**时统一接入多源裁决与 Credits 补全（注意需个人 Token、限流 3s/次、仅限实体媒介）。
+- **文件整理长尾**：古典乐目录模板（`classical` profile）与 B5 整轨镜像（`APE/FLAC/WAV + CUE`）无损拆轨。
 
 ## 5. 工作方式
 
