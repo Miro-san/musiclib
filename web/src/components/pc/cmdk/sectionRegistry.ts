@@ -6,7 +6,7 @@ import type {
 } from "../types.ts";
 import { normalizeLookupKey } from "../adapter/pcRecordAdapter.ts";
 import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
-import { matchesScopeFilters } from "../record/recordWallModel.ts";
+import { artistKey, matchesScopeFilters } from "../record/recordWallModel.ts";
 import { isFileOrPathQuery, type ParsedScopeQuery } from "./cmdkScopeParser.ts";
 
 export type RecordCmdkContext = {
@@ -271,23 +271,30 @@ export function createDefaultRecordCmdkRegistry() {
           );
         });
         if (!hit) continue;
-        const prev = grouped.get(album.artist);
+        const key = artistKey(album);
+        const prev = grouped.get(key);
         if (prev) prev.count += 1;
         else
-          grouped.set(album.artist, {
+          grouped.set(key, {
             artistId: album.artistId,
             count: 1,
             first: album,
           });
       }
-      return Array.from(grouped.entries()).map(([name, info]) => ({
-        id: `artist-${name}`,
-        title: name,
-        subtitle: `${info.count} 张专辑`,
+      const names = new Map<string, number>();
+      for (const { first } of grouped.values()) {
+        names.set(first.artist, (names.get(first.artist) ?? 0) + 1);
+      }
+      return Array.from(grouped.entries()).map(([key, info]) => ({
+        id: `artist-${key}`,
+        title: info.first.artist,
+        subtitle: (names.get(info.first.artist) ?? 0) > 1
+          ? `${info.count} 张专辑 · ${info.first.title}`
+          : `${info.count} 张专辑`,
         coverUrl: info.first.coverUrl,
         placeholderTone: info.first.placeholderTone,
         actionLabel: "查看艺人 ↵",
-        onSelect: () => ctx.onOpenArtist(name, info.artistId, info.first),
+        onSelect: () => ctx.onOpenArtist(info.first.artist, info.artistId, info.first),
       }));
     },
   });
