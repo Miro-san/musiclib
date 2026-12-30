@@ -162,6 +162,27 @@ test("live adapter retains file_sets[].rel_dir, falls back to created_at, obeys 
   assert.equal(album.lastViewedAt, "2026-12-25T10:00:00Z");
 });
 
+test("PC counts owned media by item kind even when the shared release format disagrees", () => {
+  const dto = makeLiveAlbumDto();
+  const group = dto.releases[0];
+  group.release.format = "CD";
+  const digital = structuredClone(group.copies[0]);
+  digital.item = { ...digital.item, id: "digital-1", kind: "digital" };
+  group.copies.push(digital);
+  const mixed = adaptApiPopAlbumToPcAlbum(dto);
+  assert.deepEqual(mixed.copies.map((copy) => copy.medium), ["CD", "Digital"]);
+  assert.deepEqual([...mixed.mediaSet], ["CD", "Digital"]);
+  assert.equal(mixed.copies[1].attachedRipLabel, undefined);
+
+  group.copies.pop();
+  group.release.format = "Digital FLAC";
+  const physical = adaptApiPopAlbumToPcAlbum(dto);
+  assert.equal(physical.copies.length, 1);
+  assert.equal(physical.copies[0].medium, null);
+  assert.equal(physical.copies[0].rawFormat, undefined);
+  assert.equal(physical.mediaSet.has("Digital"), false);
+});
+
 test("getArtistGroupAndSortKey maps English, Japanese Romaji, and Chinese Pinyin", () => {
   assert.equal(getArtistGroupAndSortKey("Miles Davis").artistGroup, "M");
   assert.equal(getArtistGroupAndSortKey("坂本龍一").artistGroup, "S");
