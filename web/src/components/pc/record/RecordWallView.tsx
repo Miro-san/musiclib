@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
+import { useReducedMotion } from "motion/react";
 import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
 import type { PcRecordAlbum, PcSortMode } from "../types.ts";
 import { CoverVisual } from "./CoverVisual.tsx";
@@ -10,11 +21,14 @@ import {
 } from "./recordWallModel.ts";
 
 export type RecordWallViewProps = {
+  /** Plan A left sticky booth (omitted on `<1024px` Plan B). */
+  booth?: ReactNode;
   visibleAlbums: PcRecordAlbum[];
   sort: PcSortMode;
   selectedAlbumId: string | null;
   isCompactViewport: boolean;
-  onSelectAlbum: (albumId: string) => void;
+  flipSnapshotRef: MutableRefObject<Map<string, DOMRect>>;
+  onSelectAlbum: (albumId: string, fromCoverRect?: DOMRect | null) => void;
   onOpenDetail: (albumId: string, focusSelector: string) => void;
   onOpenArtist: (album: PcRecordAlbum, focusSelector: string) => void;
   onClearFilters: () => void;
@@ -24,9 +38,18 @@ type WallAlbumCardProps = {
   album: PcRecordAlbum;
   isSelected: boolean;
   priority: boolean;
-  onCardActivate: (albumId: string) => void;
+  onCardActivate: (albumId: string, coverRect: DOMRect | null) => void;
   onArtistClick: (album: PcRecordAlbum) => void;
 };
+
+function isRectInViewport(rect: DOMRect): boolean {
+  return (
+    rect.bottom > 0 &&
+    rect.top < window.innerHeight &&
+    rect.width > 0 &&
+    rect.height > 0
+  );
+}
 
 const WallAlbumCard = memo(function WallAlbumCard({
   album,
@@ -43,6 +66,7 @@ const WallAlbumCard = memo(function WallAlbumCard({
   return (
     <article
       className={`pc-album-card${isSelected ? " is-selected" : ""}`}
+      data-album-id={album.id}
       data-artist-group={album.artistGroup}
       data-decade={album.decade}
     >
@@ -51,7 +75,10 @@ const WallAlbumCard = memo(function WallAlbumCard({
         className="pc-card-select"
         data-album-id={album.id}
         aria-pressed={isSelected}
-        onClick={() => onCardActivate(album.id)}
+        onClick={(e) => {
+          const coverEl = e.currentTarget.querySelector<HTMLElement>(".pc-cover-box");
+          onCardActivate(album.id, coverEl?.getBoundingClientRect() ?? null);
+        }}
       >
         <CoverVisual album={album} priority={priority} />
         <div className="pc-card-row-top">
@@ -87,29 +114,34 @@ function scrollCardBelowChrome(cardEl: HTMLElement) {
 }
 
 /**
- * PR 4.2 Continuous L0 Record Wall.
+ * PR 4.3 Record Wall (+ optional Plan A left sticky booth).
  * Includes:
- *   - On-demand right Index Rail (`按艺人` / `按年代`, hidden in `入藏时间`)
- *   - IME-safe Type-ahead quick jump inside the wall when sorting by artist
- *   - Zero nested buttons: cover+title button + separate artist link button
- *   - Selection anchor preserved for PR 4.3 sticky booth integration
- *   - `<1024px` Plan B: clicking a card opens full-page `RecordDetailView`
+ *   - 320-safe viewport-scoped FLIP on sort / scope filter reorder
+ *     (`300ms cubic-bezier(0.2,0,0,1)`, `stagger <= 20ms`, max 8 staggered cards;
+ *     `prefers-reduced-motion` => `150ms` opacity crossfade).
+ *   - On-demand right Index Rail (`按艺人` / `按年代`, hidden in `入藏时间`).
+ *   - IME-safe Type-ahead quick jump inside the wall when sorting by artist.
+ *   - `<1024px` Plan B: clicking a card opens full-page `RecordDetailView`.
  */
 export function RecordWallView({
+  booth,
   visibleAlbums,
   sort,
   selectedAlbumId,
   isCompactViewport,
+  flipSnapshotRef,
   onSelectAlbum,
   onOpenDetail,
   onOpenArtist,
   onClearFilters,
 }: RecordWallViewProps) {
   const wallRef = useRef<HTMLElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const bufferRef = useRef("");
   const clearTimerRef = useRef<number | null>(null);
   const hudTimerRef = useRef<number | null>(null);
   const isComposingRef = useRef(false);
+  const reducedMotion = useReducedMotion();
 
   const [hudState, setHudState] = useState<{
     query: string;
@@ -120,6 +152,68 @@ export function RecordWallView({
     () => computeIndexRailBuckets(visibleAlbums, sort),
     [visibleAlbums, sort]
   );
+
+  // Viewport-scoped FLIP animation after sort / scope filter updates.
+  useLayoutEffect(() => {
+    const firstRects = flipSnapshotRef.current;
+    if (!firstRects || firstRects.size === 0) return;
+
+    const gridEl = gridRef.current;
+    const snapshot = new Map(firstRects);
+    firstRects.clear();
+
+    if (!gridEl) return;
+
+    if (reducedMotion) {
+      if (typeof gridEl.animate === "function") {
+        gridEl.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: 150,
+          easing: "cubic-bezier(0.2, 0, 0, 1)",
+        });
+      }
+      return;
+    }
+
+    let staggerIdx = 0;
+    const cards = gridEl.querySelectorAll<HTMLElement>(
+      ".pc-album-card[data-album-id]"
+    );
+    cards.forEach((el) => {
+      const lastRect = el.getBoundingClientRect();
+      if (!isRectInViewport(lastRect)) return;
+      const id = el.dataset.albumId;
+      if (!id) return;
+      const firstRect = snapshot.get(id);
+      if (firstRect) {
+        const dx = firstRect.left - lastRect.left;
+        const dy = firstRect.top - lastRect.top;
+        if (
+          (Math.abs(dx) > 1 || Math.abs(dy) > 1) &&
+          typeof el.animate === "function"
+        ) {
+          const delay = Math.min(staggerIdx, 7) * 20;
+          staggerIdx += 1;
+          el.animate(
+            [
+              { transform: `translate(${dx}px, ${dy}px)` },
+              { transform: "translate(0px, 0px)" },
+            ],
+            {
+              duration: 300,
+              delay,
+              easing: "cubic-bezier(0.2, 0, 0, 1)",
+              fill: "backwards",
+            }
+          );
+        }
+      } else if (typeof el.animate === "function") {
+        el.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: 150,
+          easing: "cubic-bezier(0.2, 0, 0, 1)",
+        });
+      }
+    });
+  }, [visibleAlbums, flipSnapshotRef, reducedMotion]);
 
   const showHud = useCallback((query: string, matchText: string) => {
     setHudState({ query: query.toUpperCase(), matchText });
@@ -145,7 +239,7 @@ export function RecordWallView({
       const el = wallRef.current?.querySelector<HTMLElement>(selector);
       if (!el) return;
       scrollCardBelowChrome(el);
-      onSelectAlbum(albumId);
+      onSelectAlbum(albumId, null);
       el.focus({ preventScroll: true });
     },
     [onSelectAlbum]
@@ -160,13 +254,13 @@ export function RecordWallView({
   );
 
   const handleCardActivate = useCallback(
-    (albumId: string) => {
+    (albumId: string, coverRect: DOMRect | null) => {
       const focusSelector = `.pc-card-select[data-album-id="${CSS.escape(albumId)}"]`;
       if (isCompactViewport) {
         onOpenDetail(albumId, focusSelector);
         return;
       }
-      onSelectAlbum(albumId);
+      onSelectAlbum(albumId, coverRect);
       const el = wallRef.current?.querySelector<HTMLElement>(focusSelector);
       el?.focus({ preventScroll: true });
     },
@@ -270,40 +364,51 @@ export function RecordWallView({
     };
   }, [sort, visibleAlbums, focusAlbumCard, showHud]);
 
+  const wallSection = (
+    <section
+      ref={wallRef}
+      className="pc-wall-stage"
+      tabIndex={-1}
+      aria-label="唱片墙"
+    >
+      {visibleAlbums.length === 0 ? (
+        <div className="pc-wall-empty">
+          <div>当前筛选条件下没有匹配的唱片</div>
+          <button
+            type="button"
+            className="pc-btn-primary"
+            onClick={onClearFilters}
+          >
+            清除筛选条件
+          </button>
+        </div>
+      ) : (
+        <div ref={gridRef} className="pc-wall-grid">
+          {visibleAlbums.map((album, idx) => (
+            <WallAlbumCard
+              key={album.id}
+              album={album}
+              isSelected={album.id === selectedAlbumId}
+              priority={idx < 4}
+              onCardActivate={handleCardActivate}
+              onArtistClick={handleArtistClick}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  );
+
   return (
     <>
-      <section
-        ref={wallRef}
-        className="pc-wall-stage"
-        tabIndex={-1}
-        aria-label="唱片墙"
-      >
-        {visibleAlbums.length === 0 ? (
-          <div className="pc-wall-empty">
-            <div>当前筛选条件下没有匹配的唱片</div>
-            <button
-              type="button"
-              className="pc-btn-primary"
-              onClick={onClearFilters}
-            >
-              清除筛选条件
-            </button>
-          </div>
-        ) : (
-          <div className="pc-wall-grid">
-            {visibleAlbums.map((album, idx) => (
-              <WallAlbumCard
-                key={album.id}
-                album={album}
-                isSelected={album.id === selectedAlbumId}
-                priority={idx < 4}
-                onCardActivate={handleCardActivate}
-                onArtistClick={handleArtistClick}
-              />
-            ))}
-          </div>
-        )}
-      </section>
+      {booth ? (
+        <div className="pc-plan-a-workspace">
+          {booth}
+          {wallSection}
+        </div>
+      ) : (
+        wallSection
+      )}
 
       <IndexRail
         buckets={railBuckets}

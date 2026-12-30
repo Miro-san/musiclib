@@ -1,4 +1,5 @@
 import { useMemo, type CSSProperties } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
 import type { PcRecordAlbum } from "../types.ts";
 import { CoverVisual } from "./CoverVisual.tsx";
@@ -9,6 +10,7 @@ export type EntityRowViewProps = {
   route:
     | { type: "artist"; artistId?: string; name: string }
     | { type: "label"; name: string };
+  activeFlightAlbumId?: string | null;
   onOpenDetail: (albumId: string, focusSelector: string) => void;
   onOpenEntity: (
     next:
@@ -25,14 +27,17 @@ export type EntityRowViewProps = {
  * - Single year label above each cover (zero duplicate year display).
  * - Bare cross-links (zero `厂牌：`/`艺人：` prefixes).
  * - `<6` albums enlarge to fill one full row + display `入藏与收藏记录` below.
+ * - Supports shared-cover flight landing slot via `[data-entity-cover-id]`.
  */
 export function EntityRowView({
   allAlbums,
   route,
+  activeFlightAlbumId = null,
   onOpenDetail,
   onOpenEntity,
 }: EntityRowViewProps) {
   const isArtist = route.type === "artist";
+  const reducedMotion = useReducedMotion();
   const data = useMemo(
     () => buildEntityRowData(allAlbums, route),
     [allAlbums, route]
@@ -67,9 +72,19 @@ export function EntityRowView({
           const crossName = isArtist ? album.label : album.artist;
           const cardHoldings = formatHoldingsSummary(album.copies).card;
           const focusSelector = `.pc-entity-card-trigger[data-album-id="${CSS.escape(album.id)}"]`;
+          const isFlightTarget = activeFlightAlbumId === album.id;
 
           return (
-            <article key={album.id} className="pc-entity-card">
+            <motion.article
+              key={album.id}
+              className="pc-entity-card"
+              initial={isFlightTarget ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{
+                duration: reducedMotion ? 0.15 : 0.25,
+                ease: [0.2, 0, 0, 1],
+              }}
+            >
               <div className="pc-entity-year-head">
                 {album.year == null ? "年份未详" : album.year}
               </div>
@@ -79,7 +94,12 @@ export function EntityRowView({
                 data-album-id={album.id}
                 onClick={() => onOpenDetail(album.id, focusSelector)}
               >
-                <CoverVisual album={album} priority={data.isFew} />
+                <div
+                  className={`pc-entity-cover-slot${isFlightTarget ? " is-flight-hidden" : ""}`}
+                  data-entity-cover-id={album.id}
+                >
+                  <CoverVisual album={album} priority={data.isFew} />
+                </div>
                 <div className="pc-card-row-top">
                   <span className="pc-card-title">{album.title}</span>
                 </div>
@@ -111,7 +131,7 @@ export function EntityRowView({
                   </button>
                 </div>
               )}
-            </article>
+            </motion.article>
           );
         })}
       </div>

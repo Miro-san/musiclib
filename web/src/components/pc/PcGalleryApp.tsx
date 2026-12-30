@@ -7,8 +7,13 @@ import { loadPcRecordAlbums } from "./adapter/pcRecordAdapter.ts";
 import { useGalleryHistory } from "./hooks/useGalleryHistory.ts";
 import { EMPTY_SCOPE_FILTERS } from "./hooks/galleryHistoryCore.ts";
 import { EntityRowView } from "./record/EntityRowView.tsx";
+import { RecordBooth } from "./record/RecordBooth.tsx";
 import { RecordDetailView } from "./record/RecordDetailView.tsx";
 import { RecordWallView } from "./record/RecordWallView.tsx";
+import {
+  SharedCoverFlight,
+  type CoverFlightRequest,
+} from "./record/SharedCoverFlight.tsx";
 import {
   computeDecadeCounts,
   computeVisibleAlbums,
@@ -40,6 +45,28 @@ export type PcGalleryAppProps = {
   onDataSourceChange: (next: DataSourceMode) => void;
 };
 
+function snapshotInViewportWallRects(): Map<string, DOMRect> {
+  const map = new Map<string, DOMRect>();
+  if (typeof document === "undefined" || typeof window === "undefined") {
+    return map;
+  }
+  document
+    .querySelectorAll<HTMLElement>(".pc-album-card[data-album-id]")
+    .forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.width > 0 &&
+        rect.height > 0
+      ) {
+        const id = el.dataset.albumId;
+        if (id) map.set(id, rect);
+      }
+    });
+  return map;
+}
+
 /**
  * Top-level mount for `/pc` PC Gallery V4.0.
  * Keeps `<html>` background/theme-color/scrollbar-gutter synced only while mounted,
@@ -63,20 +90,56 @@ export default function PcGalleryApp({
   const [sort, setSort] = useState<PcSortMode>("added");
   const [filters, setFilters] = useState<PcScopeFilters>(EMPTY_SCOPE_FILTERS);
   const [pendingScrollY, setPendingScrollY] = useState<number | null>(null);
+  const [activeFlight, setActiveFlight] = useState<CoverFlightRequest | null>(
+    null
+  );
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== "undefined"
       ? window.matchMedia("(max-width: 1023px)").matches
       : false
   );
+
   const preFilterRef = useRef<{ sort: PcSortMode; scrollY: number } | null>(
     null
   );
+  const flipSnapshotRef = useRef<Map<string, DOMRect>>(new Map());
+  const flightSeqRef = useRef(1);
+
+  const launchCoverFlight = useCallback(
+    (album: PcRecordAlbum, fromRect: DOMRect | null, toSelector: string) => {
+      if (!fromRect || fromRect.width <= 0 || fromRect.height <= 0) {
+        setActiveFlight(null);
+        return;
+      }
+      setActiveFlight({
+        id: flightSeqRef.current++,
+        album,
+        fromRect: {
+          left: fromRect.left,
+          top: fromRect.top,
+          width: fromRect.width,
+          height: fromRect.height,
+        },
+        toSelector,
+      });
+    },
+    []
+  );
+
+  const handleFlightComplete = useCallback((flightId: number) => {
+    setActiveFlight((cur) => (cur?.id === flightId ? null : cur));
+  }, []);
 
   // Track <1024px Plan B viewport reactively.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const mq = window.matchMedia("(max-width: 1023px)");
-    const sync = () => setIsCompactViewport(mq.matches);
+    const sync = () => {
+      setIsCompactViewport(mq.matches);
+      if (mq.matches) {
+        setActiveFlight(null);
+      }
+    };
     sync();
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
@@ -93,6 +156,7 @@ export default function PcGalleryApp({
   }, []);
 
   const handleRestoreEntry = useCallback((entry: GalleryHistoryEntry) => {
+    setActiveFlight(null);
     setSelectedAlbumId(entry.selectedAlbumId);
     setHighlightedCopyId(entry.highlightedCopyId);
     setSort(entry.sort);
@@ -177,9 +241,11 @@ export default function PcGalleryApp({
       .then((list) => {
         if (cancelled) return;
         setAlbums(list);
-        setSelectedAlbumId((prev) =>
-          prev && list.some((a) => a.id === prev) ? prev : (list[0]?.id ?? null)
-        );
+        setSelectedAlbumId((prev) => {
+          if (prev && list.some((a) => a.id === prev)) return prev;
+          const lastViewed = list.find((a) => a.factLabel === "上次看到这里");
+          return lastViewed?.id ?? list[0]?.id ?? null;
+        });
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -199,10 +265,25 @@ export default function PcGalleryApp({
     [albums, sort, filters]
   );
 
+  const captureWallFlipSnapshot = useCallback(() => {
+    flipSnapshotRef.current = snapshotInViewportWallRects();
+  }, []);
+
+  const handleSortChange = useCallback(
+    (nextSort: PcSortMode) => {
+      if (nextSort === sort) return;
+      captureWallFlipSnapshot();
+      setSort(nextSort);
+    },
+    [sort, captureWallFlipSnapshot]
+  );
+
   const applyScopeFilters = useCallback(
     (nextFilters: PcScopeFilters) => {
       const wasFiltered = hasActiveScopeFilters(filters);
       const willBeFiltered = hasActiveScopeFilters(nextFilters);
+
+      captureWallFlipSnapshot();
 
       if (!wasFiltered && willBeFiltered) {
         preFilterRef.current = {
@@ -233,7 +314,7 @@ export default function PcGalleryApp({
         }
       }
     },
-    [albums, filters, sort]
+    [albums, filters, sort, captureWallFlipSnapshot]
   );
 
   const handleToggleMedia = useCallback(
@@ -258,9 +339,29 @@ export default function PcGalleryApp({
     applyScopeFilters(EMPTY_SCOPE_FILTERS);
   }, [applyScopeFilters]);
 
+  const handleSelectAlbumFromWall = useCallback(
+    (albumId: string, fromCoverRect?: DOMRect | null) => {
+      setHighlightedCopyId(null);
+      setSelectedAlbumId(albumId);
+      if (!isCompactViewport && fromCoverRect) {
+        const album = albums.find((a) => a.id === albumId);
+        if (album) {
+          launchCoverFlight(
+            album,
+            fromCoverRect,
+            `.pc-booth-cover-frame[data-booth-cover-id="${CSS.escape(albumId)}"]`
+          );
+        }
+      }
+    },
+    [albums, isCompactViewport, launchCoverFlight]
+  );
+
   const handleSyntheticTierChange = useCallback(
     (nextTier: PcSyntheticTier) => {
       if (nextTier === syntheticTier) return;
+      setActiveFlight(null);
+      flipSnapshotRef.current.clear();
       preFilterRef.current = null;
       setFilters(EMPTY_SCOPE_FILTERS);
       setSort("added");
@@ -278,6 +379,8 @@ export default function PcGalleryApp({
   const handleDataSourceChange = useCallback(
     (nextSource: DataSourceMode) => {
       if (nextSource === dataSource) return;
+      setActiveFlight(null);
+      flipSnapshotRef.current.clear();
       preFilterRef.current = null;
       setFilters(EMPTY_SCOPE_FILTERS);
       setSort("added");
@@ -293,6 +396,7 @@ export default function PcGalleryApp({
   const handleHallChange = useCallback(
     (nextHall: GalleryHall) => {
       if (nextHall === history.hall) return;
+      setActiveFlight(null);
       const fromLabel =
         history.hall === "record"
           ? history.route.type === "wall"
@@ -308,6 +412,7 @@ export default function PcGalleryApp({
 
   const handleOpenDetailFromWall = useCallback(
     (albumId: string, focusSelector: string) => {
+      setActiveFlight(null);
       setSelectedAlbumId(albumId);
       history.navigate(
         "record",
@@ -320,6 +425,7 @@ export default function PcGalleryApp({
 
   const handleOpenArtistFromWall = useCallback(
     (album: PcRecordAlbum, focusSelector: string) => {
+      setActiveFlight(null);
       setSelectedAlbumId(album.id);
       history.navigate(
         "record",
@@ -335,8 +441,54 @@ export default function PcGalleryApp({
     [history]
   );
 
+  const handleOpenArtistFromBooth = useCallback(
+    (album: PcRecordAlbum, fromCoverRect: DOMRect | null) => {
+      const focusSelector = `.pc-card-select[data-album-id="${CSS.escape(album.id)}"]`;
+      setSelectedAlbumId(album.id);
+      history.navigate(
+        "record",
+        {
+          type: "artist",
+          artistId: album.artistId,
+          name: album.artist,
+          activeAlbumId: album.id,
+        },
+        { label: "唱片墙", focusSelector }
+      );
+      launchCoverFlight(
+        album,
+        fromCoverRect,
+        `[data-entity-cover-id="${CSS.escape(album.id)}"]`
+      );
+    },
+    [history, launchCoverFlight]
+  );
+
+  const handleOpenLabelFromBooth = useCallback(
+    (
+      album: PcRecordAlbum,
+      labelName: string,
+      fromCoverRect: DOMRect | null
+    ) => {
+      const focusSelector = `.pc-card-select[data-album-id="${CSS.escape(album.id)}"]`;
+      setSelectedAlbumId(album.id);
+      history.navigate(
+        "record",
+        { type: "label", name: labelName, activeAlbumId: album.id },
+        { label: "唱片墙", focusSelector }
+      );
+      launchCoverFlight(
+        album,
+        fromCoverRect,
+        `[data-entity-cover-id="${CSS.escape(album.id)}"]`
+      );
+    },
+    [history, launchCoverFlight]
+  );
+
   const handleOpenDetailFromEntity = useCallback(
     (albumId: string, focusSelector: string) => {
+      setActiveFlight(null);
       const fromLabel =
         history.route.type === "artist" || history.route.type === "label"
           ? history.route.name
@@ -357,6 +509,7 @@ export default function PcGalleryApp({
         | { type: "label"; name: string },
       focusSelector?: string
     ) => {
+      setActiveFlight(null);
       const fromLabel =
         history.route.type === "artist" || history.route.type === "label"
           ? history.route.name
@@ -368,6 +521,7 @@ export default function PcGalleryApp({
 
   const handleOpenArtistFromDetail = useCallback(
     (album: PcRecordAlbum) => {
+      setActiveFlight(null);
       history.navigate(
         "record",
         {
@@ -384,6 +538,7 @@ export default function PcGalleryApp({
 
   const handleOpenLabelFromDetail = useCallback(
     (labelName: string) => {
+      setActiveFlight(null);
       const route = history.route;
       const albumTitle =
         route.type === "detail"
@@ -406,7 +561,7 @@ export default function PcGalleryApp({
         decadeCounts={decadeStats.byDecade}
         sort={sort}
         filters={filters}
-        onSortChange={setSort}
+        onSortChange={handleSortChange}
         onToggleMedia={handleToggleMedia}
         onSelectDecade={handleSelectDecade}
         onClearFilters={handleClearFilters}
@@ -418,6 +573,34 @@ export default function PcGalleryApp({
     currentRoute.type === "detail"
       ? albums.find((a) => a.id === currentRoute.albumId) ?? null
       : null;
+
+  const activeBoothAlbum =
+    visibleAlbums.find((a) => a.id === selectedAlbumId) ??
+    visibleAlbums[0] ??
+    null;
+
+  const hideBoothCover = Boolean(
+    activeFlight &&
+      activeBoothAlbum &&
+      activeFlight.album.id === activeBoothAlbum.id &&
+      activeFlight.toSelector.includes("booth-cover-frame")
+  );
+
+  const entityFlightAlbumId =
+    activeFlight && activeFlight.toSelector.includes("entity-cover-id")
+      ? activeFlight.album.id
+      : null;
+
+  const boothNode =
+    !isCompactViewport && activeBoothAlbum ? (
+      <RecordBooth
+        album={activeBoothAlbum}
+        highlightCopyId={highlightedCopyId}
+        hideCoverForFlight={hideBoothCover}
+        onOpenArtist={handleOpenArtistFromBooth}
+        onOpenLabel={handleOpenLabelFromBooth}
+      />
+    ) : undefined;
 
   return (
     <GalleryShell
@@ -442,33 +625,41 @@ export default function PcGalleryApp({
         <p className="pc-meta-mono" role="alert">
           {error}
         </p>
-      ) : history.route.type === "artist" || history.route.type === "label" ? (
+      ) : currentRoute.type === "artist" || currentRoute.type === "label" ? (
         <EntityRowView
           allAlbums={albums}
-          route={history.route}
+          route={currentRoute}
+          activeFlightAlbumId={entityFlightAlbumId}
           onOpenDetail={handleOpenDetailFromEntity}
           onOpenEntity={handleOpenEntityFromEntity}
         />
-      ) : history.route.type === "detail" ? (
+      ) : currentRoute.type === "detail" ? (
         <RecordDetailView
           album={activeDetailAlbum}
-          highlightCopyId={history.route.highlightCopyId}
-          revealRipCopyId={history.route.revealRipCopyId}
+          highlightCopyId={currentRoute.highlightCopyId}
+          revealRipCopyId={currentRoute.revealRipCopyId}
           onOpenArtist={handleOpenArtistFromDetail}
           onOpenLabel={handleOpenLabelFromDetail}
         />
       ) : (
         <RecordWallView
+          booth={boothNode}
           visibleAlbums={visibleAlbums}
           sort={sort}
           selectedAlbumId={selectedAlbumId}
           isCompactViewport={isCompactViewport}
-          onSelectAlbum={setSelectedAlbumId}
+          flipSnapshotRef={flipSnapshotRef}
+          onSelectAlbum={handleSelectAlbumFromWall}
           onOpenDetail={handleOpenDetailFromWall}
           onOpenArtist={handleOpenArtistFromWall}
           onClearFilters={handleClearFilters}
         />
       )}
+
+      <SharedCoverFlight
+        flight={activeFlight}
+        onComplete={handleFlightComplete}
+      />
     </GalleryShell>
   );
 }

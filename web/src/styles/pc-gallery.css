@@ -588,6 +588,205 @@
 .pc-tone-slate { --pc-ph-top: var(--pc-ph-slate-top); --pc-ph-bot: var(--pc-ph-slate-bot); }
 .pc-tone-indigo { --pc-ph-top: var(--pc-ph-indigo-top); --pc-ph-bot: var(--pc-ph-indigo-bot); }
 
+/* ── Plan A Split Workspace (LEFT Sticky Booth + RIGHT Continuous Wall) ── */
+.pc-plan-a-workspace {
+  display: grid;
+  grid-template-columns: var(--pc-booth-width) minmax(var(--pc-space-0), 1fr);
+  gap: var(--pc-layout-gap);
+  align-items: start;
+}
+
+.pc-booth-column {
+  position: sticky;
+  top: var(--pc-booth-sticky-top);
+  align-self: start;
+  z-index: var(--pc-z-l2);
+}
+
+.pc-booth-glow {
+  position: absolute;
+  top: var(--pc-booth-glow-inset-top);
+  left: var(--pc-booth-glow-inset-x);
+  right: var(--pc-space-0);
+  bottom: var(--pc-booth-glow-inset-bottom);
+  z-index: var(--pc-z-booth-glow);
+  pointer-events: none;
+  border-radius: var(--pc-radius-booth);
+  background: radial-gradient(
+      110% 58% at 46% 8%,
+      color-mix(
+          in srgb,
+          var(--pc-booth-glow-color) var(--pc-booth-glow-outer-peak),
+          transparent
+        )
+        0%,
+      color-mix(
+          in srgb,
+          var(--pc-booth-glow-color) var(--pc-booth-glow-outer-mid),
+          transparent
+        )
+        44%,
+      color-mix(
+          in srgb,
+          var(--pc-booth-glow-color) var(--pc-booth-glow-outer-fade),
+          transparent
+        )
+        78%
+    ),
+    radial-gradient(
+      85% 45% at 14% 26%,
+      color-mix(
+          in srgb,
+          var(--pc-booth-glow-color) var(--pc-booth-glow-outer-mid),
+          transparent
+        )
+        0%,
+      color-mix(
+          in srgb,
+          var(--pc-booth-glow-color) var(--pc-booth-glow-outer-fade),
+          transparent
+        )
+        76%
+    );
+  filter: blur(var(--pc-booth-glow-blur));
+  transition: --pc-booth-glow-color var(--pc-dur-glow) var(--pc-ease-standard);
+}
+
+/* Opaque L2 Booth Panel (strictly NO backdrop-filter) */
+.pc-booth-panel {
+  position: relative;
+  z-index: var(--pc-z-l2);
+  max-height: var(--pc-booth-max-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--pc-booth-pad);
+  border-radius: var(--pc-radius-booth);
+  background-color: var(--pc-surface-l2);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-top-wash),
+        transparent
+      )
+      0%,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-edge-wash),
+        transparent
+      )
+      16%,
+    transparent 40%
+  );
+  box-shadow: var(--pc-highlight-top-edge), var(--pc-shadow-l2);
+  transition: --pc-booth-glow-color var(--pc-dur-glow) var(--pc-ease-standard);
+  scrollbar-width: thin;
+  scrollbar-color: var(--pc-scrollbar-thumb) transparent;
+}
+
+.pc-booth-panel::-webkit-scrollbar {
+  width: var(--pc-size-scrollbar);
+}
+
+.pc-booth-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pc-booth-panel::-webkit-scrollbar-thumb {
+  background-color: var(--pc-scrollbar-thumb);
+  border-radius: var(--pc-radius-pill);
+}
+
+.pc-booth-panel::-webkit-scrollbar-thumb:hover {
+  background-color: var(--pc-scrollbar-thumb-hover);
+}
+
+.pc-booth-fact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--pc-space-3);
+}
+
+.pc-booth-fact-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--pc-text-tag);
+  font-weight: var(--pc-weight-tag);
+  color: var(--pc-text-secondary);
+  letter-spacing: var(--pc-tracking-normal);
+}
+
+.pc-booth-cover-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--pc-radius-cover);
+  overflow: hidden;
+  box-shadow: var(--pc-shadow-cover);
+  margin-bottom: var(--pc-space-5);
+}
+
+.pc-booth-cover-frame .pc-cover-ph {
+  padding: var(--pc-space-7);
+}
+
+.pc-booth-cover-frame .pc-ph-title {
+  font-size: var(--pc-text-booth-title);
+  line-height: var(--pc-leading-booth-title);
+}
+
+.pc-booth-cover-frame .pc-ph-artist {
+  font-size: var(--pc-text-body);
+}
+
+.pc-booth-title {
+  font-size: var(--pc-text-booth-title);
+  font-weight: var(--pc-weight-booth-title);
+  line-height: var(--pc-leading-booth-title);
+  letter-spacing: var(--pc-tracking-booth-title);
+  text-wrap: balance;
+  color: var(--pc-text-primary);
+  margin-bottom: var(--pc-space-2);
+}
+
+.pc-booth-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pc-space-2);
+  font-size: var(--pc-text-body);
+  color: var(--pc-text-secondary);
+  margin-bottom: var(--pc-space-4);
+}
+
+.pc-booth-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pc-space-3);
+  padding-bottom: var(--pc-space-4);
+  border-bottom: var(--pc-size-hairline) solid var(--pc-border-divider);
+}
+
+.pc-shared-cover-clone {
+  position: fixed;
+  z-index: var(--pc-z-l3);
+  margin: var(--pc-space-0);
+  pointer-events: none;
+  border-radius: var(--pc-radius-cover);
+  overflow: hidden;
+  box-shadow: var(--pc-shadow-cover-hover);
+  transform-origin: top left;
+  will-change: transform;
+}
+
+.is-flight-hidden {
+  opacity: var(--pc-opacity-hidden);
+}
+
 /* ── L0 Continuous Record Wall (reserves rail clearance permanently => 0px CLS) ── */
 .pc-wall-stage {
   padding-right: var(--pc-size-rail-width-decade);
@@ -1028,18 +1227,76 @@
   white-space: nowrap;
 }
 
-/* ── Single-Page Detail View (PR 4.2: opaque L2, NO ambient glow yet) ── */
+/* ── Single-Page Detail View (opaque L2 + ambient glow, NO backdrop-filter) ── */
 .pc-detail-view {
   max-width: var(--pc-size-detail-max-w);
   margin: var(--pc-space-0) auto;
   padding-top: var(--pc-space-2);
 }
 
+.pc-detail-frame {
+  position: relative;
+  z-index: var(--pc-z-l2);
+}
+
+.pc-detail-glow {
+  position: absolute;
+  top: var(--pc-booth-glow-inset-top);
+  left: var(--pc-booth-glow-inset-x);
+  right: var(--pc-booth-glow-inset-x);
+  bottom: var(--pc-booth-glow-inset-bottom);
+  z-index: var(--pc-z-booth-glow);
+  pointer-events: none;
+  border-radius: var(--pc-radius-booth);
+  background: radial-gradient(
+    80% 56% at 24% 8%,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-outer-peak),
+        transparent
+      )
+      0%,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-outer-mid),
+        transparent
+      )
+      44%,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-outer-fade),
+        transparent
+      )
+      78%
+  );
+  filter: blur(var(--pc-booth-glow-blur));
+  transition: --pc-booth-glow-color var(--pc-dur-glow) var(--pc-ease-standard);
+}
+
 .pc-detail-panel {
+  position: relative;
+  z-index: var(--pc-z-l2);
   padding: var(--pc-space-8);
   border-radius: var(--pc-radius-booth);
   background-color: var(--pc-surface-l2);
+  background-image: linear-gradient(
+    180deg,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-top-wash),
+        transparent
+      )
+      0%,
+    color-mix(
+        in srgb,
+        var(--pc-booth-glow-color) var(--pc-booth-glow-edge-wash),
+        transparent
+      )
+      18%,
+    transparent 44%
+  );
   box-shadow: var(--pc-highlight-top-edge), var(--pc-shadow-l2);
+  transition: --pc-booth-glow-color var(--pc-dur-glow) var(--pc-ease-standard);
 }
 
 .pc-detail-layout {
@@ -1340,6 +1597,14 @@
 
 /* ── Responsive <1024px Plan B Fallback ── */
 @media (max-width: 1023px) {
+  .pc-plan-a-workspace {
+    grid-template-columns: minmax(var(--pc-space-0), 1fr);
+  }
+
+  .pc-booth-column {
+    display: none;
+  }
+
   .pc-wall-header {
     height: auto;
     padding: var(--pc-space-2) var(--pc-space-0) var(--pc-space-3);
