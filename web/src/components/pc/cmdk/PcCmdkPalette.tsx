@@ -136,14 +136,6 @@ export function PcCmdkPalette({
       }
       if (picked.length >= 5) break;
     }
-    if (picked.length < 5) {
-      for (const a of albums) {
-        if (!picked.some((p) => p.id === a.id)) {
-          picked.push(a);
-        }
-        if (picked.length >= 5) break;
-      }
-    }
     return picked;
   }, [albums, recentAlbumIds]);
 
@@ -386,7 +378,9 @@ export function PcCmdkPalette({
                 )}
 
                 {recentAlbums.length === 0 ? (
-                  <div className="pc-cmdk-empty">暂无收藏记录</div>
+                  <div className="pc-cmdk-empty">
+                    {albums.length ? "暂无浏览记录" : "暂无收藏记录"}
+                  </div>
                 ) : (
                   <Command.Group
                     heading={

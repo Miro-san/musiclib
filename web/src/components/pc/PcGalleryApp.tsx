@@ -3,6 +3,7 @@ import type { ApiMeta, DataSourceMode } from "../../types/collection";
 import "../../styles/pc-tokens.css";
 import "../../styles/pc-gallery.css";
 import { GalleryShell } from "./GalleryShell.tsx";
+import { recentAlbumIds as getRecentAlbumIds, rememberPcView } from "./adapter/pcRecentViews.ts";
 import { loadPcRecordAlbums } from "./adapter/pcRecordAdapter.ts";
 import { useGalleryHistory } from "./hooks/useGalleryHistory.ts";
 import { EMPTY_SCOPE_FILTERS } from "./hooks/galleryHistoryCore.ts";
@@ -118,10 +119,11 @@ export default function PcGalleryApp({
   const cmdkRegistry = useMemo(() => createDefaultRecordCmdkRegistry(), []);
 
   const pushRecentAlbum = useCallback((albumId: string) => {
+    if (dataSource === "live") rememberPcView(albumId);
     setRecentAlbumIds((prev) =>
       [albumId, ...prev.filter((id) => id !== albumId)].slice(0, 5)
     );
-  }, []);
+  }, [dataSource]);
 
   // Global ⌘K / Ctrl+K shortcut (0ms instant toggle).
   useEffect(() => {
@@ -289,20 +291,7 @@ export default function PcGalleryApp({
           const lastViewed = list.find((a) => a.factLabel === "上次看到这里");
           return lastViewed?.id ?? list[0]?.id ?? null;
         });
-        setRecentAlbumIds(() => {
-          const viewed = list
-            .filter((a) => Boolean(a.lastViewedAt))
-            .sort((a, b) =>
-              (b.lastViewedAt ?? "").localeCompare(a.lastViewedAt ?? "")
-            )
-            .map((a) => a.id);
-          const seeded = [...viewed];
-          for (const a of list) {
-            if (seeded.length >= 5) break;
-            if (!seeded.includes(a.id)) seeded.push(a.id);
-          }
-          return seeded.slice(0, 5);
-        });
+        setRecentAlbumIds(getRecentAlbumIds(list));
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -589,6 +578,7 @@ export default function PcGalleryApp({
   const handleOpenDetailFromWall = useCallback(
     (albumId: string, focusSelector: string) => {
       setActiveFlight(null);
+      pushRecentAlbum(albumId);
       setSelectedAlbumId(albumId);
       history.navigate(
         "record",
@@ -596,7 +586,7 @@ export default function PcGalleryApp({
         { label: "唱片墙", focusSelector }
       );
     },
-    [history]
+    [history, pushRecentAlbum]
   );
 
   const handleOpenArtistFromWall = useCallback(
@@ -665,6 +655,7 @@ export default function PcGalleryApp({
   const handleOpenDetailFromEntity = useCallback(
     (albumId: string, focusSelector: string) => {
       setActiveFlight(null);
+      pushRecentAlbum(albumId);
       const fromLabel =
         history.route.type === "artist" || history.route.type === "label"
           ? history.route.name
@@ -675,7 +666,7 @@ export default function PcGalleryApp({
         { label: fromLabel, focusSelector }
       );
     },
-    [history]
+    [history, pushRecentAlbum]
   );
 
   const handleOpenEntityFromEntity = useCallback(
