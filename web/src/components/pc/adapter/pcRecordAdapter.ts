@@ -5,6 +5,7 @@ import {
   parseDominantRgb,
 } from "../../../lib/popGalleryAdapter.ts";
 import { loadPopPersistence, type StorageLike } from "../../../lib/popStorage.ts";
+import { readPcViews } from "./pcRecentViews.ts";
 import { fetchPopAlbums } from "../../../api/popGalleryApi.ts";
 import type {
   PcMediaFormat,
@@ -293,16 +294,13 @@ export function adaptApiPopAlbumToPcAlbum(
     )
   );
 
-  const serverViewed = cleanString(dto.last_viewed_at);
-  const localViewed = cleanString(
-    localLastViewed?.[dto.id] || (dto.work_id ? localLastViewed?.[dto.work_id] : undefined)
-  );
-  let mergedLastViewed: string | undefined;
-  if (serverViewed && localViewed) {
-    mergedLastViewed = serverViewed >= localViewed ? serverViewed : localViewed;
-  } else {
-    mergedLastViewed = serverViewed || localViewed;
-  }
+  const mergedLastViewed = [
+    dto.last_viewed_at,
+    localLastViewed?.[dto.id],
+    dto.work_id ? localLastViewed?.[dto.work_id] : undefined,
+  ]
+    .filter((v): v is string => typeof v === "string" && Number.isFinite(Date.parse(v)))
+    .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 
   return {
     id: dto.id,
@@ -333,12 +331,18 @@ export async function loadPcRecordAlbums(options: {
   syntheticTier: PcSyntheticTier;
   fetchPopAlbumsImpl?: () => Promise<{ albums: ApiPopAlbum[]; total: number }>;
   storage?: StorageLike | null;
+  session?: StorageLike | null;
 }): Promise<PcRecordAlbum[]> {
   if (options.dataSource === "synthetic") {
     return getPcSyntheticAlbums(options.syntheticTier);
   }
 
   const localLastViewed = loadPopPersistence(options.storage).lastViewed;
+  for (const [id, time] of Object.entries(readPcViews(options.session))) {
+    if (!(Date.parse(localLastViewed[id]) >= Date.parse(time))) {
+      localLastViewed[id] = time;
+    }
+  }
   const loader = options.fetchPopAlbumsImpl ?? fetchPopAlbums;
   const res = await loader();
   const albums = (res.albums ?? []).map((dto) =>
@@ -359,7 +363,7 @@ export async function loadPcRecordAlbums(options: {
     if (!album.lastViewedAt) continue;
     if (
       !newestViewed ||
-      album.lastViewedAt > (newestViewed.lastViewedAt || "")
+      Date.parse(album.lastViewedAt) > Date.parse(newestViewed.lastViewedAt!)
     ) {
       newestViewed = album;
     }
