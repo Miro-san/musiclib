@@ -38,6 +38,19 @@ function makeHistoryPayload(token: string, hall: GalleryHall): WindowHistoryPayl
   };
 }
 
+export type PendingHistoryRestore = {
+  scrollY: number;
+  focusSelector: string | null;
+  nonce: number;
+};
+
+export type GalleryNavigateOptions =
+  | string
+  | {
+      label?: string;
+      focusSelector?: string | null;
+    };
+
 /**
  * Coordinates PC Gallery's `hall`-aware history stack with browser History API
  * (`pushState` / `replaceState` / `popstate`) using query-string URLs under `/pc`.
@@ -46,17 +59,22 @@ function makeHistoryPayload(token: string, hall: GalleryHall): WindowHistoryPayl
  *   - L1 Back calls `window.history.back()` when the session has pushed entries,
  *     keeping browser Back/Forward cursor and in-app stack strictly synchronized.
  *   - Deep-linked entry URLs with empty backStack gracefully replaceState to `/pc`.
- *   - Scroll position and focus anchor restore immediately after popstate commit.
+ *   - Restored scroll/focus is emitted as `pendingRestore` so the caller applies
+ *     it AFTER React commits the restored route/filters/320-card DOM.
  */
 export function useGalleryHistory(params: {
   getCurrentSnapshot: () => GallerySnapshotInput;
   onRestoreEntry: (entry: GalleryHistoryEntry) => void;
 }) {
   const tokenSeqRef = useRef(1);
+  const restoreSeqRef = useRef(1);
   const getSnapshotRef = useRef(params.getCurrentSnapshot);
   const onRestoreRef = useRef(params.onRestoreEntry);
   getSnapshotRef.current = params.getCurrentSnapshot;
   onRestoreRef.current = params.onRestoreEntry;
+
+  const [pendingRestore, setPendingRestore] =
+    useState<PendingHistoryRestore | null>(null);
 
   const [historyState, setHistoryState] = useState<GalleryHistoryState>(() => {
     const initial =
@@ -103,12 +121,10 @@ export function useGalleryHistory(params: {
 
       if (restored) {
         onRestoreRef.current(restored);
-        requestAnimationFrame(() => {
-          window.scrollTo({ top: restored.scrollY, behavior: "instant" });
-          if (restored.focusSelector) {
-            const el = document.querySelector<HTMLElement>(restored.focusSelector);
-            el?.focus({ preventScroll: true });
-          }
+        setPendingRestore({
+          scrollY: restored.scrollY,
+          focusSelector: restored.focusSelector,
+          nonce: restoreSeqRef.current++,
         });
       }
     };
@@ -118,9 +134,27 @@ export function useGalleryHistory(params: {
   }, []);
 
   const navigate = useCallback(
-    (nextHall: GalleryHall, nextRoute: PcViewRoute, labelOverride?: string) => {
+    (
+      nextHall: GalleryHall,
+      nextRoute: PcViewRoute,
+      options?: GalleryNavigateOptions
+    ) => {
       const snap = getSnapshotRef.current();
-      const finalSnap = labelOverride ? { ...snap, label: labelOverride } : snap;
+      const labelOverride =
+        typeof options === "string" ? options : options?.label;
+      const focusOverride =
+        typeof options === "object" &&
+        options !== null &&
+        "focusSelector" in options
+          ? options.focusSelector
+          : undefined;
+      const finalSnap: GallerySnapshotInput = {
+        ...snap,
+        ...(labelOverride ? { label: labelOverride } : {}),
+        ...(focusOverride !== undefined
+          ? { focusSelector: focusOverride }
+          : {}),
+      };
       const nextToken = `pc-${tokenSeqRef.current++}`;
       const nextState = pushHistoryEntry(
         stateRef.current,
@@ -131,6 +165,7 @@ export function useGalleryHistory(params: {
       );
       stateRef.current = nextState;
       setHistoryState(nextState);
+      setPendingRestore(null);
 
       if (typeof window !== "undefined") {
         const qs = serializePcQuery(nextHall, nextRoute);
@@ -185,12 +220,18 @@ export function useGalleryHistory(params: {
       ? "← 返回唱片墙"
       : null;
 
+  const clearPendingRestore = useCallback(() => {
+    setPendingRestore(null);
+  }, []);
+
   return {
     hall: historyState.hall,
     route: historyState.route,
     backStack: historyState.backStack,
     canGoBack: topBackEntry !== null || isSubRoute,
     backButtonLabel,
+    pendingRestore,
+    clearPendingRestore,
     navigate,
     goBack,
   };

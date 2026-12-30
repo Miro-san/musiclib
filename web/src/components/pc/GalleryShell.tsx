@@ -1,4 +1,10 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { DataSourceMode } from "../../types/collection";
@@ -7,6 +13,17 @@ import type {
   PcSyntheticTier,
   PcThemePreset,
 } from "./types.ts";
+
+export const PcShellContainerContext = createContext<HTMLElement | null>(null);
+
+/**
+ * Returns the active `.pc-gallery-shell` DOM element so all Radix Portals
+ * (Popover, Dialog, Tooltip) stay strictly inside `[data-hall]` / `[data-pc-theme]`
+ * token scope instead of escaping to `document.body`.
+ */
+export function usePcShellContainer(): HTMLElement | null {
+  return useContext(PcShellContainerContext);
+}
 
 export type GalleryShellProps = {
   hall: GalleryHall;
@@ -70,6 +87,7 @@ export function GalleryShell({
   }, []);
 
   return (
+    <PcShellContainerContext.Provider value={shellEl}>
     <div
       ref={setShellEl}
       className="pc-gallery-shell"
@@ -176,12 +194,9 @@ export function GalleryShell({
             sideOffset={8}
             collisionPadding={16}
           >
-            <div className="pc-dn-title">V4.0 · 工程底座</div>
+            <div className="pc-dn-title">V4.0 · 唱片墙与子视图</div>
             <p>
-              PR 4.1 已落地分层 Token（<code>:root</code> +{" "}
-              <code>[data-hall]</code>）、<code>GalleryShell</code>、含{" "}
-              <code>hall</code> 字段的历史栈与 <code>live / synthetic</code>{" "}
-              数据适配层。
+              PR 4.2 已落地 L0–L2 唱片墙、排序/标尺、IME 安全 Type-ahead、内联范围筛选（介质 + 年代）、艺人/厂牌整排与 <code>&lt;1024px</code> Plan B 单页退回。
             </p>
 
             {backendAvailable && (
@@ -252,5 +267,6 @@ export function GalleryShell({
         </Popover.Portal>
       </Popover.Root>
     </div>
+    </PcShellContainerContext.Provider>
   );
 }
