@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { collectionApi } from "./api/collectionApi";
 import { DeskPage } from "./pages/DeskPage";
@@ -7,6 +7,8 @@ import { ExhibitPage } from "./pages/ExhibitPage";
 import { CopyDetailPage } from "./pages/CopyDetailPage";
 import { PopGalleryStage } from "./components/pop/PopGalleryStage";
 import type { ApiMeta, DatasetMode, DataSourceMode } from "./types/collection";
+
+const PcGalleryApp = lazy(() => import("./components/pc/PcGalleryApp"));
 
 /**
  * R10 防线：一级导航仅保留案头与封面墙；
@@ -56,15 +58,20 @@ export default function App() {
     setTrayIds([]);
   };
 
+  const isPcGallery =
+    location.pathname === "/pc" || location.pathname.startsWith("/pc/");
+
   useEffect(() => {
+    if (isPcGallery) return;
     document.documentElement.setAttribute("data-theme", theme);
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute("content", theme === "light" ? "#F5F2EB" : "#161614");
     }
-  }, [theme]);
+  }, [theme, isPcGallery]);
 
   useEffect(() => {
+    if (isPcGallery) return;
     const path = location.pathname;
     if (path.startsWith("/copy/")) {
       window.scrollTo({ top: 0 });
@@ -79,11 +86,40 @@ export default function App() {
         scrollPositionsRef.current[path] = window.scrollY;
       }
     };
-  }, [location.pathname]);
+  }, [location.pathname, isPcGallery]);
 
   const isExhibit = location.pathname === "/exhibit";
   const isPopGallery = location.pathname === "/pop";
   const isSynthetic = dataSource === "synthetic";
+
+  if (isPcGallery) {
+    if (!probeReady) {
+      return (
+        <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
+          正在连接收藏账本…
+        </div>
+      );
+    }
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
+            正在载入唱片馆…
+          </div>
+        }
+      >
+        <PcGalleryApp
+          dataSource={dataSource}
+          backendMeta={backendMeta}
+          onDataSourceChange={(next) => {
+            collectionApi.setDataSource(next);
+            setDataSource(next);
+            setMode("standard");
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   if (isPopGallery) {
     if (!probeReady) {
@@ -156,6 +192,13 @@ export default function App() {
               className="border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               流行馆
+            </Link>
+
+            <Link
+              to="/pc"
+              className="border border-dashed border-[var(--hairline-strong)] px-2 py-1 text-[var(--ink-secondary)] transition-colors hover:border-[var(--ink)] hover:text-[var(--ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              PC 馆
             </Link>
 
             {probeReady && backendMeta && (
