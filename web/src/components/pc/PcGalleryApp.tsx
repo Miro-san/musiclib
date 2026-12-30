@@ -812,7 +812,11 @@ export default function PcGalleryApp({
   const handleOpenArtistFromDetail = useCallback(
     (album: PcRecordAlbum) => {
       setActiveFlight(null);
-      const wasDeepLink = Boolean(detailOverlay?.openedFromDeepLink);
+      const wasDeepLink =
+        Boolean(detailOverlay?.openedFromDeepLink) ||
+        (!isCompactViewport &&
+          history.hall === "record" &&
+          history.route.type === "detail");
       setDetailOverlay(null);
       if (wasDeepLink) {
         history.replaceDetailWithWall();
@@ -825,7 +829,11 @@ export default function PcGalleryApp({
           name: album.artist,
           activeAlbumId: album.id,
         },
-        !isCompactViewport ? currentRouteLabel() : album.title
+        wasDeepLink
+          ? "唱片墙"
+          : !isCompactViewport
+            ? currentRouteLabel()
+            : album.title
       );
     },
     [detailOverlay, history, isCompactViewport, currentRouteLabel]
@@ -834,7 +842,11 @@ export default function PcGalleryApp({
   const handleOpenLabelFromDetail = useCallback(
     (labelName: string) => {
       setActiveFlight(null);
-      const wasDeepLink = Boolean(detailOverlay?.openedFromDeepLink);
+      const wasDeepLink =
+        Boolean(detailOverlay?.openedFromDeepLink) ||
+        (!isCompactViewport &&
+          history.hall === "record" &&
+          history.route.type === "detail");
       const overlayAlbumTitle = detailOverlay
         ? albums.find((a) => a.id === detailOverlay.albumId)?.title
         : undefined;
@@ -851,7 +863,11 @@ export default function PcGalleryApp({
       history.navigate(
         "record",
         { type: "label", name: labelName },
-        !isCompactViewport ? currentRouteLabel() : albumTitle ?? "详情"
+        wasDeepLink
+          ? "唱片墙"
+          : !isCompactViewport
+            ? currentRouteLabel()
+            : albumTitle ?? "详情"
       );
     },
     [detailOverlay, history, albums, isCompactViewport, currentRouteLabel]

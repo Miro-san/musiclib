@@ -318,10 +318,16 @@ export function RecordDetailContent({
   useEffect(() => {
     setActiveTab("copies");
     setCopyViewMode("list");
-    setSelectedTrackReleaseId(
-      distinctTrackReleases[0]?.releaseId ?? null
+  }, [album.id]);
+
+  // Keep selectedTrackReleaseId valid when available tracklist releases change.
+  useEffect(() => {
+    setSelectedTrackReleaseId((prev) =>
+      prev && distinctTrackReleases.some((r) => r.releaseId === prev)
+        ? prev
+        : distinctTrackReleases[0]?.releaseId ?? null
     );
-  }, [album.id, distinctTrackReleases]);
+  }, [distinctTrackReleases]);
 
   // Ensure copies tab is active when opening specifically to highlight/reveal a copy.
   useEffect(() => {
