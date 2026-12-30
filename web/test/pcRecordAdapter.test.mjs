@@ -259,3 +259,27 @@ test("cmdk Section Registry registers Record Hall 4 core groups + catalog/files 
   assert.equal(custom.getForHall("record").length, 0);
   assert.equal(custom.getForHall("classical").length, 1);
 });
+
+test("PC never promotes location counts to verified backups or non-audio sets to rips", () => {
+  const dto = makeLiveAlbumDto();
+  const status = dto.releases[0].copies[0].asset_status;
+  const read = () => adaptApiPopAlbumToPcAlbum(dto).copies[0];
+  status.distinct_locations = 3;
+  status.verified_locations = 2;
+  for (const [state, expected] of [
+    ["attention_required", "可播放 · 备份需检查"],
+    ["backed_up_unverified", "可播放 · 备份未验证"],
+    ["verified_backed_up", "可播放 · 已校验备份"],
+    ["single_copy_only", "可播放 · 单份"],
+  ]) {
+    status.backup_status = state;
+    assert.equal(read().scanStatusText, expected);
+  }
+  status.playable = false;
+  status.digitization_status = "not_recorded";
+  status.file_sets[0].audio_files = 0;
+  assert.equal(read().attachedRipLabel, undefined);
+  assert.equal(read().scanStatusText, undefined);
+  status.backup_status = "attention_required";
+  assert.equal(read().scanStatusText, "备份需检查");
+});
