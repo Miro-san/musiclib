@@ -10,6 +10,7 @@ import {
   DECADE_ORDER,
   findTypeaheadMatch,
   matchesScopeFilters,
+  resolveScopeFilterTransition,
   sortRecordAlbums,
 } from "../src/components/pc/record/recordWallModel.ts";
 
@@ -168,4 +169,79 @@ test("buildEntityRowData handles >=6, <6 few-album records, single album, and do
     name: "Warner Bros.",
   });
   assert.ok(warner.albums.length >= 1);
+});
+
+test("resolveScopeFilterTransition restores selectedAlbumId alongside sort and scrollY on clear", () => {
+  const scale = sortRecordAlbums(getPcSyntheticAlbums("scale-320"), "added");
+  const album277 = scale[276];
+  assert.ok(album277);
+
+  // Enter filter from album #277 scrolled down
+  const entered = resolveScopeFilterTransition({
+    albums: scale,
+    currentFilters: { media: [], decade: null },
+    nextFilters: { media: ["CD"], decade: null },
+    currentSort: "added",
+    currentScrollY: 4800,
+    currentSelectedAlbumId: album277.id,
+    preFilterSnapshot: null,
+  });
+  assert.equal(entered.resetScrollTop, true);
+  assert.equal(entered.restoreScrollY, null);
+  assert.deepEqual(entered.nextPreFilterSnapshot, {
+    sort: "added",
+    scrollY: 4800,
+    selectedAlbumId: album277.id,
+  });
+  assert.notEqual(entered.nextSelectedAlbumId, album277.id);
+
+  // Refine filter to CD + 1990s (must retain original preFilterSnapshot)
+  const refined = resolveScopeFilterTransition({
+    albums: scale,
+    currentFilters: entered.nextFilters,
+    nextFilters: { media: ["CD"], decade: "1990s" },
+    currentSort: entered.nextSort,
+    currentScrollY: 0,
+    currentSelectedAlbumId: entered.nextSelectedAlbumId,
+    preFilterSnapshot: entered.nextPreFilterSnapshot,
+  });
+  assert.deepEqual(refined.nextPreFilterSnapshot, entered.nextPreFilterSnapshot);
+
+  // Clear filters after selecting another album inside the filtered result
+  const otherFilteredAlbumId = computeVisibleAlbums(scale, "added", {
+    media: ["CD"],
+    decade: "1990s",
+  }).at(-1).id;
+  const cleared = resolveScopeFilterTransition({
+    albums: scale,
+    currentFilters: refined.nextFilters,
+    nextFilters: { media: [], decade: null },
+    currentSort: refined.nextSort,
+    currentScrollY: 120,
+    currentSelectedAlbumId: otherFilteredAlbumId,
+    preFilterSnapshot: refined.nextPreFilterSnapshot,
+  });
+  assert.equal(cleared.nextSort, "added");
+  assert.equal(cleared.restoreScrollY, 4800);
+  assert.equal(cleared.nextSelectedAlbumId, album277.id);
+  assert.equal(cleared.nextPreFilterSnapshot, null);
+  assert.deepEqual(cleared.nextFilters, { media: [], decade: null });
+
+  // Missing-album guard: never restore a deleted/absent album ID
+  const missingCleared = resolveScopeFilterTransition({
+    albums: scale,
+    currentFilters: { media: ["CD"], decade: "1990s" },
+    nextFilters: { media: [], decade: null },
+    currentSort: "added",
+    currentScrollY: 120,
+    currentSelectedAlbumId: otherFilteredAlbumId,
+    preFilterSnapshot: {
+      sort: "artist",
+      scrollY: 900,
+      selectedAlbumId: "deleted-album-id",
+    },
+  });
+  assert.equal(missingCleared.nextSort, "artist");
+  assert.equal(missingCleared.restoreScrollY, 900);
+  assert.equal(missingCleared.nextSelectedAlbumId, otherFilteredAlbumId);
 });

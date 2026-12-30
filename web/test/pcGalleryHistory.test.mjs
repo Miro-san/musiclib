@@ -3,13 +3,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   applyPopStateToken,
+  createHistorySessionPrefix,
   createInitialHistoryState,
   EMPTY_SCOPE_FILTERS,
   formatBackButtonLabel,
+  makeHistoryPayload,
+  makeHistoryToken,
   parsePcQuery,
   popHistoryBack,
   pushHistoryEntry,
+  readHistoryToken,
   serializePcQuery,
+  syncInitialBrowserHistoryEntry,
 } from "../src/components/pc/hooks/galleryHistoryCore.ts";
 
 function makeSnap(overrides = {}) {
@@ -127,7 +132,7 @@ test("jumping two entries in either direction preserves each skipped page's own 
     label: "Miles Davis", scrollY: 321, sort: "artist",
     selectedAlbumId: "blue", highlightedCopyId: "cl-1355",
     filters: { media: ["CD"], decade: "1990s" },
-    preFilterSnapshot: { sort: "decade", scrollY: 1024 },
+    preFilterSnapshot: { sort: "decade", scrollY: 1024, selectedAlbumId: "blue" },
     focusSelector: ".pc-entity-card-trigger",
   });
   const detailSnap = makeSnap({ scrollY: 48, label: "详情" });
@@ -143,4 +148,71 @@ test("jumping two entries in either direction preserves each skipped page's own 
   assert.deepEqual(forward.state.backStack, end.backStack);
   const returnToArtist = applyPopStateToken(forward.state, "artist", "record", artist, detailSnap);
   assert.deepEqual(returnToArtist.restored, end.backStack.at(-1));
+});
+
+test("reloading onto a stale pc-1 token overwrites it with a fresh session token so back navigation works", () => {
+  const artistSearch = "?view=artist&id=art-1&name=Miles+Davis";
+  const parsed = parsePcQuery(artistSearch);
+  const replaced = [];
+  const win = {
+    location: { search: artistSearch },
+    history: {
+      state: makeHistoryPayload("pc-1", "record"),
+      replaceState: (data, _unused, url) => {
+        win.history.state = data;
+        replaced.push({ token: readHistoryToken(data), url });
+      },
+    },
+  };
+
+  const prefixA = createHistorySessionPrefix();
+  const prefixB = createHistorySessionPrefix();
+  assert.notEqual(prefixA, prefixB);
+
+  const initialToken = makeHistoryToken(prefixA, 0);
+  assert.notEqual(initialToken, "pc-1");
+  let state = createInitialHistoryState(parsed.hall, parsed.route, initialToken);
+
+  syncInitialBrowserHistoryEntry(win, state);
+  assert.deepEqual(replaced, [{ token: initialToken, url: `/pc${artistSearch}` }]);
+  assert.equal(readHistoryToken(win.history.state), initialToken);
+
+  const detailToken = makeHistoryToken(prefixA, 1);
+  assert.notEqual(detailToken, "pc-1");
+  state = pushHistoryEntry(
+    state,
+    "record",
+    { type: "detail", albumId: "kind-of-blue" },
+    detailToken,
+    makeSnap({ label: "Miles Davis", scrollY: 240 })
+  );
+
+  // Browser back pops to the reloaded artist entry (initialToken, NOT stale pc-1).
+  const backToArtist = applyPopStateToken(
+    state,
+    initialToken,
+    "record",
+    parsed.route,
+    makeSnap({ label: "Kind of Blue", scrollY: 0 })
+  );
+  assert.ok(backToArtist.restored);
+  assert.equal(backToArtist.state.currentToken, initialToken);
+  assert.deepEqual(backToArtist.state.route, {
+    type: "artist",
+    artistId: "art-1",
+    name: "Miles Davis",
+  });
+  assert.equal(backToArtist.restored.scrollY, 240);
+
+  // Popping further back to a pre-reload entry with stale token "pc-1" never collides with detailToken.
+  const backToPreReload = applyPopStateToken(
+    backToArtist.state,
+    "pc-1",
+    "record",
+    { type: "wall" },
+    makeSnap({ label: "Miles Davis", scrollY: 0 })
+  );
+  assert.equal(backToPreReload.state.currentToken, "pc-1");
+  assert.deepEqual(backToPreReload.state.route, { type: "wall" });
+  assert.equal(backToPreReload.restored, null);
 });

@@ -1,10 +1,70 @@
 import type {
   GalleryHall,
   GalleryHistoryEntry,
+  PcPreFilterSnapshot,
   PcScopeFilters,
   PcSortMode,
   PcViewRoute,
 } from "../types.ts";
+
+export const HISTORY_MARKER_KEY = "__musiclibPcHistory";
+
+export type WindowHistoryPayload = {
+  [HISTORY_MARKER_KEY]: {
+    token: string;
+    hall: GalleryHall;
+  };
+};
+
+export function createHistorySessionPrefix(): string {
+  const rand =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().slice(0, 8)
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `pc-${rand}`;
+}
+
+export function makeHistoryToken(sessionPrefix: string, seq: number): string {
+  return `${sessionPrefix}-${seq}`;
+}
+
+export function readHistoryToken(rawState: unknown): string | null {
+  if (!rawState || typeof rawState !== "object") return null;
+  const payload = (rawState as Partial<WindowHistoryPayload>)[
+    HISTORY_MARKER_KEY
+  ];
+  return payload && typeof payload.token === "string" ? payload.token : null;
+}
+
+export function makeHistoryPayload(
+  token: string,
+  hall: GalleryHall
+): WindowHistoryPayload {
+  return {
+    [HISTORY_MARKER_KEY]: { token, hall },
+  };
+}
+
+export function syncInitialBrowserHistoryEntry(
+  win: {
+    location: { search: string };
+    history: {
+      replaceState: (
+        data: unknown,
+        unused: string,
+        url?: string | URL | null
+      ) => void;
+    };
+  },
+  state: Pick<GalleryHistoryState, "currentToken" | "hall" | "route">
+): void {
+  const qs = win.location.search || serializePcQuery(state.hall, state.route);
+  win.history.replaceState(
+    makeHistoryPayload(state.currentToken, state.hall),
+    "",
+    `/pc${qs}`
+  );
+}
 
 export type GalleryHistoryState = {
   currentToken: string;
@@ -23,7 +83,7 @@ export type GallerySnapshotInput = {
   highlightedCopyId: string | null;
   sort: PcSortMode;
   filters: PcScopeFilters;
-  preFilterSnapshot: { sort: PcSortMode; scrollY: number } | null;
+  preFilterSnapshot: PcPreFilterSnapshot | null;
   focusSelector: string | null;
 };
 

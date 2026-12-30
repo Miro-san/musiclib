@@ -10,6 +10,7 @@ export type RecordDetailViewProps = {
   album: PcRecordAlbum | null;
   highlightCopyId?: string;
   revealRipCopyId?: string;
+  revealRipNonce?: number;
   onOpenArtist: (album: PcRecordAlbum) => void;
   onOpenLabel: (labelName: string) => void;
 };
@@ -23,6 +24,7 @@ export function RecordDetailView({
   album,
   highlightCopyId,
   revealRipCopyId,
+  revealRipNonce,
   onOpenArtist,
   onOpenLabel,
 }: RecordDetailViewProps) {
@@ -111,6 +113,7 @@ export function RecordDetailView({
                 album={album}
                 highlightCopyId={highlightCopyId}
                 revealRipCopyId={revealRipCopyId}
+                revealRipNonce={revealRipNonce}
               />
             </div>
           </div>

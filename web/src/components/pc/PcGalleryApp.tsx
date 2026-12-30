@@ -16,19 +16,25 @@ import {
   type CoverFlightRequest,
 } from "./record/SharedCoverFlight.tsx";
 import { createDefaultRecordCmdkRegistry } from "./cmdk/sectionRegistry.ts";
-import { scheduleCmdkReveal } from "./cmdk/revealTarget.ts";
+import {
+  buildCopyRevealSelector,
+  resolveInitialDetailRevealSelector,
+  scheduleCmdkReveal,
+} from "./cmdk/revealTarget.ts";
 import { PcCmdkPalette } from "./cmdk/PcCmdkPalette.tsx";
 import {
   computeDecadeCounts,
   computeVisibleAlbums,
   hasActiveScopeFilters,
   matchesScopeFilters,
+  resolveScopeFilterTransition,
 } from "./record/recordWallModel.ts";
 import { WallHeader } from "./record/WallHeader.tsx";
 import type {
   GalleryHall,
   GalleryHistoryEntry,
   PcMediaFormat,
+  PcPreFilterSnapshot,
   PcRecordAlbum,
   PcScopeFilters,
   PcSortMode,
@@ -94,6 +100,7 @@ export default function PcGalleryApp({
     null
   );
   const [revealRipCopyId, setRevealRipCopyId] = useState<string | null>(null);
+  const [revealRipNonce, setRevealRipNonce] = useState(0);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [recentAlbumIds, setRecentAlbumIds] = useState<string[]>([]);
   const [pendingRevealSelector, setPendingRevealSelector] = useState<
@@ -111,9 +118,8 @@ export default function PcGalleryApp({
       : false
   );
 
-  const preFilterRef = useRef<{ sort: PcSortMode; scrollY: number } | null>(
-    null
-  );
+  const preFilterRef = useRef<PcPreFilterSnapshot | null>(null);
+  const initialDetailRevealDoneRef = useRef(false);
   const flipSnapshotRef = useRef<Map<string, DOMRect>>(new Map());
   const flightSeqRef = useRef(1);
   const cmdkRegistry = useMemo(() => createDefaultRecordCmdkRegistry(), []);
@@ -249,6 +255,21 @@ export default function PcGalleryApp({
   }, [pendingScrollY]);
 
   useEffect(() => {
+    if (initialDetailRevealDoneRef.current || !ready) return;
+    initialDetailRevealDoneRef.current = true;
+    const selector = resolveInitialDetailRevealSelector({
+      ready,
+      alreadyTriggered: false,
+      isCompactViewport,
+      hall: history.hall,
+      route: history.route,
+    });
+    if (selector) {
+      setPendingRevealSelector(selector);
+    }
+  }, [ready, isCompactViewport, history.hall, history.route]);
+
+  useEffect(() => {
     if (!pendingRevealSelector) return;
     return scheduleCmdkReveal(pendingRevealSelector, () => setPendingRevealSelector(null));
   }, [pendingRevealSelector]);
@@ -326,42 +347,32 @@ export default function PcGalleryApp({
 
   const applyScopeFilters = useCallback(
     (nextFilters: PcScopeFilters) => {
-      const wasFiltered = hasActiveScopeFilters(filters);
-      const willBeFiltered = hasActiveScopeFilters(nextFilters);
-
       captureWallFlipSnapshot();
-
-      if (!wasFiltered && willBeFiltered) {
-        preFilterRef.current = {
-          sort,
-          scrollY: typeof window !== "undefined" ? window.scrollY : 0,
-        };
-      }
-
       setHighlightedCopyId(null);
       setRevealRipCopyId(null);
 
-      if (wasFiltered && !willBeFiltered) {
-        const snap = preFilterRef.current;
-        preFilterRef.current = null;
-        const restoreSort = snap?.sort ?? sort;
-        const restoreY = snap?.scrollY ?? 0;
-        setSort(restoreSort);
-        setFilters(EMPTY_SCOPE_FILTERS);
-        setPendingScrollY(restoreY);
-        return;
-      }
+      const res = resolveScopeFilterTransition({
+        albums,
+        currentFilters: filters,
+        nextFilters,
+        currentSort: sort,
+        currentScrollY: typeof window !== "undefined" ? window.scrollY : 0,
+        currentSelectedAlbumId: selectedAlbumId,
+        preFilterSnapshot: preFilterRef.current,
+      });
 
-      setFilters(nextFilters);
-      if (willBeFiltered) {
-        const nextList = computeVisibleAlbums(albums, sort, nextFilters);
-        setSelectedAlbumId(nextList[0]?.id ?? null);
-        if (typeof window !== "undefined") {
-          window.scrollTo({ top: 0, behavior: "instant" });
-        }
+      preFilterRef.current = res.nextPreFilterSnapshot;
+      setSort(res.nextSort);
+      setFilters(res.nextFilters);
+      setSelectedAlbumId(res.nextSelectedAlbumId);
+
+      if (res.restoreScrollY !== null) {
+        setPendingScrollY(res.restoreScrollY);
+      } else if (res.resetScrollTop && typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "instant" });
       }
     },
-    [albums, filters, sort, captureWallFlipSnapshot]
+    [albums, filters, sort, selectedAlbumId, captureWallFlipSnapshot]
   );
 
   const handleToggleMedia = useCallback(
@@ -422,11 +433,13 @@ export default function PcGalleryApp({
 
       const fromLabel = currentRouteLabel();
 
+      if (revealRipPath && copyId) {
+        setRevealRipNonce((n) => n + 1);
+      }
+
       if (isCompactViewport) {
         setSelectedAlbumId(album.id);
-        setPendingRevealSelector(
-          copyId ? `.pc-detail-view [data-copy-id="${CSS.escape(copyId)}"]` : null
-        );
+        setPendingRevealSelector(copyId ? buildCopyRevealSelector(copyId) : null);
         history.navigate(
           "record",
           {
@@ -765,6 +778,7 @@ export default function PcGalleryApp({
         album={activeBoothAlbum}
         highlightCopyId={highlightedCopyId}
         revealRipCopyId={revealRipCopyId}
+        revealRipNonce={revealRipNonce}
         hideCoverForFlight={hideBoothCover}
         onOpenArtist={handleOpenArtistFromBooth}
         onOpenLabel={handleOpenLabelFromBooth}
@@ -812,6 +826,7 @@ export default function PcGalleryApp({
           album={activeDetailAlbum}
           highlightCopyId={currentRoute.highlightCopyId}
           revealRipCopyId={currentRoute.revealRipCopyId}
+          revealRipNonce={revealRipNonce}
           onOpenArtist={handleOpenArtistFromDetail}
           onOpenLabel={handleOpenLabelFromDetail}
         />

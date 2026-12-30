@@ -6,37 +6,19 @@ import type {
 } from "../types.ts";
 import {
   applyPopStateToken,
+  createHistorySessionPrefix,
   createInitialHistoryState,
   formatBackButtonLabel,
+  makeHistoryPayload,
+  makeHistoryToken,
   parsePcQuery,
   pushHistoryEntry,
+  readHistoryToken,
   serializePcQuery,
+  syncInitialBrowserHistoryEntry,
   type GalleryHistoryState,
   type GallerySnapshotInput,
 } from "./galleryHistoryCore.ts";
-
-const HISTORY_MARKER_KEY = "__musiclibPcHistory";
-
-type WindowHistoryPayload = {
-  [HISTORY_MARKER_KEY]: {
-    token: string;
-    hall: GalleryHall;
-  };
-};
-
-function readHistoryToken(rawState: unknown): string | null {
-  if (!rawState || typeof rawState !== "object") return null;
-  const payload = (rawState as Partial<WindowHistoryPayload>)[
-    HISTORY_MARKER_KEY
-  ];
-  return payload && typeof payload.token === "string" ? payload.token : null;
-}
-
-function makeHistoryPayload(token: string, hall: GalleryHall): WindowHistoryPayload {
-  return {
-    [HISTORY_MARKER_KEY]: { token, hall },
-  };
-}
 
 export type PendingHistoryRestore = {
   scrollY: number;
@@ -66,6 +48,10 @@ export function useGalleryHistory(params: {
   getCurrentSnapshot: () => GallerySnapshotInput;
   onRestoreEntry: (entry: GalleryHistoryEntry) => void;
 }) {
+  const sessionPrefixRef = useRef<string | null>(null);
+  if (sessionPrefixRef.current === null) {
+    sessionPrefixRef.current = createHistorySessionPrefix();
+  }
   const tokenSeqRef = useRef(1);
   const restoreSeqRef = useRef(1);
   const getSnapshotRef = useRef(params.getCurrentSnapshot);
@@ -81,24 +67,21 @@ export function useGalleryHistory(params: {
       typeof window !== "undefined"
         ? parsePcQuery(window.location.search)
         : { hall: "record" as GalleryHall, route: { type: "wall" as const } };
-    return createInitialHistoryState(initial.hall, initial.route, "pc-0");
+    return createInitialHistoryState(
+      initial.hall,
+      initial.route,
+      makeHistoryToken(sessionPrefixRef.current!, 0)
+    );
   });
 
   const stateRef = useRef(historyState);
   stateRef.current = historyState;
 
-  // Tag the initial browser entry once so popping back to it matches token "pc-0".
+  // Always tag the initial browser entry with this page load's unique token,
+  // overwriting any stale token left by a pre-reload session while keeping the URL query.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const existingToken = readHistoryToken(window.history.state);
-    if (!existingToken) {
-      const qs = serializePcQuery(stateRef.current.hall, stateRef.current.route);
-      window.history.replaceState(
-        makeHistoryPayload(stateRef.current.currentToken, stateRef.current.hall),
-        "",
-        `/pc${qs}`
-      );
-    }
+    syncInitialBrowserHistoryEntry(window, stateRef.current);
   }, []);
 
   // Reconcile browser Back / Forward against our in-memory stacks.
@@ -155,7 +138,10 @@ export function useGalleryHistory(params: {
           ? { focusSelector: focusOverride }
           : {}),
       };
-      const nextToken = `pc-${tokenSeqRef.current++}`;
+      const nextToken = makeHistoryToken(
+        sessionPrefixRef.current!,
+        tokenSeqRef.current++
+      );
       const nextState = pushHistoryEntry(
         stateRef.current,
         nextHall,
@@ -189,7 +175,10 @@ export function useGalleryHistory(params: {
     // Deep-linked directly into a query subview with empty in-session stack.
     const cur = stateRef.current;
     if (cur.hall !== "record" || cur.route.type !== "wall") {
-      const nextToken = `pc-${tokenSeqRef.current++}`;
+      const nextToken = makeHistoryToken(
+        sessionPrefixRef.current!,
+        tokenSeqRef.current++
+      );
       const resetState = createInitialHistoryState(
         "record",
         { type: "wall" },

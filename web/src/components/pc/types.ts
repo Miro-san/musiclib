@@ -20,6 +20,12 @@ export type PcScopeFilters = {
   decade: string | null; // "2020s".."1950s" | "缺年份" | null
 };
 
+export type PcPreFilterSnapshot = {
+  sort: PcSortMode;
+  scrollY: number;
+  selectedAlbumId: string | null;
+};
+
 export type GalleryHistoryEntry = {
   token: string;
   hall: GalleryHall;
@@ -30,7 +36,7 @@ export type GalleryHistoryEntry = {
   highlightedCopyId: string | null;
   sort: PcSortMode;
   filters: PcScopeFilters;
-  preFilterSnapshot: { sort: PcSortMode; scrollY: number } | null;
+  preFilterSnapshot: PcPreFilterSnapshot | null;
   focusSelector: string | null;
 };
 

@@ -10,6 +10,7 @@ export type RecordBoothProps = {
   album: PcRecordAlbum;
   highlightCopyId?: string | null;
   revealRipCopyId?: string | null;
+  revealRipNonce?: number;
   hideCoverForFlight?: boolean;
   onOpenArtist: (album: PcRecordAlbum, fromCoverRect: DOMRect | null) => void;
   onOpenLabel: (
@@ -31,6 +32,7 @@ export function RecordBooth({
   album,
   highlightCopyId,
   revealRipCopyId,
+  revealRipNonce,
   hideCoverForFlight = false,
   onOpenArtist,
   onOpenLabel,
@@ -56,7 +58,7 @@ export function RecordBooth({
       }
     }
     panel.scrollTop = 0;
-  }, [album.id, highlightCopyId]);
+  }, [album.id, highlightCopyId, revealRipNonce]);
 
   const boothStyle = {
     "--pc-booth-glow-color": glowHex,
@@ -149,6 +151,7 @@ export function RecordBooth({
               album={album}
               highlightCopyId={highlightCopyId}
               revealRipCopyId={revealRipCopyId}
+              revealRipNonce={revealRipNonce}
             />
           </div>
         </motion.div>

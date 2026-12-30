@@ -1,6 +1,7 @@
 import { normalizeLookupKey } from "../adapter/pcRecordAdapter.ts";
 import type {
   PcMediaFormat,
+  PcPreFilterSnapshot,
   PcRecordAlbum,
   PcRecordCopy,
   PcScopeFilters,
@@ -80,6 +81,88 @@ export type EntityRowData = {
 
 export function hasActiveScopeFilters(filters: PcScopeFilters): boolean {
   return filters.media.length > 0 || filters.decade !== null;
+}
+
+export function resolveScopeFilterTransition(params: {
+  albums: readonly PcRecordAlbum[];
+  currentFilters: PcScopeFilters;
+  nextFilters: PcScopeFilters;
+  currentSort: PcSortMode;
+  currentScrollY: number;
+  currentSelectedAlbumId: string | null;
+  preFilterSnapshot: PcPreFilterSnapshot | null;
+}): {
+  nextFilters: PcScopeFilters;
+  nextSort: PcSortMode;
+  nextSelectedAlbumId: string | null;
+  nextPreFilterSnapshot: PcPreFilterSnapshot | null;
+  restoreScrollY: number | null;
+  resetScrollTop: boolean;
+} {
+  const {
+    albums,
+    currentFilters,
+    nextFilters,
+    currentSort,
+    currentScrollY,
+    currentSelectedAlbumId,
+    preFilterSnapshot,
+  } = params;
+  const wasFiltered = hasActiveScopeFilters(currentFilters);
+  const willBeFiltered = hasActiveScopeFilters(nextFilters);
+
+  if (!wasFiltered && willBeFiltered) {
+    const nextList = computeVisibleAlbums(albums, currentSort, nextFilters);
+    return {
+      nextFilters,
+      nextSort: currentSort,
+      nextSelectedAlbumId: nextList[0]?.id ?? null,
+      nextPreFilterSnapshot: {
+        sort: currentSort,
+        scrollY: currentScrollY,
+        selectedAlbumId: currentSelectedAlbumId,
+      },
+      restoreScrollY: null,
+      resetScrollTop: true,
+    };
+  }
+
+  if (wasFiltered && !willBeFiltered) {
+    const candidateId = preFilterSnapshot?.selectedAlbumId ?? null;
+    const restoredSelectedAlbumId =
+      candidateId && albums.some((a) => a.id === candidateId)
+        ? candidateId
+        : currentSelectedAlbumId;
+    return {
+      nextFilters: { media: [], decade: null },
+      nextSort: preFilterSnapshot?.sort ?? currentSort,
+      nextSelectedAlbumId: restoredSelectedAlbumId,
+      nextPreFilterSnapshot: null,
+      restoreScrollY: preFilterSnapshot?.scrollY ?? 0,
+      resetScrollTop: false,
+    };
+  }
+
+  if (wasFiltered && willBeFiltered) {
+    const nextList = computeVisibleAlbums(albums, currentSort, nextFilters);
+    return {
+      nextFilters,
+      nextSort: currentSort,
+      nextSelectedAlbumId: nextList[0]?.id ?? null,
+      nextPreFilterSnapshot: preFilterSnapshot,
+      restoreScrollY: null,
+      resetScrollTop: true,
+    };
+  }
+
+  return {
+    nextFilters,
+    nextSort: currentSort,
+    nextSelectedAlbumId: currentSelectedAlbumId,
+    nextPreFilterSnapshot: preFilterSnapshot,
+    restoreScrollY: null,
+    resetScrollTop: false,
+  };
 }
 
 export function matchesScopeFilters(

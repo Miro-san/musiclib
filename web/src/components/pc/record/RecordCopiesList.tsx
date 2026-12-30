@@ -5,6 +5,7 @@ export type RecordCopiesListProps = {
   album: PcRecordAlbum;
   highlightCopyId?: string | null;
   revealRipCopyId?: string | null;
+  revealRipNonce?: number;
 };
 
 /**
@@ -21,6 +22,7 @@ export function RecordCopiesList({
   album,
   highlightCopyId,
   revealRipCopyId,
+  revealRipNonce,
 }: RecordCopiesListProps) {
   const [revealedPaths, setRevealedPaths] = useState<Record<string, boolean>>(
     () => (revealRipCopyId ? { [revealRipCopyId]: true } : {})
@@ -28,7 +30,7 @@ export function RecordCopiesList({
 
   useEffect(() => {
     setRevealedPaths(revealRipCopyId ? { [revealRipCopyId]: true } : {});
-  }, [album.id, revealRipCopyId]);
+  }, [album.id, revealRipCopyId, revealRipNonce]);
 
   const togglePath = (copyId: string) => {
     setRevealedPaths((prev) => ({
