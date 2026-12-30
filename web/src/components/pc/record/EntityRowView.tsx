@@ -171,7 +171,7 @@ export function EntityRowView({
                   </span>
                   {copy.scanStatusText && (
                     <span className="pc-scan-status">
-                      <span className="pc-status-dot" aria-hidden="true" />
+                      {copy.playable && <span className="pc-status-dot" aria-hidden="true" />}
                       {copy.scanStatusText}
                     </span>
                   )}
