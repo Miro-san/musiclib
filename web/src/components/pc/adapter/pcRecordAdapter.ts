@@ -341,7 +341,11 @@ export async function loadPcRecordAlbums(options: {
   const localLastViewed = loadPopPersistence(options.storage).lastViewed;
   const loader = options.fetchPopAlbumsImpl ?? fetchPopAlbums;
   const res = await loader();
-  const albums = (res.albums ?? []).map((dto) =>
+  // ListPopAlbums returns the entire wall. A partial read is not an empty library.
+  if (!Array.isArray(res?.albums) || res.albums.length !== res.total) {
+    throw new Error("收藏数据不完整");
+  }
+  const albums = res.albums.map((dto) =>
     adaptApiPopAlbumToPcAlbum(dto, localLastViewed)
   );
 
