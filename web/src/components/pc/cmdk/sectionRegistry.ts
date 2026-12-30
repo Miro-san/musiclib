@@ -5,16 +5,38 @@ import type {
   PcRecordAlbum,
 } from "../types.ts";
 import { normalizeLookupKey } from "../adapter/pcRecordAdapter.ts";
+import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
+import { matchesScopeFilters } from "../record/recordWallModel.ts";
+import { isFileOrPathQuery, type ParsedScopeQuery } from "./cmdkScopeParser.ts";
 
 export type RecordCmdkContext = {
   albums: PcRecordAlbum[];
+  activeScope?: ParsedScopeQuery | null;
   onOpenAlbum: (album: PcRecordAlbum) => void;
   onOpenCopy: (
     album: PcRecordAlbum,
     copyId: string,
     revealRipPath?: boolean
   ) => void;
-  onOpenArtist: (artistName: string, artistId?: string, firstAlbum?: PcRecordAlbum) => void;
+  onOpenArtist: (
+    artistName: string,
+    artistId?: string,
+    firstAlbum?: PcRecordAlbum
+  ) => void;
+};
+
+export type CmdkSectionRegistry<TCtx> = {
+  register: (section: CmdkSectionDefinition<TCtx>) => void;
+  getForHall: (hall: GalleryHall) => CmdkSectionDefinition<TCtx>[];
+  all: () => CmdkSectionDefinition<TCtx>[];
+};
+
+export type ResolvedCmdkSection = {
+  id: string;
+  title: string;
+  totalCount: number;
+  visibleItems: CmdkResultItem[];
+  hasMore: boolean;
 };
 
 /**
@@ -22,7 +44,7 @@ export type RecordCmdkContext = {
  * Stage 4 registers Record Hall sections ONLY (目录号 / 抓轨文件 / 专辑 / 艺人 / 具体藏品 / 手记中提到).
  * Future Stage 5 Classical Hall can append its own `hall: "classical"` sections without editing JSX.
  */
-export function createCmdkSectionRegistry<TCtx>() {
+export function createCmdkSectionRegistry<TCtx>(): CmdkSectionRegistry<TCtx> {
   const sections: CmdkSectionDefinition<TCtx>[] = [];
 
   return {
@@ -44,14 +66,49 @@ export function createCmdkSectionRegistry<TCtx>() {
   };
 }
 
-function isFileOrPathQuery(rawQuery: string): boolean {
-  return /(\.flac|\.wav|\.alac|\.mp3|\.dsf|\beac\b|\bxld\b|\/)/i.test(rawQuery);
+/**
+ * Evaluates registered sections for `hall` in priority order, applying per-section
+ * `when` guards and `maxVisible` caps (unless expanded or `maxVisible === null`).
+ */
+export function resolveCmdkSections<TCtx>(
+  registry: CmdkSectionRegistry<TCtx>,
+  hall: GalleryHall,
+  rawQuery: string,
+  ctx: TCtx,
+  expandedSections: Readonly<Record<string, boolean>> = {}
+): ResolvedCmdkSection[] {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return [];
+
+  const resolved: ResolvedCmdkSection[] = [];
+  for (const section of registry.getForHall(hall)) {
+    if (section.when && !section.when(trimmed, ctx)) {
+      continue;
+    }
+    const items = section.resolve(trimmed, ctx);
+    if (items.length === 0) continue;
+
+    const expanded = Boolean(expandedSections[section.id]);
+    const cap = section.maxVisible;
+    const visibleItems =
+      cap === null || expanded ? items : items.slice(0, cap);
+
+    resolved.push({
+      id: section.id,
+      title: section.title,
+      totalCount: items.length,
+      visibleItems,
+      hasMore: cap !== null && !expanded && items.length > cap,
+    });
+  }
+
+  return resolved;
 }
 
 export function createDefaultRecordCmdkRegistry() {
   const registry = createCmdkSectionRegistry<RecordCmdkContext>();
 
-  // Pinned exact catalog number match (uncapped)
+  // Pinned exact catalog number match (uncapped, priority 10)
   registry.register({
     id: "record-catalog-exact",
     hall: "record",
@@ -64,7 +121,10 @@ export function createDefaultRecordCmdkRegistry() {
       const out: CmdkResultItem[] = [];
       for (const album of ctx.albums) {
         for (const copy of album.copies) {
-          if (copy.catalogCode && normalizeLookupKey(copy.catalogCode) === qNorm) {
+          if (
+            copy.catalogCode &&
+            normalizeLookupKey(copy.catalogCode) === qNorm
+          ) {
             out.push({
               id: `cat-${copy.copyId}`,
               title: `${album.title} — ${copy.edition}`,
@@ -82,7 +142,7 @@ export function createDefaultRecordCmdkRegistry() {
     },
   });
 
-  // Conditional file/rip path hits (only on path-like queries)
+  // Conditional file/rip path hits (priority 20; live mode honestly searches rel_dir)
   registry.register({
     id: "record-rip-files",
     hall: "record",
@@ -95,22 +155,28 @@ export function createDefaultRecordCmdkRegistry() {
       const out: CmdkResultItem[] = [];
       for (const album of ctx.albums) {
         for (const copy of album.copies) {
-          if (copy.ripPaths.length === 0) continue;
+          if (copy.ripPaths.length === 0 && !copy.attachedRipLabel) continue;
+          const labelHay = (copy.attachedRipLabel ?? "").toLowerCase();
           const matchedPath = copy.ripPaths.find((p) => {
-            const hay = `${p} ${copy.attachedRipLabel ?? ""}`.toLowerCase();
-            return tokens.every((t) => hay.includes(t));
+            const hay = `${p} ${labelHay}`;
+            return tokens.every((t) => hay.toLowerCase().includes(t));
           });
-          if (matchedPath) {
+          const labelOnlyHit =
+            !matchedPath &&
+            copy.ripPaths.length === 0 &&
+            tokens.every((t) => labelHay.includes(t));
+
+          if (matchedPath || labelOnlyHit) {
             out.push({
               id: `file-${copy.copyId}`,
               title: `${album.title} · ${copy.edition}`,
-              subtitle: matchedPath,
+              subtitle: matchedPath ?? copy.attachedRipLabel,
               monoSubtitle: true,
               rightMeta: `${copy.medium ?? ""} ${copy.indexLabel}`.trim(),
               coverUrl: album.coverUrl,
               placeholderTone: album.placeholderTone,
               actionLabel: "定位藏品 ↵",
-              onSelect: () => ctx.onOpenCopy(album, copy.copyId, true),
+              onSelect: () => ctx.onOpenCopy(album, copy.copyId, Boolean(matchedPath)),
             });
           }
         }
@@ -119,7 +185,7 @@ export function createDefaultRecordCmdkRegistry() {
     },
   });
 
-  // Standard Group 1: 专辑
+  // Standard Group 1: 专辑 (priority 30)
   registry.register({
     id: "record-albums",
     hall: "record",
@@ -130,18 +196,41 @@ export function createDefaultRecordCmdkRegistry() {
       const qLower = query.toLowerCase().trim();
       const qNorm = normalizeLookupKey(query);
       if (!qLower) return [];
+      const scope = ctx.activeScope ?? null;
       const out: CmdkResultItem[] = [];
       for (const album of ctx.albums) {
-        const fields = [album.title, album.artist, album.label, album.artistSortKey, ...album.aliases];
-        const hit = fields.some((f) => {
+        const scopeHit =
+          scope !== null &&
+          matchesScopeFilters(album, {
+            media: scope.media,
+            decade: scope.decade,
+          });
+        const fields = [
+          album.title,
+          album.artist,
+          album.label,
+          album.artistSortKey,
+          ...album.aliases,
+        ];
+        const textHit = fields.some((f) => {
           const fl = f.toLowerCase();
-          return fl.includes(qLower) || (qNorm !== "" && normalizeLookupKey(f).includes(qNorm));
+          return (
+            fl.includes(qLower) ||
+            (qNorm !== "" && normalizeLookupKey(f).includes(qNorm))
+          );
         });
-        if (!hit) continue;
+        if (!scopeHit && !textHit) continue;
+        const cardHoldings = formatHoldingsSummary(album.copies).card;
         out.push({
           id: `album-${album.id}`,
           title: album.title,
-          subtitle: `${album.artist} · ${album.year ?? "年份未详"}`,
+          subtitle: [
+            album.artist,
+            album.year ?? "年份未详",
+            cardHoldings,
+          ]
+            .filter(Boolean)
+            .join(" · "),
           coverUrl: album.coverUrl,
           placeholderTone: album.placeholderTone,
           actionLabel: "打开专辑 ↵",
@@ -152,7 +241,7 @@ export function createDefaultRecordCmdkRegistry() {
     },
   });
 
-  // Standard Group 2: 艺人
+  // Standard Group 2: 艺人 (priority 40)
   registry.register({
     id: "record-artists",
     hall: "record",
@@ -163,17 +252,33 @@ export function createDefaultRecordCmdkRegistry() {
       const qLower = query.toLowerCase().trim();
       const qNorm = normalizeLookupKey(query);
       if (!qLower) return [];
-      const grouped = new Map<string, { artistId?: string; count: number; first: PcRecordAlbum }>();
+      const grouped = new Map<
+        string,
+        { artistId?: string; count: number; first: PcRecordAlbum }
+      >();
       for (const album of ctx.albums) {
-        const fields = [album.artist, album.artistSortKey, album.initials, ...album.aliases];
+        const fields = [
+          album.artist,
+          album.artistSortKey,
+          album.initials,
+          ...album.aliases,
+        ];
         const hit = fields.some((f) => {
           const fl = f.toLowerCase();
-          return fl.includes(qLower) || (qNorm !== "" && normalizeLookupKey(f).includes(qNorm));
+          return (
+            fl.includes(qLower) ||
+            (qNorm !== "" && normalizeLookupKey(f).includes(qNorm))
+          );
         });
         if (!hit) continue;
         const prev = grouped.get(album.artist);
         if (prev) prev.count += 1;
-        else grouped.set(album.artist, { artistId: album.artistId, count: 1, first: album });
+        else
+          grouped.set(album.artist, {
+            artistId: album.artistId,
+            count: 1,
+            first: album,
+          });
       }
       return Array.from(grouped.entries()).map(([name, info]) => ({
         id: `artist-${name}`,
@@ -187,7 +292,7 @@ export function createDefaultRecordCmdkRegistry() {
     },
   });
 
-  // Standard Group 3: 具体藏品
+  // Standard Group 3: 具体藏品 (priority 50; skips exact catalog matches already pinned)
   registry.register({
     id: "record-copies",
     hall: "record",
@@ -198,14 +303,46 @@ export function createDefaultRecordCmdkRegistry() {
       const qLower = query.toLowerCase().trim();
       const qNorm = normalizeLookupKey(query);
       if (!qLower) return [];
+      const scope = ctx.activeScope ?? null;
       const out: CmdkResultItem[] = [];
       for (const album of ctx.albums) {
+        const albumMatchesScope =
+          scope !== null &&
+          matchesScopeFilters(album, {
+            media: scope.media,
+            decade: scope.decade,
+          });
         for (const copy of album.copies) {
-          if (copy.catalogCode && normalizeLookupKey(copy.catalogCode) === qNorm) {
+          if (
+            copy.catalogCode &&
+            qNorm.length >= 3 &&
+            normalizeLookupKey(copy.catalogCode) === qNorm
+          ) {
+            continue;
+          }
+          if (
+            albumMatchesScope &&
+            scope !== null &&
+            (scope.media.length === 0 ||
+              (copy.medium !== null && scope.media.includes(copy.medium)))
+          ) {
+            out.push({
+              id: `copy-${copy.copyId}`,
+              title: `${copy.edition}${copy.catalogCode ? ` · ${copy.catalogCode}` : ""}`,
+              subtitle: `${album.title} · ${album.artist}${copy.role ? ` · ${copy.role}` : ""}`,
+              rightMeta: `${copy.medium ?? ""} ${copy.indexLabel}`.trim(),
+              coverUrl: album.coverUrl,
+              placeholderTone: album.placeholderTone,
+              actionLabel: "定位藏品 ↵",
+              onSelect: () => ctx.onOpenCopy(album, copy.copyId, false),
+            });
             continue;
           }
           const hay = `${copy.edition} ${copy.catalogDisplay} ${copy.catalogCode ?? ""} ${copy.role ?? ""} ${copy.medium ?? ""}`.toLowerCase();
-          if (hay.includes(qLower) || (qNorm !== "" && normalizeLookupKey(hay).includes(qNorm))) {
+          if (
+            hay.includes(qLower) ||
+            (qNorm !== "" && normalizeLookupKey(hay).includes(qNorm))
+          ) {
             out.push({
               id: `copy-${copy.copyId}`,
               title: `${copy.edition}${copy.catalogCode ? ` · ${copy.catalogCode}` : ""}`,
@@ -223,7 +360,7 @@ export function createDefaultRecordCmdkRegistry() {
     },
   });
 
-  // Standard Group 4: 手记中提到 (always bottom)
+  // Standard Group 4: 手记中提到 (always bottom, priority 60)
   registry.register({
     id: "record-notes",
     hall: "record",

@@ -194,9 +194,9 @@ export function GalleryShell({
             sideOffset={8}
             collisionPadding={16}
           >
-            <div className="pc-dn-title">V4.0 · 唱片墙与子视图</div>
+            <div className="pc-dn-title">V4.0 · 唱片馆与检索面板</div>
             <p>
-              PR 4.2 已落地 L0–L2 唱片墙、排序/标尺、IME 安全 Type-ahead、内联范围筛选（介质 + 年代）、艺人/厂牌整排与 <code>&lt;1024px</code> Plan B 单页退回。
+              PR 4.4 已落地 <code>⌘K</code> 全局命令面板（0ms 瞬开瞬关、目录号精确置顶、抓轨路径匹配、双向同步范围筛选），配合左侧 <code>sticky</code> 展位与 HCT 主色柔光。
             </p>
 
             {backendAvailable && (

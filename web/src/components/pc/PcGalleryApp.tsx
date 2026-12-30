@@ -14,10 +14,13 @@ import {
   SharedCoverFlight,
   type CoverFlightRequest,
 } from "./record/SharedCoverFlight.tsx";
+import { createDefaultRecordCmdkRegistry } from "./cmdk/sectionRegistry.ts";
+import { PcCmdkPalette } from "./cmdk/PcCmdkPalette.tsx";
 import {
   computeDecadeCounts,
   computeVisibleAlbums,
   hasActiveScopeFilters,
+  matchesScopeFilters,
 } from "./record/recordWallModel.ts";
 import { WallHeader } from "./record/WallHeader.tsx";
 import type {
@@ -87,6 +90,12 @@ export default function PcGalleryApp({
   const [highlightedCopyId, setHighlightedCopyId] = useState<string | null>(
     null
   );
+  const [revealRipCopyId, setRevealRipCopyId] = useState<string | null>(null);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
+  const [recentAlbumIds, setRecentAlbumIds] = useState<string[]>([]);
+  const [pendingRevealAlbumId, setPendingRevealAlbumId] = useState<
+    string | null
+  >(null);
   const [sort, setSort] = useState<PcSortMode>("added");
   const [filters, setFilters] = useState<PcScopeFilters>(EMPTY_SCOPE_FILTERS);
   const [pendingScrollY, setPendingScrollY] = useState<number | null>(null);
@@ -104,6 +113,29 @@ export default function PcGalleryApp({
   );
   const flipSnapshotRef = useRef<Map<string, DOMRect>>(new Map());
   const flightSeqRef = useRef(1);
+  const cmdkRegistry = useMemo(() => createDefaultRecordCmdkRegistry(), []);
+
+  const pushRecentAlbum = useCallback((albumId: string) => {
+    setRecentAlbumIds((prev) =>
+      [albumId, ...prev.filter((id) => id !== albumId)].slice(0, 5)
+    );
+  }, []);
+
+  // Global ⌘K / Ctrl+K shortcut (0ms instant toggle).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k"
+      ) {
+        event.preventDefault();
+        setCmdkOpen((cur) => !cur);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const launchCoverFlight = useCallback(
     (album: PcRecordAlbum, fromRect: DOMRect | null, toSelector: string) => {
@@ -157,6 +189,7 @@ export default function PcGalleryApp({
 
   const handleRestoreEntry = useCallback((entry: GalleryHistoryEntry) => {
     setActiveFlight(null);
+    setRevealRipCopyId(null);
     setSelectedAlbumId(entry.selectedAlbumId);
     setHighlightedCopyId(entry.highlightedCopyId);
     setSort(entry.sort);
@@ -211,6 +244,30 @@ export default function PcGalleryApp({
     setPendingScrollY(null);
   }, [pendingScrollY]);
 
+  // Post-commit scroll-into-view & focus after ⌘K direct jump to a wall album/copy.
+  // Defer focus to the next macrotask so a closing Enter keypress/keyup cannot
+  // immediately click the newly focused wall card button and wipe highlight/path state.
+  useEffect(() => {
+    if (!pendingRevealAlbumId) return;
+    const targetId = pendingRevealAlbumId;
+    setPendingRevealAlbumId(null);
+
+    const timer = window.setTimeout(() => {
+      const selector = `.pc-card-select[data-album-id="${CSS.escape(targetId)}"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      if (el) {
+        const chrome = document.querySelector<HTMLElement>(".pc-chrome-l1");
+        const chromeH = chrome ? chrome.getBoundingClientRect().height : 98;
+        const rect = el.getBoundingClientRect();
+        const targetY = Math.max(0, window.scrollY + rect.top - chromeH - 20);
+        window.scrollTo({ top: targetY, behavior: "instant" });
+        el.focus({ preventScroll: true });
+      }
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [pendingRevealAlbumId]);
+
   // Sync html background-color & meta theme-color ONLY while /pc is mounted.
   useEffect(() => {
     const html = document.documentElement;
@@ -245,6 +302,20 @@ export default function PcGalleryApp({
           if (prev && list.some((a) => a.id === prev)) return prev;
           const lastViewed = list.find((a) => a.factLabel === "上次看到这里");
           return lastViewed?.id ?? list[0]?.id ?? null;
+        });
+        setRecentAlbumIds(() => {
+          const viewed = list
+            .filter((a) => Boolean(a.lastViewedAt))
+            .sort((a, b) =>
+              (b.lastViewedAt ?? "").localeCompare(a.lastViewedAt ?? "")
+            )
+            .map((a) => a.id);
+          const seeded = [...viewed];
+          for (const a of list) {
+            if (seeded.length >= 5) break;
+            if (!seeded.includes(a.id)) seeded.push(a.id);
+          }
+          return seeded.slice(0, 5);
         });
         setLoading(false);
       })
@@ -293,6 +364,7 @@ export default function PcGalleryApp({
       }
 
       setHighlightedCopyId(null);
+      setRevealRipCopyId(null);
 
       if (wasFiltered && !willBeFiltered) {
         const snap = preFilterRef.current;
@@ -342,7 +414,9 @@ export default function PcGalleryApp({
   const handleSelectAlbumFromWall = useCallback(
     (albumId: string, fromCoverRect?: DOMRect | null) => {
       setHighlightedCopyId(null);
+      setRevealRipCopyId(null);
       setSelectedAlbumId(albumId);
+      pushRecentAlbum(albumId);
       if (!isCompactViewport && fromCoverRect) {
         const album = albums.find((a) => a.id === albumId);
         if (album) {
@@ -354,7 +428,117 @@ export default function PcGalleryApp({
         }
       }
     },
-    [albums, isCompactViewport, launchCoverFlight]
+    [albums, isCompactViewport, launchCoverFlight, pushRecentAlbum]
+  );
+
+  const currentRouteLabel = useCallback(() => {
+    if (history.hall === "classical") return "古典馆";
+    const r = history.route;
+    if (r.type === "wall") return "唱片墙";
+    if (r.type === "artist" || r.type === "label") return r.name;
+    return albums.find((a) => a.id === r.albumId)?.title ?? "详情";
+  }, [history.hall, history.route, albums]);
+
+  const handleCmdkOpenTarget = useCallback(
+    (album: PcRecordAlbum, copyId?: string, revealRipPath?: boolean) => {
+      setCmdkOpen(false);
+      setActiveFlight(null);
+      pushRecentAlbum(album.id);
+
+      const fromLabel = currentRouteLabel();
+
+      if (isCompactViewport) {
+        setSelectedAlbumId(album.id);
+        history.navigate(
+          "record",
+          {
+            type: "detail",
+            albumId: album.id,
+            highlightCopyId: copyId,
+            revealRipCopyId: revealRipPath && copyId ? copyId : undefined,
+          },
+          { label: fromLabel }
+        );
+        return;
+      }
+
+      const awayFromWall =
+        history.hall !== "record" || history.route.type !== "wall";
+      const outOfFilter =
+        hasActiveScopeFilters(filters) && !matchesScopeFilters(album, filters);
+
+      if (outOfFilter || awayFromWall) {
+        const label = outOfFilter ? "原筛选唱片墙" : fromLabel;
+        history.navigate("record", { type: "wall" }, { label });
+        if (outOfFilter) {
+          captureWallFlipSnapshot();
+          preFilterRef.current = null;
+          setFilters(EMPTY_SCOPE_FILTERS);
+        }
+      }
+
+      setSelectedAlbumId(album.id);
+      setHighlightedCopyId(copyId ?? null);
+      setRevealRipCopyId(revealRipPath && copyId ? copyId : null);
+      setPendingRevealAlbumId(album.id);
+    },
+    [
+      pushRecentAlbum,
+      currentRouteLabel,
+      isCompactViewport,
+      history,
+      filters,
+      captureWallFlipSnapshot,
+    ]
+  );
+
+  const handleCmdkOpenAlbum = useCallback(
+    (album: PcRecordAlbum) => {
+      handleCmdkOpenTarget(album, undefined, false);
+    },
+    [handleCmdkOpenTarget]
+  );
+
+  const handleCmdkOpenCopy = useCallback(
+    (album: PcRecordAlbum, copyId: string, revealRipPath?: boolean) => {
+      handleCmdkOpenTarget(album, copyId, revealRipPath);
+    },
+    [handleCmdkOpenTarget]
+  );
+
+  const handleCmdkOpenArtist = useCallback(
+    (artistName: string, artistId?: string, firstAlbum?: PcRecordAlbum) => {
+      setCmdkOpen(false);
+      setActiveFlight(null);
+      const fromLabel = currentRouteLabel();
+      history.navigate(
+        "record",
+        {
+          type: "artist",
+          artistId,
+          name: artistName,
+          activeAlbumId: firstAlbum?.id,
+        },
+        { label: fromLabel }
+      );
+    },
+    [currentRouteLabel, history]
+  );
+
+  const handleCmdkApplyScopeFilters = useCallback(
+    (nextFilters: PcScopeFilters) => {
+      setCmdkOpen(false);
+      setActiveFlight(null);
+      if (history.hall !== "record" || history.route.type !== "wall") {
+        history.navigate(
+          "record",
+          { type: "wall" },
+          { label: currentRouteLabel() }
+        );
+      }
+      applyScopeFilters(nextFilters);
+    },
+    [history, currentRouteLabel, applyScopeFilters]
   );
 
   const handleSyntheticTierChange = useCallback(
@@ -596,6 +780,7 @@ export default function PcGalleryApp({
       <RecordBooth
         album={activeBoothAlbum}
         highlightCopyId={highlightedCopyId}
+        revealRipCopyId={revealRipCopyId}
         hideCoverForFlight={hideBoothCover}
         onOpenArtist={handleOpenArtistFromBooth}
         onOpenLabel={handleOpenLabelFromBooth}
@@ -615,6 +800,7 @@ export default function PcGalleryApp({
       backButtonLabel={history.backButtonLabel}
       onBack={history.goBack}
       onHallChange={handleHallChange}
+      onOpenCmdk={() => setCmdkOpen(true)}
       wallHeader={wallHeader}
     >
       {loading ? (
@@ -659,6 +845,23 @@ export default function PcGalleryApp({
       <SharedCoverFlight
         flight={activeFlight}
         onComplete={handleFlightComplete}
+      />
+
+      <PcCmdkPalette
+        open={cmdkOpen}
+        hall={history.hall}
+        albums={albums}
+        recentAlbumIds={recentAlbumIds}
+        filters={filters}
+        registry={cmdkRegistry}
+        onClose={() => setCmdkOpen(false)}
+        onOpenAlbum={handleCmdkOpenAlbum}
+        onOpenCopy={handleCmdkOpenCopy}
+        onOpenArtist={handleCmdkOpenArtist}
+        onApplyScopeFilters={handleCmdkApplyScopeFilters}
+        onToggleMedia={handleToggleMedia}
+        onClearDecade={() => handleSelectDecade(null)}
+        onClearFilters={handleClearFilters}
       />
     </GalleryShell>
   );
