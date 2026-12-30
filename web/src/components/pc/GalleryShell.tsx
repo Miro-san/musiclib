@@ -135,6 +135,7 @@ export function GalleryShell({
               type="button"
               className="pc-cmdk-trigger"
               aria-label="搜索"
+              disabled={!onOpenCmdk}
               onClick={onOpenCmdk}
             >
               <span>搜索</span>
@@ -198,6 +199,15 @@ export function GalleryShell({
             <p>
               PR 4.5 完成真实曲库 <code>live</code> 联调收口、黑白封面中性灰柔光回退、窄屏安全区定位与全量边界巡检。
             </p>
+
+            {!backendAvailable && dataSource === "synthetic" && (
+              <div className="pc-dn-section">
+                <p>未连接真实账本，当前显示合成样本。</p>
+                <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
+                  重新连接
+                </button>
+              </div>
+            )}
 
             {backendAvailable && (
               <div className="pc-dn-section">
