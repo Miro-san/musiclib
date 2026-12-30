@@ -67,74 +67,81 @@ export function EntityRowView({
         </div>
       </header>
 
-      <div className={gridClass} style={fewStyle}>
-        {data.albums.map((album) => {
-          const crossName = isArtist ? album.label : album.artist;
-          const cardHoldings = formatHoldingsSummary(album.copies).card;
-          const focusSelector = `.pc-entity-card-trigger[data-album-id="${CSS.escape(album.id)}"]`;
-          const isFlightTarget = activeFlightAlbumId === album.id;
+      {data.albums.length === 0 ? (
+        <div className="pc-wall-empty">暂无相关收藏记录</div>
+      ) : (
+        <div className={gridClass} style={fewStyle}>
+          {data.albums.map((album) => {
+            const crossName = isArtist ? album.label : album.artist;
+            const cardHoldings = formatHoldingsSummary(album.copies).card;
+            const focusSelector = `.pc-entity-card-trigger[data-album-id="${CSS.escape(album.id)}"]`;
+            const isFlightTarget = activeFlightAlbumId === album.id;
 
-          return (
-            <motion.article
-              key={album.id}
-              className="pc-entity-card"
-              initial={isFlightTarget ? false : { opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{
-                duration: reducedMotion ? 0.15 : 0.25,
-                ease: [0.2, 0, 0, 1],
-              }}
-            >
-              <div className="pc-entity-year-head">
-                {album.year == null ? "年份未详" : album.year}
-              </div>
-              <button
-                type="button"
-                className="pc-entity-card-trigger"
-                data-album-id={album.id}
-                onClick={() => onOpenDetail(album.id, focusSelector)}
+            return (
+              <motion.article
+                key={album.id}
+                className="pc-entity-card"
+                initial={isFlightTarget ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{
+                  duration: reducedMotion ? 0.15 : 0.25,
+                  ease: [0.2, 0, 0, 1],
+                }}
               >
-                <div
-                  className={`pc-entity-cover-slot${isFlightTarget ? " is-flight-hidden" : ""}`}
-                  data-entity-cover-id={album.id}
+                <div className="pc-entity-year-head">
+                  {album.year == null ? "年份未详" : album.year}
+                </div>
+                <button
+                  type="button"
+                  className="pc-entity-card-trigger"
+                  data-album-id={album.id}
+                  onClick={() => onOpenDetail(album.id, focusSelector)}
                 >
-                  <CoverVisual album={album} priority={data.isFew} />
-                </div>
-                <div className="pc-card-row-top">
-                  <span className="pc-card-title">{album.title}</span>
-                </div>
-                {cardHoldings && (
-                  <div className="pc-card-row-sub">
-                    <span className="pc-card-holdings">{cardHoldings}</span>
+                  <div
+                    className={`pc-entity-cover-slot${isFlightTarget ? " is-flight-hidden" : ""}`}
+                    data-entity-cover-id={album.id}
+                  >
+                    <CoverVisual album={album} priority={data.isFew} />
+                  </div>
+                  <div className="pc-card-row-top">
+                    <span className="pc-card-title" title={album.title}>
+                      {album.title}
+                    </span>
+                  </div>
+                  {cardHoldings && (
+                    <div className="pc-card-row-sub">
+                      <span className="pc-card-holdings">{cardHoldings}</span>
+                    </div>
+                  )}
+                </button>
+                {crossName && (
+                  <div className="pc-entity-card-cross">
+                    <button
+                      type="button"
+                      className="pc-entity-link"
+                      title={crossName}
+                      onClick={() =>
+                        onOpenEntity(
+                          isArtist
+                            ? { type: "label", name: crossName }
+                            : {
+                                type: "artist",
+                                artistId: album.artistId,
+                                name: crossName,
+                              },
+                          focusSelector
+                        )
+                      }
+                    >
+                      {crossName}
+                    </button>
                   </div>
                 )}
-              </button>
-              {crossName && (
-                <div className="pc-entity-card-cross">
-                  <button
-                    type="button"
-                    className="pc-entity-link"
-                    onClick={() =>
-                      onOpenEntity(
-                        isArtist
-                          ? { type: "label", name: crossName }
-                          : {
-                              type: "artist",
-                              artistId: album.artistId,
-                              name: crossName,
-                            },
-                        focusSelector
-                      )
-                    }
-                  >
-                    {crossName}
-                  </button>
-                </div>
-              )}
-            </motion.article>
-          );
-        })}
-      </div>
+              </motion.article>
+            );
+          })}
+        </div>
+      )}
 
       {data.isFew && data.records.length > 0 && (
         <section className="pc-entity-records">

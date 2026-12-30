@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  argbFromRgb,
   Hct,
   hexFromArgb,
   QuantizerCelebi,
@@ -10,10 +9,12 @@ import {
   defaultCoverColorCache,
   resolveCoverColorAsync,
   resolveInitialCoverHex,
+  selectScoredCoverHex,
   type RgbTuple,
 } from "./coverColorCore.ts";
 
-const FALLBACK_SCORE_ARGB = argbFromRgb(56, 128, 204);
+// Alpha-0 sentinel can never collide with opaque pixels (alpha === 0xff).
+const MONOCHROME_SENTINEL_ARGB = 0x00000001;
 const SAMPLE_CANVAS_SIZE = 48;
 
 function loadImagePixels(url: string): Promise<Uint8ClampedArray | null> {
@@ -54,21 +55,32 @@ function loadImagePixels(url: string): Promise<Uint8ClampedArray | null> {
   });
 }
 
-function quantizeAndScoreArgb(pixels: number[]): string | undefined {
-  const quantized = QuantizerCelebi.quantize(pixels, 64);
-  const ranked = Score.score(quantized, {
-    desired: 1,
-    fallbackColorARGB: FALLBACK_SCORE_ARGB,
-    filter: true,
-  });
-  if (ranked[0] === undefined) return undefined;
+function liftChromaticArgb(argb: number): string {
   // Lift dark low-key album seeds in HCT space so top/outer booth glow remains
-  // luminous against dark canvases while preserving hue and keeping B&W calm.
-  const seed = Hct.fromInt(ranked[0]);
+  // luminous against dark canvases while preserving hue.
+  const seed = Hct.fromInt(argb);
   const tone = Math.max(48, Math.min(68, seed.tone));
   const chroma =
     seed.chroma >= 8 ? Math.max(30, Math.min(58, seed.chroma)) : seed.chroma;
   return hexFromArgb(Hct.from(seed.hue, chroma, tone).toInt());
+}
+
+function quantizeAndScoreArgb(
+  pixels: number[],
+  serverDominantRgb?: RgbTuple
+): string | undefined {
+  const quantized = QuantizerCelebi.quantize(pixels, 64);
+  const ranked = Score.score(quantized, {
+    desired: 1,
+    fallbackColorARGB: MONOCHROME_SENTINEL_ARGB,
+    filter: true,
+  });
+  return selectScoredCoverHex({
+    rankedFirst: ranked[0],
+    sentinelArgb: MONOCHROME_SENTINEL_ARGB,
+    serverDominantRgb,
+    liftChromatic: liftChromaticArgb,
+  });
 }
 
 /**
@@ -78,7 +90,8 @@ function quantizeAndScoreArgb(pixels: number[]): string | undefined {
  * Paint order:
  *   1. Cached MCU hex or server-supplied `dominantRgb` (zero flash).
  *   2. Async offscreen 48×48 canvas decode with `crossOrigin="anonymous"`.
- *   3. Silent fallback on CORS taint / decode error (zero console noise).
+ *   3. Monochrome covers fall back to album `dominantRgb` (or neutral gray).
+ *   4. Silent fallback on CORS taint / decode error (zero console noise).
  */
 export function usePcCoverColor(
   coverUrl?: string,

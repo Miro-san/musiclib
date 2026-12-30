@@ -831,6 +831,7 @@ export default function PcGalleryApp({
         <RecordWallView
           booth={boothNode}
           visibleAlbums={visibleAlbums}
+          hasActiveFilters={hasActiveScopeFilters(filters)}
           sort={sort}
           selectedAlbumId={selectedAlbumId}
           isCompactViewport={isCompactViewport}

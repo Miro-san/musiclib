@@ -385,48 +385,52 @@ export function PcCmdkPalette({
                   </Command.Group>
                 )}
 
-                <Command.Group
-                  heading={
-                    <div className="pc-cmdk-group-head">
-                      <span>最近看过</span>
-                      <span>{recentAlbums.length} 条</span>
-                    </div>
-                  }
-                >
-                  {recentAlbums.map((album) => {
-                    const cardHoldings = formatHoldingsSummary(album.copies).card;
-                    return (
-                      <Command.Item
-                        key={album.id}
-                        value={`recent-${album.id}`}
-                        className="pc-cmdk-item"
-                        onSelect={() => onOpenAlbum(album)}
-                      >
-                        <div className="pc-cmdk-item-left">
-                          <CmdkThumb
-                            coverUrl={album.coverUrl}
-                            placeholderTone={album.placeholderTone}
-                            title={album.title}
-                          />
-                          <div className="pc-cmdk-item-text">
-                            <span className="pc-cmdk-item-title">
-                              {album.title}
-                            </span>
-                            <span className="pc-cmdk-item-sub">
-                              {[
-                                album.artist,
-                                album.year ?? "年份未详",
-                                cardHoldings,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
+                {recentAlbums.length === 0 ? (
+                  <div className="pc-cmdk-empty">暂无收藏记录</div>
+                ) : (
+                  <Command.Group
+                    heading={
+                      <div className="pc-cmdk-group-head">
+                        <span>最近看过</span>
+                        <span>{recentAlbums.length} 条</span>
+                      </div>
+                    }
+                  >
+                    {recentAlbums.map((album) => {
+                      const cardHoldings = formatHoldingsSummary(album.copies).card;
+                      return (
+                        <Command.Item
+                          key={album.id}
+                          value={`recent-${album.id}`}
+                          className="pc-cmdk-item"
+                          onSelect={() => onOpenAlbum(album)}
+                        >
+                          <div className="pc-cmdk-item-left">
+                            <CmdkThumb
+                              coverUrl={album.coverUrl}
+                              placeholderTone={album.placeholderTone}
+                              title={album.title}
+                            />
+                            <div className="pc-cmdk-item-text">
+                              <span className="pc-cmdk-item-title">
+                                {album.title}
+                              </span>
+                              <span className="pc-cmdk-item-sub">
+                                {[
+                                  album.artist,
+                                  album.year ?? "年份未详",
+                                  cardHoldings,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </Command.Item>
-                    );
-                  })}
-                </Command.Group>
+                        </Command.Item>
+                      );
+                    })}
+                  </Command.Group>
+                )}
               </>
             ) : (
               <>

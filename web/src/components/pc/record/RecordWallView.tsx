@@ -24,6 +24,7 @@ export type RecordWallViewProps = {
   /** Plan A left sticky booth (omitted on `<1024px` Plan B). */
   booth?: ReactNode;
   visibleAlbums: PcRecordAlbum[];
+  hasActiveFilters: boolean;
   sort: PcSortMode;
   selectedAlbumId: string | null;
   isCompactViewport: boolean;
@@ -82,21 +83,26 @@ const WallAlbumCard = memo(function WallAlbumCard({
       >
         <CoverVisual album={album} priority={priority} />
         <div className="pc-card-row-top">
-          <span className="pc-card-title">{album.title}</span>
+          <span className="pc-card-title" title={album.title}>
+            {album.title}
+          </span>
           <span className="pc-card-year">{album.year ?? "—"}</span>
         </div>
       </button>
       <div className="pc-card-row-sub">
-        <button
-          type="button"
-          className="pc-card-artist-link"
-          onClick={() => onArtistClick(album)}
-        >
-          {album.artist}
-        </button>
+        {album.artist && (
+          <button
+            type="button"
+            className="pc-card-artist-link"
+            title={album.artist}
+            onClick={() => onArtistClick(album)}
+          >
+            {album.artist}
+          </button>
+        )}
         {cardHoldings && (
           <>
-            <span aria-hidden="true">·</span>
+            {album.artist && <span aria-hidden="true">·</span>}
             <span className="pc-card-holdings">{cardHoldings}</span>
           </>
         )}
@@ -126,6 +132,7 @@ function scrollCardBelowChrome(cardEl: HTMLElement) {
 export function RecordWallView({
   booth,
   visibleAlbums,
+  hasActiveFilters,
   sort,
   selectedAlbumId,
   isCompactViewport,
@@ -373,14 +380,20 @@ export function RecordWallView({
     >
       {visibleAlbums.length === 0 ? (
         <div className="pc-wall-empty">
-          <div>当前筛选条件下没有匹配的唱片</div>
-          <button
-            type="button"
-            className="pc-btn-primary"
-            onClick={onClearFilters}
-          >
-            清除筛选条件
-          </button>
+          <div>
+            {hasActiveFilters
+              ? "当前筛选条件下没有匹配的唱片"
+              : "唱片馆暂无收藏记录"}
+          </div>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="pc-btn-primary"
+              onClick={onClearFilters}
+            >
+              清除筛选条件
+            </button>
+          )}
         </div>
       ) : (
         <div ref={gridRef} className="pc-wall-grid">

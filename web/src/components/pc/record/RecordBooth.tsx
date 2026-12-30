@@ -99,14 +99,18 @@ export function RecordBooth({
           <h1 className="pc-booth-title">{album.title}</h1>
 
           <div className="pc-booth-meta">
-            <button
-              type="button"
-              className="pc-entity-link"
-              onClick={() => onOpenArtist(album, measureCoverRect())}
-            >
-              {album.artist}
-            </button>
-            <span aria-hidden="true">·</span>
+            {album.artist && (
+              <>
+                <button
+                  type="button"
+                  className="pc-entity-link"
+                  onClick={() => onOpenArtist(album, measureCoverRect())}
+                >
+                  {album.artist}
+                </button>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span className="pc-meta-year">
               {album.year == null ? "年份未详" : album.year}
             </span>

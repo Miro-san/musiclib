@@ -1,4 +1,5 @@
 export const DEFAULT_GLOW_HEX = "#3880cc";
+export const NEUTRAL_MONOCHROME_HEX = "#747984";
 
 export type RgbTuple = [number, number, number];
 
@@ -27,6 +28,30 @@ function toHexByte(value: number): string {
 export function rgbTupleToHex(rgb?: RgbTuple): string | undefined {
   if (!rgb) return undefined;
   return `#${toHexByte(rgb[0])}${toHexByte(rgb[1])}${toHexByte(rgb[2])}`;
+}
+
+export function resolveMonochromeFallbackHex(
+  serverDominantRgb?: RgbTuple
+): string {
+  return rgbTupleToHex(serverDominantRgb) ?? NEUTRAL_MONOCHROME_HEX;
+}
+
+/**
+ * Distinguishes a genuine chromatic winner from `Score.score(..., { filter: true })`
+ * returning its sentinel fallback on monochrome / low-chroma covers.
+ * Never lets monochrome covers fall back to `#3880cc` blue.
+ */
+export function selectScoredCoverHex(params: {
+  rankedFirst?: number;
+  sentinelArgb: number;
+  serverDominantRgb?: RgbTuple;
+  liftChromatic: (argb: number) => string;
+}): string | undefined {
+  if (params.rankedFirst === undefined) return undefined;
+  if (params.rankedFirst === params.sentinelArgb) {
+    return resolveMonochromeFallbackHex(params.serverDominantRgb);
+  }
+  return params.liftChromatic(params.rankedFirst);
 }
 
 export function createCoverColorCache(): CoverColorCache {
@@ -98,8 +123,13 @@ export async function resolveCoverColorAsync(params: {
   coverUrl?: string;
   serverDominantRgb?: RgbTuple;
   cache?: CoverColorCache;
-  loadPixels: (url: string) => Promise<Uint8ClampedArray | ArrayLike<number> | null>;
-  quantizeAndScore: (argbPixels: number[]) => string | undefined;
+  loadPixels: (
+    url: string
+  ) => Promise<Uint8ClampedArray | ArrayLike<number> | null>;
+  quantizeAndScore: (
+    argbPixels: number[],
+    serverDominantRgb?: RgbTuple
+  ) => string | undefined;
 }): Promise<CoverColorResolution> {
   const cache = params.cache ?? defaultCoverColorCache;
   const fallback = rgbTupleToHex(params.serverDominantRgb) ?? DEFAULT_GLOW_HEX;
@@ -120,7 +150,7 @@ export async function resolveCoverColorAsync(params: {
     }
     const extracted = extractRefinedHexFromPixels(
       rgbaData,
-      params.quantizeAndScore,
+      (pixels) => params.quantizeAndScore(pixels, params.serverDominantRgb),
       ""
     );
     if (!extracted) {

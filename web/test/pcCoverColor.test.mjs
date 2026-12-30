@@ -5,9 +5,12 @@ import {
   createCoverColorCache,
   DEFAULT_GLOW_HEX,
   extractRefinedHexFromPixels,
+  NEUTRAL_MONOCHROME_HEX,
   resolveCoverColorAsync,
   resolveInitialCoverHex,
+  resolveMonochromeFallbackHex,
   rgbTupleToHex,
+  selectScoredCoverHex,
 } from "../src/components/pc/hooks/coverColorCore.ts";
 
 test("rgbTupleToHex formats and clamps RGB tuples cleanly", () => {
@@ -114,4 +117,74 @@ test("resolveCoverColorAsync caches extracted hex and silently falls back on COR
   });
   assert.deepEqual(corsFallback, { hex: "#b45e43", source: "fallback" });
   assert.equal(cache.has("https://cdn.example.com/blocked.jpg"), false);
+});
+
+test("monochrome sentinel falls back to dominantRgb or neutral gray (never blue)", async () => {
+  const sentinel = 0x00000001;
+  assert.equal(resolveMonochromeFallbackHex([111, 115, 124]), "#6f737c");
+  assert.equal(resolveMonochromeFallbackHex(undefined), NEUTRAL_MONOCHROME_HEX);
+  assert.notEqual(resolveMonochromeFallbackHex(undefined), DEFAULT_GLOW_HEX);
+
+  // Undercurrent-style monochrome hit with server dominantRgb
+  const monoWithRgb = selectScoredCoverHex({
+    rankedFirst: sentinel,
+    sentinelArgb: sentinel,
+    serverDominantRgb: [111, 115, 124],
+    liftChromatic: () => "#should-not-run",
+  });
+  assert.equal(monoWithRgb, "#6f737c");
+
+  // Monochrome cover without dominantRgb falls back to neutral slate gray
+  const monoNoRgb = selectScoredCoverHex({
+    rankedFirst: sentinel,
+    sentinelArgb: sentinel,
+    serverDominantRgb: undefined,
+    liftChromatic: () => "#should-not-run",
+  });
+  assert.equal(monoNoRgb, NEUTRAL_MONOCHROME_HEX);
+
+  // Genuine chromatic winner goes through liftChromatic
+  const chroma = selectScoredCoverHex({
+    rankedFirst: 0xff2b435b,
+    sentinelArgb: sentinel,
+    serverDominantRgb: [111, 115, 124],
+    liftChromatic: (argb) => `lifted:${argb.toString(16)}`,
+  });
+  assert.equal(chroma, "lifted:ff2b435b");
+
+  // Async resolution caches the monochrome fallback cleanly
+  const cache = createCoverColorCache();
+  let loads = 0;
+  const first = await resolveCoverColorAsync({
+    coverUrl: "/covers/undercurrent.jpg",
+    serverDominantRgb: [111, 115, 124],
+    cache,
+    loadPixels: async () => {
+      loads += 1;
+      return new Uint8ClampedArray([120, 120, 120, 255]);
+    },
+    quantizeAndScore: (_pixels, rgb) =>
+      selectScoredCoverHex({
+        rankedFirst: sentinel,
+        sentinelArgb: sentinel,
+        serverDominantRgb: rgb,
+        liftChromatic: () => "#0000ff",
+      }),
+  });
+  assert.deepEqual(first, { hex: "#6f737c", source: "extracted" });
+  assert.equal(loads, 1);
+  assert.equal(cache.get("/covers/undercurrent.jpg"), "#6f737c");
+
+  const second = await resolveCoverColorAsync({
+    coverUrl: "/covers/undercurrent.jpg",
+    serverDominantRgb: [111, 115, 124],
+    cache,
+    loadPixels: async () => {
+      loads += 1;
+      return null;
+    },
+    quantizeAndScore: () => "#000000",
+  });
+  assert.deepEqual(second, { hex: "#6f737c", source: "cache" });
+  assert.equal(loads, 1);
 });

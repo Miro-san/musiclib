@@ -37,7 +37,7 @@
   cursor: pointer;
 }
 
-.pc-gallery-shell button:active:not(:disabled) {
+.pc-gallery-shell button:active:not(:disabled):not([aria-disabled="true"]) {
   transform: scale(var(--pc-press-scale));
 }
 
@@ -458,6 +458,14 @@
   opacity: var(--pc-opacity-cta-hover);
 }
 
+.pc-btn-primary[aria-disabled="true"] {
+  cursor: default;
+}
+
+.pc-btn-primary[aria-disabled="true"]:hover {
+  opacity: var(--pc-opacity-visible);
+}
+
 .pc-btn-secondary {
   display: inline-flex;
   align-items: center;
@@ -747,6 +755,7 @@
   line-height: var(--pc-leading-booth-title);
   letter-spacing: var(--pc-tracking-booth-title);
   text-wrap: balance;
+  overflow-wrap: anywhere;
   color: var(--pc-text-primary);
   margin-bottom: var(--pc-space-2);
 }
@@ -875,6 +884,8 @@
   color: var(--pc-text-muted);
   text-align: left;
   padding: var(--pc-space-0);
+  min-width: var(--pc-space-0);
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1088,6 +1099,7 @@
   line-height: var(--pc-leading-booth-title);
   letter-spacing: var(--pc-tracking-booth-title);
   text-wrap: balance;
+  overflow-wrap: anywhere;
   color: var(--pc-text-primary);
 }
 
@@ -1316,6 +1328,7 @@
   line-height: var(--pc-leading-booth-title);
   letter-spacing: var(--pc-tracking-booth-title);
   text-wrap: balance;
+  overflow-wrap: anywhere;
   color: var(--pc-text-primary);
 }
 
@@ -1377,6 +1390,8 @@
 }
 
 .pc-copy-heading {
+  min-width: var(--pc-space-0);
+  overflow-wrap: anywhere;
   font-size: var(--pc-text-body);
   font-weight: var(--pc-weight-card-title);
   color: var(--pc-text-primary);
@@ -1397,6 +1412,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--pc-text-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pc-copy-catalog {
@@ -1955,5 +1971,17 @@
     align-items: flex-start;
     flex-direction: row;
     gap: var(--pc-space-3);
+  }
+
+  .pc-hall-stage {
+    padding-bottom: var(--pc-space-8);
+  }
+
+  /* Keep prototype Design Notes trigger in flow below content on <1024px so it
+     never overlaps detail copy rows or bottom wall cards. */
+  .pc-notes-trigger {
+    position: static;
+    display: flex;
+    margin: var(--pc-space-0) var(--pc-page-pad-x) var(--pc-space-8) auto;
   }
 }
