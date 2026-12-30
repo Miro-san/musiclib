@@ -86,6 +86,7 @@ export default function PcGalleryApp({
   const [albums, setAlbums] = useState<PcRecordAlbum[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const ready = !loading && error === null;
   const [selectedAlbumId, setSelectedAlbumId] = useState<string | null>(null);
   const [highlightedCopyId, setHighlightedCopyId] = useState<string | null>(
     null
@@ -130,12 +131,12 @@ export default function PcGalleryApp({
         event.key.toLowerCase() === "k"
       ) {
         event.preventDefault();
-        setCmdkOpen((cur) => !cur);
+        if (ready) setCmdkOpen((cur) => !cur);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [ready]);
 
   const launchCoverFlight = useCallback(
     (album: PcRecordAlbum, fromRect: DOMRect | null, toSelector: string) => {
@@ -294,6 +295,9 @@ export default function PcGalleryApp({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setAlbums([]);
+    setRecentAlbumIds([]);
+    setCmdkOpen(false);
     loadPcRecordAlbums({ dataSource, syntheticTier })
       .then((list) => {
         if (cancelled) return;
@@ -321,7 +325,7 @@ export default function PcGalleryApp({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "加载失败");
+        setError((err instanceof Error && err.message) || "加载失败");
         setLoading(false);
       });
     return () => {
@@ -569,6 +573,7 @@ export default function PcGalleryApp({
       setFilters(EMPTY_SCOPE_FILTERS);
       setSort("added");
       setHighlightedCopyId(null);
+      setLoading(true);
       onDataSourceChange(nextSource);
       if (history.hall !== "record" || history.route.type !== "wall") {
         history.navigate("record", { type: "wall" }, "唱片墙");
@@ -738,8 +743,9 @@ export default function PcGalleryApp({
   );
 
   const wallHeader =
-    history.hall === "record" && history.route.type === "wall" ? (
+    ready && history.hall === "record" && history.route.type === "wall" ? (
       <WallHeader
+        dataSource={dataSource}
         visibleCount={visibleAlbums.length}
         totalCount={decadeStats.total}
         decadeCounts={decadeStats.byDecade}
@@ -800,17 +806,21 @@ export default function PcGalleryApp({
       backButtonLabel={history.backButtonLabel}
       onBack={history.goBack}
       onHallChange={handleHallChange}
-      onOpenCmdk={() => setCmdkOpen(true)}
+      onOpenCmdk={ready ? () => setCmdkOpen(true) : undefined}
       wallHeader={wallHeader}
     >
       {loading ? (
         <p className="pc-meta-mono" aria-live="polite">
           正在载入唱片馆…
         </p>
-      ) : error ? (
-        <p className="pc-meta-mono" role="alert">
-          {error}
-        </p>
+      ) : error !== null ? (
+        <div role="alert">
+          <p>唱片馆加载失败，请重新连接。</p>
+          <p className="pc-meta-mono">{error}</p>
+          <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
+            重新连接
+          </button>
+        </div>
       ) : currentRoute.type === "artist" || currentRoute.type === "label" ? (
         <EntityRowView
           allAlbums={albums}
@@ -849,7 +859,7 @@ export default function PcGalleryApp({
       />
 
       <PcCmdkPalette
-        open={cmdkOpen}
+        open={ready && cmdkOpen}
         hall={history.hall}
         albums={albums}
         recentAlbumIds={recentAlbumIds}
