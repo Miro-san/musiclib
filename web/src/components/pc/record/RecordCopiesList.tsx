@@ -52,6 +52,7 @@ export function RecordCopiesList({
               key={copy.copyId}
               className={`pc-copy-row${isHighlighted ? " is-highlighted-copy" : ""}`}
               data-copy-id={copy.copyId}
+              tabIndex={isHighlighted ? -1 : undefined}
             >
               <div className="pc-copy-head">
                 <div className="pc-copy-heading">
