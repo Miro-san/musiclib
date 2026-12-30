@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { DataSourceMode } from "../../../types/collection";
 import * as Popover from "@radix-ui/react-popover";
 import { usePcShellContainer } from "../GalleryShell.tsx";
 import type { PcMediaFormat, PcScopeFilters, PcSortMode } from "../types.ts";
@@ -9,6 +10,7 @@ import {
 } from "./recordWallModel.ts";
 
 export type WallHeaderProps = {
+  dataSource: DataSourceMode;
   visibleCount: number;
   totalCount: number;
   decadeCounts: Record<string, number>;
@@ -37,6 +39,7 @@ const SORT_OPTIONS: ReadonlyArray<{ id: PcSortMode; label: string }> = [
  * filters produces 0px horizontal layout shift.
  */
 export function WallHeader({
+  dataSource,
   visibleCount,
   totalCount,
   decadeCounts,
@@ -55,7 +58,7 @@ export function WallHeader({
     <div className="pc-wall-header">
       <div className="pc-wall-header-left">
         <span className="pc-wall-count" aria-live="polite">
-          全部收藏 · {visibleCount} 张
+          {dataSource === "synthetic" ? "合成样本" : "全部收藏"} · {visibleCount} 张
         </span>
         <div
           className="pc-sort-segment"
