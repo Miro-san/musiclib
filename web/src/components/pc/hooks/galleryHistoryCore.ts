@@ -250,6 +250,8 @@ export function popHistoryForward(
 
 /**
  * Reconcile a browser `popstate` event against our in-memory back/forward stacks.
+ * Only the first hop leaves the live page. Later hops leave the entry just
+ * restored, including its own filters, scroll position and focus.
  * Falls back cleanly to parsing the URL if the token is unknown (e.g. external entry).
  */
 export function applyPopStateToken(
@@ -273,7 +275,7 @@ export function applyPopStateToken(
       let restored: GalleryHistoryEntry | null = null;
       const steps = state.backStack.length - backIdx;
       for (let i = 0; i < steps; i++) {
-        const res = popHistoryBack(cur, currentSnapshot);
+        const res = popHistoryBack(cur, restored ?? currentSnapshot);
         cur = res.state;
         restored = res.restored;
       }
@@ -288,7 +290,7 @@ export function applyPopStateToken(
       let restored: GalleryHistoryEntry | null = null;
       const steps = state.forwardStack.length - fwdIdx;
       for (let i = 0; i < steps; i++) {
-        const res = popHistoryForward(cur, currentSnapshot);
+        const res = popHistoryForward(cur, restored ?? currentSnapshot);
         cur = res.state;
         restored = res.restored;
       }
