@@ -11,7 +11,7 @@ import {
   createDefaultRecordCmdkRegistry,
   resolveCmdkSections,
 } from "../src/components/pc/cmdk/sectionRegistry.ts";
-import { computeVisibleAlbums } from "../src/components/pc/record/recordWallModel.ts";
+import { buildEntityRowData, computeIndexRailBuckets, computeVisibleAlbums } from "../src/components/pc/record/recordWallModel.ts";
 
 function makeCtx(albums, scope = null) {
   const calls = [];
@@ -243,4 +243,29 @@ test("sections enforce fixed ordering (notes strictly bottom) and multi-lingual 
     "record-notes",
   ].filter((id) => ids.includes(id));
   assert.deepEqual(ids, expectedOrder);
+});
+
+test("distinct artist IDs stay separate from namesakes in search, rail and artist rows", () => {
+  const template = getPcSyntheticAlbums("visual-12")[0];
+  const albums = ["a", "b", "a"].map((artistId, i) => ({
+    ...template, artistId, artist: "Twin", artistGroup: "T",
+    id: "record-" + i, title: "Album " + i,
+  }));
+  const { ctx } = makeCtx(albums);
+  const destinations = [];
+  ctx.onOpenArtist = (name, artistId) => {
+    const row = buildEntityRowData(albums, { type: "artist", name, artistId });
+    destinations.push(row.albums.map((a) => a.id).sort());
+  };
+  const sections = resolveCmdkSections(createDefaultRecordCmdkRegistry(), "record", "Twin", ctx);
+  const artists = sections.find((s) => s.id === "record-artists").visibleItems;
+  assert.equal(artists.length, 2);
+  assert.notEqual(artists[0].id, artists[1].id);
+  assert.match(artists[0].subtitle, /2 张专辑 · Album 0/);
+  assert.match(artists[1].subtitle, /1 张专辑 · Album 1/);
+  for (const artist of artists) artist.onSelect();
+  assert.deepEqual(destinations, [["record-0", "record-2"], ["record-1"]]);
+  const rail = computeIndexRailBuckets(albums, "artist");
+  assert.equal(rail.find((b) => b.key === "T").uniqueArtistCount, 2);
+  assert.equal(buildEntityRowData(albums, { type: "artist", name: "Twin" }).albums.length, 3);
 });
