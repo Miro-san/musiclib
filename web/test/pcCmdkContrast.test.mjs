@@ -28,4 +28,25 @@ for (const theme of ["purple-ink", "warm-gallery", "warm-charcoal"]) {
     const ratio = (light + 0.05) / (dark + 0.05);
     assert.ok(ratio >= 4.5, `${theme}: ${ratio.toFixed(2)}:1`);
   });
+
+  test(`V4.1 detail overlay and rail picker tokens meet 4.5:1 on ${theme}`, () => {
+    const tokens = block(themes, `[data-pc-theme="${theme}"]`);
+    const token = (name) => tokens.split(name + ":")[1].split(";")[0].trim();
+    const bgL3 = rgb(token("--pc-surface-l3"));
+    for (const fgToken of ["--pc-text-primary", "--pc-text-secondary", "--pc-text-muted", "--pc-accent"]) {
+      const fg = rgb(token(fgToken));
+      const [dark, light] = [luminance(fg), luminance(bgL3)].sort((a, b) => a - b);
+      const ratio = (light + 0.05) / (dark + 0.05);
+      assert.ok(ratio >= 4.5, `${theme} ${fgToken} on L3: ${ratio.toFixed(2)}:1`);
+    }
+  });
 }
+
+test("CSS redlines: zero transition: all and backdrop-filter restricted to .pc-chrome-l1", () => {
+  const codeOnly = gallery.replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.equal(/transition\s*:\s*all\b/i.test(codeOnly), false, "forbidden transition: all found");
+  const bfMatches = [...codeOnly.matchAll(/backdrop-filter\s*:/gi)];
+  assert.equal(bfMatches.length, 2, "expected only backdrop-filter and -webkit-backdrop-filter on .pc-chrome-l1");
+  const chromeBlock = block(codeOnly, ".pc-chrome-l1");
+  assert.match(chromeBlock, /backdrop-filter\s*:/);
+});

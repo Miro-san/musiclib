@@ -57,6 +57,15 @@ export const ARTIST_LETTERS = [
   "#",
 ] as const;
 
+export type IndexRailArtistEntry = {
+  artistKey: string;
+  artistId?: string;
+  name: string;
+  albumCount: number;
+  firstAlbumId: string;
+  disambiguator?: string;
+};
+
 export type IndexRailBucket = {
   key: string;
   count: number;
@@ -64,7 +73,34 @@ export type IndexRailBucket = {
   firstArtist: string;
   uniqueArtistCount: number;
   tooltipText: string;
+  artists: IndexRailArtistEntry[];
 };
+
+export type Point2D = {
+  x: number;
+  y: number;
+};
+
+/**
+ * Pure geometric point-in-triangle check used for IndexRail safe-aim corridor.
+ * Allows diagonal pointer travel from a rail tick into its expanded artist picker
+ * without accidentally switching to adjacent letter ticks along the way.
+ */
+export function isPointInSafeTriangle(
+  p: Point2D,
+  a: Point2D,
+  b: Point2D,
+  c: Point2D
+): boolean {
+  const sign = (p1: Point2D, p2: Point2D, p3: Point2D) =>
+    (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
+  const d1 = sign(p, a, b);
+  const d2 = sign(p, b, c);
+  const d3 = sign(p, c, a);
+  const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+  const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(hasNeg && hasPos);
+}
 
 export type EntityCopyRecord = {
   album: PcRecordAlbum;
@@ -284,9 +320,52 @@ export function computeIndexRailBuckets(
     const count = items.length;
     const firstAlbumId = items[0]?.id ?? null;
     const firstArtist = items[0]?.artist ?? "";
-    const uniqueArtistCount = isDecade
-      ? 0
-      : new Set(items.map(artistKey)).size;
+
+    const artists: IndexRailArtistEntry[] = [];
+    if (!isDecade && count > 0) {
+      const byKey = new Map<
+        string,
+        {
+          artistId?: string;
+          name: string;
+          albumCount: number;
+          firstAlbumId: string;
+          firstTitle: string;
+        }
+      >();
+      for (const album of items) {
+        const ak = artistKey(album);
+        const existing = byKey.get(ak);
+        if (existing) {
+          existing.albumCount += 1;
+        } else {
+          byKey.set(ak, {
+            artistId: album.artistId,
+            name: album.artist,
+            albumCount: 1,
+            firstAlbumId: album.id,
+            firstTitle: album.title,
+          });
+        }
+      }
+      const nameCounts = new Map<string, number>();
+      for (const info of byKey.values()) {
+        nameCounts.set(info.name, (nameCounts.get(info.name) ?? 0) + 1);
+      }
+      for (const [ak, info] of byKey.entries()) {
+        artists.push({
+          artistKey: ak,
+          artistId: info.artistId,
+          name: info.name,
+          albumCount: info.albumCount,
+          firstAlbumId: info.firstAlbumId,
+          disambiguator:
+            (nameCounts.get(info.name) ?? 0) > 1 ? info.firstTitle : undefined,
+        });
+      }
+    }
+
+    const uniqueArtistCount = isDecade ? 0 : artists.length;
 
     let tooltipText = "";
     if (count > 0) {
@@ -307,6 +386,7 @@ export function computeIndexRailBuckets(
       firstArtist,
       uniqueArtistCount,
       tooltipText,
+      artists,
     };
   });
 }

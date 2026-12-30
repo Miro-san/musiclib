@@ -40,6 +40,46 @@ export type GalleryHistoryEntry = {
   focusSelector: string | null;
 };
 
+export type PcRecordTrack = {
+  releaseId: string;
+  discNumber: number;
+  trackNumber: number;
+  title: string;
+  duration?: string;
+  hasLyrics: boolean;
+};
+
+export type PcCreditEntry = {
+  role: string;
+  value: string;
+};
+
+export type PcReleaseArchive = {
+  releaseId: string;
+  edition: string;
+  label?: string;
+  catalogCode?: string;
+  barcode?: string;
+  releaseDateText?: string;
+  releaseYear?: number;
+  country?: string;
+  format?: string;
+  notes?: string;
+  releaseStatus: "confirmed" | "pending_confirmation";
+  credits: PcCreditEntry[];
+  linerNotes?: string;
+  archiveSource?: string;
+  tracks: PcRecordTrack[];
+};
+
+export type PcDetailOverlayState = {
+  albumId: string;
+  highlightCopyId?: string;
+  revealRipCopyId?: string;
+  revealRipNonce?: number;
+  openedFromDeepLink?: boolean;
+};
+
 export type PcRecordCopy = {
   copyId: string;
   releaseId: string;
@@ -54,12 +94,17 @@ export type PcRecordCopy = {
   label?: string;
   catalogCode?: string;
   catalogDisplay: string;
+  barcode?: string;
+  releaseDateText?: string;
+  country?: string;
+  releaseNotes?: string;
   releaseYear?: number;
   releaseStatus: "confirmed" | "pending_confirmation";
   conditionText?: string;
   shelfLocation?: string;
   selfDeclaredText?: string;
   acquiredAt?: string;
+  acquisitionChannel?: string;
   createdAt?: string;
   note?: string;
   attachedRipLabel?: string;
@@ -90,6 +135,9 @@ export type PcRecordAlbum = {
   placeholderTone: string;
   albumNote?: string;
   copies: PcRecordCopy[];
+  releases: PcReleaseArchive[];
+  credits: PcCreditEntry[];
+  tracks: PcRecordTrack[];
   mediaSet: ReadonlySet<PcMediaFormat>;
 };
 

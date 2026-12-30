@@ -1,4 +1,9 @@
-import type { ApiAssetStatus, ApiPopAlbum, DataSourceMode } from "../../../types/collection.ts";
+import type {
+  ApiAssetStatus,
+  ApiPopAlbum,
+  ApiPopCreditEntry,
+  DataSourceMode,
+} from "../../../types/collection.ts";
 import {
   getArtistInitial,
   normalizePopFormat,
@@ -8,9 +13,12 @@ import { loadPopPersistence, type StorageLike } from "../../../lib/popStorage.ts
 import { readPcViews } from "./pcRecentViews.ts";
 import { fetchPopAlbums } from "../../../api/popGalleryApi.ts";
 import type {
+  PcCreditEntry,
   PcMediaFormat,
   PcRecordAlbum,
   PcRecordCopy,
+  PcRecordTrack,
+  PcReleaseArchive,
   PcSyntheticTier,
 } from "../types.ts";
 import { getPcSyntheticAlbums, yearToDecade } from "./pcSyntheticData.ts";
@@ -147,14 +155,50 @@ function deriveScanFactText(status: ApiAssetStatus): string | undefined {
   }
 }
 
+function cleanCredits(
+  entries: readonly ApiPopCreditEntry[] | undefined | null
+): PcCreditEntry[] {
+  if (!entries || entries.length === 0) return [];
+  const out: PcCreditEntry[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const role = cleanString(entry?.role);
+    const value = cleanString(entry?.value);
+    if (!role || !value) continue;
+    const key = `${role}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ role, value });
+  }
+  return out;
+}
+
+function mergeCredits(
+  lists: readonly (readonly PcCreditEntry[])[]
+): PcCreditEntry[] {
+  const out: PcCreditEntry[] = [];
+  const seen = new Set<string>();
+  for (const list of lists) {
+    for (const entry of list) {
+      const key = `${entry.role}\0${entry.value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 /**
- * Pure adapter from live Go `/api/v1/pop/albums` DTO to PC Gallery V4.0 domain model.
+ * Pure adapter from live Go `/api/v1/pop/albums` DTO to PC Gallery V4.1 domain model.
  *
- * Key PR 4.1 guarantees:
+ * Key guarantees:
  *   - Retains `asset_status.file_sets[].rel_dir` (unlike legacy popGalleryAdapter).
+ *   - Maps `releases[].tracks`, `album.archive`/`releases[].archive` (`credits`, `liner_notes`),
+ *     `release.barcode`/`release_date_text`/`country`/`notes`, and `item.acquisition_channel`.
  *   - Uses `acquired_on || created_at` fallback for reliable入藏时间 sorting.
  *   - Merges server `last_viewed_at` with localStorage `lastViewed` for unlinked `release:<uuid>` rows.
- *   - Strictly obeys R8 honesty: never fabricates `role`, personal notes, or codec bitrates.
+ *   - Strictly obeys R8 honesty: never fabricates `role`, personal notes, credits, or codec bitrates.
  *   - Strictly obeys K2: physical rips attach to physical copies and never create Digital counts.
  */
 export function adaptApiPopAlbumToPcAlbum(
@@ -162,6 +206,7 @@ export function adaptApiPopAlbumToPcAlbum(
   localLastViewed?: Record<string, string>
 ): PcRecordAlbum {
   const copies: PcRecordCopy[] = [];
+  const releases: PcReleaseArchive[] = [];
   const mediaSet = new Set<PcMediaFormat>();
   let latestAddedSortKey = "";
   let primaryLabel = "";
@@ -174,13 +219,17 @@ export function adaptApiPopAlbumToPcAlbum(
       primaryLabel = relLabel;
     }
     const relCatalog = cleanReleaseField(rel.catalog_number, rel.status);
+    const relBarcode = cleanReleaseField(rel.barcode, rel.status);
+    const relDateText = cleanReleaseField(rel.release_date_text, rel.status);
     const relCountry = cleanReleaseField(rel.country, rel.status);
+    const relFormat = cleanString(rel.format);
+    const relNotes = cleanReleaseField(rel.notes, rel.status);
     const relYear = rel.release_year ?? undefined;
     const edition = buildEditionText({
       year: relYear,
-      format: cleanString(rel.format),
+      format: relFormat,
       country: relCountry,
-      notes: rel.notes,
+      notes: relNotes,
     });
     const catalogParts = [
       relLabel,
@@ -188,6 +237,48 @@ export function adaptApiPopAlbumToPcAlbum(
       relYear ? String(relYear) : "",
       relCountry,
     ].filter(Boolean);
+
+    const relTracks: PcRecordTrack[] = (relGroup.tracks ?? [])
+      .filter((t) => cleanString(t.title) !== undefined)
+      .map((t) => ({
+        releaseId: rel.id,
+        discNumber: t.disc_number && t.disc_number > 0 ? t.disc_number : 1,
+        trackNumber: t.track_number,
+        title: t.title.trim(),
+        duration: cleanString(t.duration),
+        hasLyrics: Boolean(t.has_lyrics),
+      }))
+      .sort((a, b) =>
+        a.discNumber !== b.discNumber
+          ? a.discNumber - b.discNumber
+          : a.trackNumber - b.trackNumber
+      );
+
+    const isPending = rel.status === "pending_confirmation";
+    const relCredits = isPending
+      ? []
+      : cleanCredits(relGroup.archive?.credits);
+    const relLinerNotes = isPending
+      ? undefined
+      : cleanString(relGroup.archive?.liner_notes);
+
+    releases.push({
+      releaseId: rel.id,
+      edition: isPending ? `版次待确认 · ${edition}` : edition,
+      label: relLabel,
+      catalogCode: relCatalog,
+      barcode: relBarcode,
+      releaseDateText: relDateText,
+      releaseYear: relYear,
+      country: relCountry,
+      format: relFormat,
+      notes: relNotes,
+      releaseStatus: rel.status,
+      credits: relCredits,
+      linerNotes: relLinerNotes,
+      archiveSource: cleanString(relGroup.archive_source),
+      tracks: relTracks,
+    });
 
     for (const cs of relGroup.copies ?? []) {
       const apiItem = cs.item;
@@ -210,6 +301,7 @@ export function adaptApiPopAlbumToPcAlbum(
         .filter(Boolean);
 
       const acquiredAt = cleanString(apiItem.acquired_on);
+      const acquisitionChannel = cleanString(apiItem.acquisition_channel);
       const createdAt = cleanString(apiItem.created_at);
       const addedCandidate = acquiredAt || createdAt || "";
       if (addedCandidate && addedCandidate > latestAddedSortKey) {
@@ -231,19 +323,24 @@ export function adaptApiPopAlbumToPcAlbum(
         medium,
         rawFormat: format === "Digital" && apiItem.kind === "physical"
           ? undefined
-          : cleanString(rel.format),
+          : relFormat,
         indexLabel: `#${copyIdx++}`,
         // R8: collection_items has no `role` column; never invent "主听盘" in live mode.
         role: undefined,
-        edition: rel.status === "pending_confirmation" ? `版次待确认 · ${edition}` : edition,
+        edition: isPending ? `版次待确认 · ${edition}` : edition,
         label: relLabel,
         catalogCode: relCatalog,
         catalogDisplay: catalogParts.join(" · "),
+        barcode: relBarcode,
+        releaseDateText: relDateText,
+        country: relCountry,
+        releaseNotes: relNotes,
         releaseYear: relYear,
         releaseStatus: rel.status,
         conditionText,
         shelfLocation,
         acquiredAt,
+        acquisitionChannel,
         createdAt,
         note: cleanString(apiItem.notes),
         attachedRipLabel:
@@ -287,6 +384,32 @@ export function adaptApiPopAlbumToPcAlbum(
     .filter((v): v is string => typeof v === "string" && Number.isFinite(Date.parse(v)))
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
 
+  // Go's ResolveArchiveTier downgrades `tier` to "minimal" on pending releases
+  // while still carrying cleaned credits/liner_notes fields on dto.archive.
+  // Never leak unconfirmed archive credits or liner notes into the UI (R8).
+  const hasConfirmedRelease = releases.some(
+    (r) => r.releaseStatus === "confirmed"
+  );
+  const allowTopArchive =
+    hasConfirmedRelease &&
+    dto.archive?.release_status !== "pending_confirmation";
+  const topCredits = allowTopArchive ? cleanCredits(dto.archive?.credits) : [];
+  const credits = mergeCredits([
+    topCredits,
+    ...releases.map((r) => r.credits),
+  ]);
+
+  let tracks: PcRecordTrack[] = [];
+  for (const rel of releases) {
+    if (rel.tracks.length > tracks.length) {
+      tracks = rel.tracks;
+    }
+  }
+
+  const albumNote =
+    (allowTopArchive ? cleanString(dto.archive?.liner_notes) : undefined) ??
+    releases.find((r) => r.linerNotes)?.linerNotes;
+
   return {
     id: dto.id,
     workId: dto.work_id || undefined,
@@ -305,8 +428,11 @@ export function adaptApiPopAlbumToPcAlbum(
     coverUrl: cleanString(dto.cover_url),
     dominantRgb: parseDominantRgb(dto.dominant_rgb),
     placeholderTone: hashTone(dto.id || dto.title),
-    albumNote: cleanString(dto.archive?.liner_notes),
+    albumNote,
     copies,
+    releases,
+    credits,
+    tracks,
     mediaSet,
   };
 }

@@ -126,6 +126,7 @@
   --pc-z-l2: 2;
   --pc-z-l1: 40;
   --pc-z-l3: 60;
+  --pc-z-detail-overlay: 70;
   --pc-z-l4: 80;
 
   /* Motion Durations & Easings */
@@ -166,6 +167,11 @@
   );
   --pc-size-detail-max-w: 1180px;
   --pc-size-detail-cover-w: 420px;
+  --pc-size-detail-overlay-w: 1120px;
+  --pc-size-detail-overlay-max-h: 86vh;
+  --pc-size-detail-overlay-left: 340px;
+  --pc-size-rail-picker-w: 248px;
+  --pc-size-rail-picker-max-h: 320px;
   --pc-size-entity-single-max-w: 460px;
   --pc-drawer-offset: 24px;
   --pc-rail-right-offset: 18px;
@@ -267,6 +273,7 @@
   --pc-surface-kbd: rgba(255, 255, 255, 0.07);
   --pc-surface-row-hover: rgba(255, 255, 255, 0.06);
   --pc-surface-cmdk-active: rgba(255, 255, 255, 0.07);
+  --pc-scrim-detail: rgba(10, 9, 14, 0.54);
   --pc-scrim-l4: rgba(10, 9, 14, 0.2);
 
   --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -348,6 +355,7 @@
   --pc-surface-kbd: rgba(27, 25, 23, 0.07);
   --pc-surface-row-hover: rgba(27, 25, 23, 0.045);
   --pc-surface-cmdk-active: rgba(27, 25, 23, 0.065);
+  --pc-scrim-detail: rgba(28, 25, 20, 0.36);
   --pc-scrim-l4: rgba(28, 25, 20, 0.18);
 
   --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.92);
@@ -430,6 +438,7 @@
   --pc-surface-kbd: rgba(255, 255, 255, 0.07);
   --pc-surface-row-hover: rgba(255, 255, 255, 0.055);
   --pc-surface-cmdk-active: rgba(255, 255, 255, 0.07);
+  --pc-scrim-detail: rgba(12, 11, 10, 0.54);
   --pc-scrim-l4: rgba(12, 11, 10, 0.22);
 
   --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.07);

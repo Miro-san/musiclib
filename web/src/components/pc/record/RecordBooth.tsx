@@ -12,6 +12,7 @@ export type RecordBoothProps = {
   revealRipCopyId?: string | null;
   revealRipNonce?: number;
   hideCoverForFlight?: boolean;
+  onOpenDetail: (album: PcRecordAlbum, highlightCopyId?: string) => void;
   onOpenArtist: (album: PcRecordAlbum, fromCoverRect: DOMRect | null) => void;
   onOpenLabel: (
     album: PcRecordAlbum,
@@ -26,7 +27,8 @@ export type RecordBoothProps = {
  * - Top & outer ambient glow bleed derived from the single active cover via
  *   `usePcCoverColor` (Material Color Utilities; wall canvas never shifts color).
  * - Independent internal scrolling when copies + notes exceed viewport height.
- * - `并排比较版本` entry shown ONLY when `copies.length >= 2`.
+ * - Clicking cover, album title, or `查看完整档案` opens the non-fullscreen
+ *   detail overlay; clicking a specific copy opens overlay scrolled to that copy.
  */
 export function RecordBooth({
   album,
@@ -34,6 +36,7 @@ export function RecordBooth({
   revealRipCopyId,
   revealRipNonce,
   hideCoverForFlight = false,
+  onOpenDetail,
   onOpenArtist,
   onOpenLabel,
 }: RecordBoothProps) {
@@ -95,10 +98,25 @@ export function RecordBooth({
             className={`pc-booth-cover-frame${hideCoverForFlight ? " is-flight-hidden" : ""}`}
             data-booth-cover-id={album.id}
           >
-            <CoverVisual album={album} priority />
+            <button
+              type="button"
+              className="pc-booth-cover-btn"
+              onClick={() => onOpenDetail(album)}
+              aria-label={`查看《${album.title}》完整档案`}
+            >
+              <CoverVisual album={album} priority />
+            </button>
           </div>
 
-          <h1 className="pc-booth-title">{album.title}</h1>
+          <h1 className="pc-booth-title">
+            <button
+              type="button"
+              className="pc-booth-title-btn"
+              onClick={() => onOpenDetail(album)}
+            >
+              {album.title}
+            </button>
+          </h1>
 
           <div className="pc-booth-meta">
             {album.artist && (
@@ -134,16 +152,13 @@ export function RecordBooth({
 
           <div className="pc-booth-action-row">
             <span className="pc-holdings-summary">{summary.booth}</span>
-            {album.copies.length >= 2 && (
-              <button
-                type="button"
-                className="pc-btn-primary"
-                aria-disabled="true"
-                title="版本并排比较入口"
-              >
-                并排比较版本
-              </button>
-            )}
+            <button
+              type="button"
+              className="pc-booth-archive-link"
+              onClick={() => onOpenDetail(album)}
+            >
+              查看完整档案
+            </button>
           </div>
 
           <div className="pc-copies-section">
@@ -152,6 +167,7 @@ export function RecordBooth({
               highlightCopyId={highlightCopyId}
               revealRipCopyId={revealRipCopyId}
               revealRipNonce={revealRipNonce}
+              onSelectCopy={(copyId) => onOpenDetail(album, copyId)}
             />
           </div>
         </motion.div>

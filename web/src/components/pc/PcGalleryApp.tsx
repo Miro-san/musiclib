@@ -9,6 +9,7 @@ import { useGalleryHistory } from "./hooks/useGalleryHistory.ts";
 import { EMPTY_SCOPE_FILTERS } from "./hooks/galleryHistoryCore.ts";
 import { EntityRowView } from "./record/EntityRowView.tsx";
 import { RecordBooth } from "./record/RecordBooth.tsx";
+import { RecordDetailOverlay } from "./record/RecordDetailOverlay.tsx";
 import { RecordDetailView } from "./record/RecordDetailView.tsx";
 import { RecordWallView } from "./record/RecordWallView.tsx";
 import {
@@ -33,6 +34,7 @@ import { WallHeader } from "./record/WallHeader.tsx";
 import type {
   GalleryHall,
   GalleryHistoryEntry,
+  PcDetailOverlayState,
   PcMediaFormat,
   PcPreFilterSnapshot,
   PcRecordAlbum,
@@ -101,6 +103,8 @@ export default function PcGalleryApp({
   );
   const [revealRipCopyId, setRevealRipCopyId] = useState<string | null>(null);
   const [revealRipNonce, setRevealRipNonce] = useState(0);
+  const [detailOverlay, setDetailOverlay] =
+    useState<PcDetailOverlayState | null>(null);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [recentAlbumIds, setRecentAlbumIds] = useState<string[]>([]);
   const [pendingRevealSelector, setPendingRevealSelector] = useState<
@@ -200,6 +204,7 @@ export default function PcGalleryApp({
   const handleRestoreEntry = useCallback((entry: GalleryHistoryEntry) => {
     setActiveFlight(null);
     setRevealRipCopyId(null);
+    setDetailOverlay(null);
     setSelectedAlbumId(entry.selectedAlbumId);
     setHighlightedCopyId(entry.highlightedCopyId);
     setSort(entry.sort);
@@ -268,6 +273,38 @@ export default function PcGalleryApp({
       setPendingRevealSelector(selector);
     }
   }, [ready, isCompactViewport, history.hall, history.route]);
+
+  // Desktop deep link `/pc?view=detail&album=xxx(&copy=yyy)`:
+  // render wall + booth underneath and open the non-fullscreen detail overlay.
+  useEffect(() => {
+    if (!ready) return;
+    if (
+      !isCompactViewport &&
+      history.hall === "record" &&
+      history.route.type === "detail"
+    ) {
+      const target = history.route;
+      if (albums.some((a) => a.id === target.albumId)) {
+        setSelectedAlbumId(target.albumId);
+        setDetailOverlay((cur) =>
+          cur?.openedFromDeepLink &&
+          cur.albumId === target.albumId &&
+          cur.highlightCopyId === target.highlightCopyId
+            ? cur
+            : {
+                albumId: target.albumId,
+                highlightCopyId: target.highlightCopyId,
+                revealRipCopyId: target.revealRipCopyId,
+                openedFromDeepLink: true,
+              }
+        );
+      }
+      return;
+    }
+    if (isCompactViewport) {
+      setDetailOverlay(null);
+    }
+  }, [ready, isCompactViewport, history.hall, history.route, albums]);
 
   useEffect(() => {
     if (!pendingRevealSelector) return;
@@ -425,6 +462,51 @@ export default function PcGalleryApp({
     return albums.find((a) => a.id === r.albumId)?.title ?? "详情";
   }, [history.hall, history.route, albums]);
 
+  const handleOpenDetailOverlay = useCallback(
+    (
+      albumId: string,
+      options?: {
+        highlightCopyId?: string;
+        revealRipCopyId?: string;
+        revealRipNonce?: number;
+        openedFromDeepLink?: boolean;
+      }
+    ) => {
+      setActiveFlight(null);
+      pushRecentAlbum(albumId);
+      if (history.hall === "record" && history.route.type === "wall") {
+        setSelectedAlbumId(albumId);
+      }
+      setDetailOverlay({
+        albumId,
+        highlightCopyId: options?.highlightCopyId,
+        revealRipCopyId: options?.revealRipCopyId,
+        revealRipNonce: options?.revealRipNonce,
+        openedFromDeepLink: options?.openedFromDeepLink,
+      });
+    },
+    [history.hall, history.route.type, pushRecentAlbum]
+  );
+
+  const handleCloseDetailOverlay = useCallback(() => {
+    const shouldReplaceDeepLink =
+      Boolean(detailOverlay?.openedFromDeepLink) ||
+      (!isCompactViewport &&
+        history.hall === "record" &&
+        history.route.type === "detail");
+    setDetailOverlay(null);
+    if (shouldReplaceDeepLink) {
+      history.replaceDetailWithWall();
+    }
+  }, [detailOverlay, isCompactViewport, history]);
+
+  const handleOpenDetailFromBooth = useCallback(
+    (album: PcRecordAlbum, highlightCopyId?: string) => {
+      handleOpenDetailOverlay(album.id, { highlightCopyId });
+    },
+    [handleOpenDetailOverlay]
+  );
+
   const handleCmdkOpenTarget = useCallback(
     (album: PcRecordAlbum, copyId?: string, revealRipPath?: boolean) => {
       setCmdkOpen(false);
@@ -432,8 +514,10 @@ export default function PcGalleryApp({
       pushRecentAlbum(album.id);
 
       const fromLabel = currentRouteLabel();
+      let nextRipNonce = revealRipNonce;
 
       if (revealRipPath && copyId) {
+        nextRipNonce = revealRipNonce + 1;
         setRevealRipNonce((n) => n + 1);
       }
 
@@ -450,6 +534,21 @@ export default function PcGalleryApp({
           },
           { label: fromLabel }
         );
+        return;
+      }
+
+      // If desktop detail overlay is already open, switch its album/copy seamlessly.
+      if (detailOverlay !== null) {
+        setSelectedAlbumId(album.id);
+        setHighlightedCopyId(copyId ?? null);
+        setRevealRipCopyId(revealRipPath && copyId ? copyId : null);
+        setDetailOverlay((cur) => ({
+          albumId: album.id,
+          highlightCopyId: copyId,
+          revealRipCopyId: revealRipPath && copyId ? copyId : undefined,
+          revealRipNonce: nextRipNonce,
+          openedFromDeepLink: cur?.openedFromDeepLink,
+        }));
         return;
       }
 
@@ -478,7 +577,9 @@ export default function PcGalleryApp({
     [
       pushRecentAlbum,
       currentRouteLabel,
+      revealRipNonce,
       isCompactViewport,
+      detailOverlay,
       history,
       filters,
       captureWallFlipSnapshot,
@@ -502,6 +603,7 @@ export default function PcGalleryApp({
   const handleCmdkOpenArtist = useCallback(
     (artistName: string, artistId?: string, firstAlbum?: PcRecordAlbum) => {
       setCmdkOpen(false);
+      setDetailOverlay(null);
       setActiveFlight(null);
       const fromLabel = currentRouteLabel();
       history.navigate(
@@ -521,6 +623,7 @@ export default function PcGalleryApp({
   const handleCmdkApplyScopeFilters = useCallback(
     (nextFilters: PcScopeFilters) => {
       setCmdkOpen(false);
+      setDetailOverlay(null);
       setActiveFlight(null);
       if (history.hall !== "record" || history.route.type !== "wall") {
         history.navigate(
@@ -537,6 +640,7 @@ export default function PcGalleryApp({
   const handleSyntheticTierChange = useCallback(
     (nextTier: PcSyntheticTier) => {
       if (nextTier === syntheticTier) return;
+      setDetailOverlay(null);
       setActiveFlight(null);
       flipSnapshotRef.current.clear();
       preFilterRef.current = null;
@@ -556,6 +660,7 @@ export default function PcGalleryApp({
   const handleDataSourceChange = useCallback(
     (nextSource: DataSourceMode) => {
       if (nextSource === dataSource) return;
+      setDetailOverlay(null);
       setActiveFlight(null);
       flipSnapshotRef.current.clear();
       preFilterRef.current = null;
@@ -574,6 +679,7 @@ export default function PcGalleryApp({
   const handleHallChange = useCallback(
     (nextHall: GalleryHall) => {
       if (nextHall === history.hall) return;
+      setDetailOverlay(null);
       setActiveFlight(null);
       const fromLabel =
         history.hall === "record"
@@ -668,6 +774,10 @@ export default function PcGalleryApp({
   const handleOpenDetailFromEntity = useCallback(
     (albumId: string, focusSelector: string) => {
       setActiveFlight(null);
+      if (!isCompactViewport) {
+        handleOpenDetailOverlay(albumId);
+        return;
+      }
       pushRecentAlbum(albumId);
       const fromLabel =
         history.route.type === "artist" || history.route.type === "label"
@@ -679,7 +789,7 @@ export default function PcGalleryApp({
         { label: fromLabel, focusSelector }
       );
     },
-    [history, pushRecentAlbum]
+    [isCompactViewport, handleOpenDetailOverlay, history, pushRecentAlbum]
   );
 
   const handleOpenEntityFromEntity = useCallback(
@@ -702,6 +812,11 @@ export default function PcGalleryApp({
   const handleOpenArtistFromDetail = useCallback(
     (album: PcRecordAlbum) => {
       setActiveFlight(null);
+      const wasDeepLink = Boolean(detailOverlay?.openedFromDeepLink);
+      setDetailOverlay(null);
+      if (wasDeepLink) {
+        history.replaceDetailWithWall();
+      }
       history.navigate(
         "record",
         {
@@ -710,49 +825,72 @@ export default function PcGalleryApp({
           name: album.artist,
           activeAlbumId: album.id,
         },
-        album.title
+        !isCompactViewport ? currentRouteLabel() : album.title
       );
     },
-    [history]
+    [detailOverlay, history, isCompactViewport, currentRouteLabel]
   );
 
   const handleOpenLabelFromDetail = useCallback(
     (labelName: string) => {
       setActiveFlight(null);
+      const wasDeepLink = Boolean(detailOverlay?.openedFromDeepLink);
+      const overlayAlbumTitle = detailOverlay
+        ? albums.find((a) => a.id === detailOverlay.albumId)?.title
+        : undefined;
+      setDetailOverlay(null);
+      if (wasDeepLink) {
+        history.replaceDetailWithWall();
+      }
       const route = history.route;
       const albumTitle =
-        route.type === "detail"
+        overlayAlbumTitle ??
+        (route.type === "detail"
           ? albums.find((a) => a.id === route.albumId)?.title
-          : undefined;
+          : undefined);
       history.navigate(
         "record",
         { type: "label", name: labelName },
-        albumTitle ?? "详情"
+        !isCompactViewport ? currentRouteLabel() : albumTitle ?? "详情"
       );
     },
-    [history, albums]
+    [detailOverlay, history, albums, isCompactViewport, currentRouteLabel]
   );
 
-  const wallHeader =
-    ready && history.hall === "record" && history.route.type === "wall" ? (
-      <WallHeader
-        dataSource={dataSource}
-        visibleCount={visibleAlbums.length}
-        totalCount={decadeStats.total}
-        decadeCounts={decadeStats.byDecade}
-        sort={sort}
-        filters={filters}
-        onSortChange={handleSortChange}
-        onToggleMedia={handleToggleMedia}
-        onSelectDecade={handleSelectDecade}
-        onClearFilters={handleClearFilters}
-      />
-    ) : undefined;
-
   const currentRoute = history.route;
+  const isDesktopDetailDeepLink =
+    !isCompactViewport &&
+    history.hall === "record" &&
+    currentRoute.type === "detail";
+
+  const showWall =
+    ready &&
+    history.hall === "record" &&
+    (currentRoute.type === "wall" || isDesktopDetailDeepLink);
+
+  const wallHeader = showWall ? (
+    <WallHeader
+      dataSource={dataSource}
+      visibleCount={visibleAlbums.length}
+      totalCount={decadeStats.total}
+      decadeCounts={decadeStats.byDecade}
+      sort={sort}
+      filters={filters}
+      onSortChange={handleSortChange}
+      onToggleMedia={handleToggleMedia}
+      onSelectDecade={handleSelectDecade}
+      onClearFilters={handleClearFilters}
+    />
+  ) : undefined;
+
   const activeDetailAlbum =
     currentRoute.type === "detail"
       ? albums.find((a) => a.id === currentRoute.albumId) ?? null
+      : null;
+
+  const activeOverlayAlbum =
+    !isCompactViewport && detailOverlay
+      ? albums.find((a) => a.id === detailOverlay.albumId) ?? null
       : null;
 
   const activeBoothAlbum =
@@ -780,10 +918,15 @@ export default function PcGalleryApp({
         revealRipCopyId={revealRipCopyId}
         revealRipNonce={revealRipNonce}
         hideCoverForFlight={hideBoothCover}
+        onOpenDetail={handleOpenDetailFromBooth}
         onOpenArtist={handleOpenArtistFromBooth}
         onOpenLabel={handleOpenLabelFromBooth}
       />
     ) : undefined;
+
+  const effectiveBackLabel = isDesktopDetailDeepLink
+    ? null
+    : history.backButtonLabel;
 
   return (
     <GalleryShell
@@ -795,7 +938,7 @@ export default function PcGalleryApp({
       onDataSourceChange={handleDataSourceChange}
       syntheticTier={syntheticTier}
       onSyntheticTierChange={handleSyntheticTierChange}
-      backButtonLabel={history.backButtonLabel}
+      backButtonLabel={effectiveBackLabel}
       onBack={history.goBack}
       onHallChange={handleHallChange}
       onOpenCmdk={ready ? () => setCmdkOpen(true) : undefined}
@@ -821,9 +964,10 @@ export default function PcGalleryApp({
           onOpenDetail={handleOpenDetailFromEntity}
           onOpenEntity={handleOpenEntityFromEntity}
         />
-      ) : currentRoute.type === "detail" ? (
+      ) : currentRoute.type === "detail" && isCompactViewport ? (
         <RecordDetailView
           album={activeDetailAlbum}
+          dataSource={dataSource}
           highlightCopyId={currentRoute.highlightCopyId}
           revealRipCopyId={currentRoute.revealRipCopyId}
           revealRipNonce={revealRipNonce}
@@ -838,8 +982,10 @@ export default function PcGalleryApp({
           sort={sort}
           selectedAlbumId={selectedAlbumId}
           isCompactViewport={isCompactViewport}
+          overlayOpen={activeOverlayAlbum !== null}
           flipSnapshotRef={flipSnapshotRef}
           onSelectAlbum={handleSelectAlbumFromWall}
+          onOpenOverlay={handleOpenDetailOverlay}
           onOpenDetail={handleOpenDetailFromWall}
           onOpenArtist={handleOpenArtistFromWall}
           onClearFilters={handleClearFilters}
@@ -849,6 +995,18 @@ export default function PcGalleryApp({
       <SharedCoverFlight
         flight={activeFlight}
         onComplete={handleFlightComplete}
+      />
+
+      <RecordDetailOverlay
+        album={activeOverlayAlbum}
+        dataSource={dataSource}
+        highlightCopyId={detailOverlay?.highlightCopyId}
+        revealRipCopyId={detailOverlay?.revealRipCopyId}
+        revealRipNonce={detailOverlay?.revealRipNonce ?? revealRipNonce}
+        cmdkOpen={ready && cmdkOpen}
+        onClose={handleCloseDetailOverlay}
+        onOpenArtist={handleOpenArtistFromDetail}
+        onOpenLabel={handleOpenLabelFromDetail}
       />
 
       <PcCmdkPalette

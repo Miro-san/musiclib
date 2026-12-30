@@ -1,7 +1,10 @@
 import type {
+  PcCreditEntry,
   PcMediaFormat,
   PcRecordAlbum,
   PcRecordCopy,
+  PcRecordTrack,
+  PcReleaseArchive,
   PcSyntheticTier,
 } from "../types.ts";
 
@@ -76,8 +79,495 @@ export function formatHoldingsSummary(copies: PcRecordCopy[]): {
 
 type RawSyntheticAlbum = Omit<
   PcRecordAlbum,
-  "decade" | "artistGroup" | "mediaSet"
->;
+  "decade" | "artistGroup" | "mediaSet" | "releases" | "credits" | "tracks"
+> & {
+  releases?: PcReleaseArchive[];
+  credits?: PcCreditEntry[];
+  tracks?: PcRecordTrack[];
+};
+
+type SyntheticCopyMeta = {
+  acquiredAt?: string;
+  acquisitionChannel?: string;
+  barcode?: string;
+  releaseDateText?: string;
+  country?: string;
+  releaseNotes?: string;
+  conditionText?: string;
+  shelfLocation?: string;
+};
+
+type SyntheticAlbumEnrichment = {
+  credits: PcCreditEntry[];
+  copyMeta: Record<string, SyntheticCopyMeta>;
+  tracksByRelease: Record<
+    string,
+    Array<{ disc?: number; track: number; title: string; duration: string; hasLyrics?: boolean }>
+  >;
+  releaseLinerNotes?: Record<string, string>;
+};
+
+const VISUAL_ENRICHMENT: Record<string, SyntheticAlbumEnrichment> = {
+  "kind-of-blue": {
+    credits: [
+      { role: "小号", value: "Miles Davis" },
+      { role: "次中音萨克斯", value: "John Coltrane" },
+      { role: "中音萨克斯", value: "Cannonball Adderley" },
+      { role: "钢琴", value: "Bill Evans / Wynton Kelly" },
+      { role: "低音提琴", value: "Paul Chambers" },
+      { role: "鼓", value: "Jimmy Cobb" },
+      { role: "制作人", value: "Irving Townsend" },
+      { role: "录音师", value: "Fred Plaut" },
+    ],
+    copyMeta: {
+      "kind-of-blue-copy-1": {
+        acquiredAt: "2024-06-15",
+        acquisitionChannel: "东京 Disk Union 爵士馆",
+        barcode: "821797245011",
+        releaseDateText: "2010-08",
+        country: "US",
+        conditionText: "盘面 NM / 封套 NM",
+        shelfLocation: "客厅黑胶架 A-01",
+        releaseNotes: "MFSL 原母带半速 45RPM 2LP 盒装，附编号卡。",
+      },
+      "kind-of-blue-copy-2": {
+        acquiredAt: "2022-11-03",
+        acquisitionChannel: "线下二手黑胶店",
+        releaseDateText: "1959-08-17",
+        country: "US",
+        shelfLocation: "书房恒湿柜 B-02",
+        releaseNotes: "Columbia 30th Street Studio 单声道初压六眼版。",
+      },
+      "kind-of-blue-copy-3": {
+        acquiredAt: "2019-03-21",
+        acquisitionChannel: "Amazon JP",
+        barcode: "074646493526",
+        releaseDateText: "1997-04-29",
+        country: "US",
+        conditionText: "盘面 M / 胶盒 NM",
+        shelfLocation: "CD 抽屉 J-01",
+        releaseNotes: "Legacy 修正音高再版，附一条替补录音轨。",
+      },
+    },
+    tracksByRelease: {
+      "rel-kob-59": [
+        { track: 1, title: "So What", duration: "9:22" },
+        { track: 2, title: "Freddie Freeloader", duration: "9:46" },
+        { track: 3, title: "Blue in Green", duration: "5:37" },
+        { track: 4, title: "All Blues", duration: "11:33" },
+        { track: 5, title: "Flamenco Sketches", duration: "9:26" },
+      ],
+      "rel-kob-97": [
+        { track: 1, title: "So What", duration: "9:22" },
+        { track: 2, title: "Freddie Freeloader", duration: "9:46" },
+        { track: 3, title: "Blue in Green", duration: "5:37" },
+        { track: 4, title: "All Blues", duration: "11:33" },
+        { track: 5, title: "Flamenco Sketches", duration: "9:26" },
+        { track: 6, title: "Flamenco Sketches (Alternate Take)", duration: "9:32" },
+      ],
+    },
+    releaseLinerNotes: {
+      "rel-kob-97": "1997 年重制版收录了原母带 A 面速度校正后的版本，并增补 Flamenco Sketches 替补录音。",
+    },
+  },
+  "for-you": {
+    credits: [
+      { role: "制作 / 编曲 / 人声", value: "山下達郎" },
+      { role: "作词", value: "吉田美奈子" },
+      { role: "吉他", value: "山下達郎 / 松木恒秀" },
+      { role: "贝斯", value: "伊藤広規" },
+      { role: "鼓", value: "青山純" },
+    ],
+    copyMeta: {
+      "for-you-copy-1": {
+        acquiredAt: "2025-05-18",
+        acquisitionChannel: "新宿 HMV Record Shop",
+        releaseDateText: "1982-01-21",
+        country: "JP",
+        conditionText: "盘面 NM / 封套 VG+",
+        shelfLocation: "客厅黑胶架 C-04",
+        releaseNotes: "含原版彩色歌词内页纸，无侧标。",
+      },
+    },
+    tracksByRelease: {
+      "rel-for-you": [
+        { track: 1, title: "Sparkle", duration: "4:13", hasLyrics: true },
+        { track: 2, title: "Music Book", duration: "5:08", hasLyrics: true },
+        { track: 3, title: "Interlude A Part I", duration: "0:23" },
+        { track: 4, title: "Morning Glory", duration: "3:28" },
+        { track: 5, title: "Interlude A Part II", duration: "0:26" },
+        { track: 6, title: "Futari", duration: "5:45" },
+        { track: 7, title: "Loveland, Island", duration: "4:29" },
+        { track: 8, title: "Your Eyes", duration: "3:15" },
+      ],
+    },
+  },
+  "somethin-else": {
+    credits: [
+      { role: "中音萨克斯", value: "Cannonball Adderley" },
+      { role: "小号", value: "Miles Davis" },
+      { role: "钢琴", value: "Hank Jones" },
+      { role: "低音提琴", value: "Sam Jones" },
+      { role: "鼓", value: "Art Blakey" },
+      { role: "录音师", value: "Rudy Van Gelder" },
+    ],
+    copyMeta: {
+      "somethin-else-copy-1": {
+        acquiredAt: "2024-02-09",
+        acquisitionChannel: "Blue Note Store",
+        barcode: "602435542294",
+        releaseDateText: "2021-05-14",
+        country: "US",
+        conditionText: "盘面 M / 封套 NM",
+        shelfLocation: "客厅黑胶架 A-04",
+      },
+    },
+    tracksByRelease: {
+      "rel-somethin": [
+        { track: 1, title: "Autumn Leaves", duration: "10:55" },
+        { track: 2, title: "Love for Sale", duration: "7:06" },
+        { track: 3, title: "Somethin' Else", duration: "8:15" },
+        { track: 4, title: "One for Daddy-O", duration: "8:26" },
+        { track: 5, title: "Dancing in the Dark", duration: "4:07" },
+      ],
+    },
+  },
+  "fu-zao": {
+    credits: [
+      { role: "演唱 / 词曲", value: "王菲" },
+      { role: "制作人", value: "张亚东 / 窦唯" },
+      { role: "编曲", value: "张亚东 / Cocteau Twins" },
+      { role: "唱片设计", value: "Wing Shya" },
+    ],
+    copyMeta: {
+      "fu-zao-copy-1": {
+        acquiredAt: "2023-09-12",
+        acquisitionChannel: "香港二手唱片行",
+        barcode: "731453303126",
+        releaseDateText: "1996-06",
+        country: "HK",
+        conditionText: "盘面 NM / 歌词册完整",
+        shelfLocation: "CD 抽屉 C-02",
+      },
+    },
+    tracksByRelease: {
+      "rel-fuzao": [
+        { track: 1, title: "无常", duration: "2:35", hasLyrics: true },
+        { track: 2, title: "浮躁", duration: "2:52", hasLyrics: true },
+        { track: 3, title: "想象", duration: "3:45" },
+        { track: 4, title: "分裂", duration: "4:03" },
+        { track: 5, title: "不安", duration: "2:08" },
+        { track: 6, title: "哪儿", duration: "4:16" },
+        { track: 7, title: "堕落", duration: "3:37" },
+        { track: 8, title: "扫兴", duration: "4:08" },
+        { track: 9, title: "末日", duration: "4:03" },
+        { track: 10, title: "野三坡", duration: "3:48" },
+      ],
+    },
+  },
+  "blue-train": {
+    credits: [
+      { role: "次中音萨克斯", value: "John Coltrane" },
+      { role: "小号", value: "Lee Morgan" },
+      { role: "长号", value: "Curtis Fuller" },
+      { role: "钢琴", value: "Kenny Drew" },
+      { role: "低音提琴", value: "Paul Chambers" },
+      { role: "鼓", value: "Philly Joe Jones" },
+      { role: "制作人", value: "Alfred Lion" },
+    ],
+    copyMeta: {
+      "blue-train-copy-1": {
+        acquiredAt: "2024-10-08",
+        acquisitionChannel: "国内代理黑胶店",
+        barcode: "602445577040",
+        releaseDateText: "2022-09-16",
+        country: "US",
+        conditionText: "盘面 M / 封套 NM",
+        shelfLocation: "客厅黑胶架 A-06",
+      },
+      "blue-train-copy-2": {
+        acquiredAt: "2018-07-14",
+        acquisitionChannel: "京东自营进口 CD",
+        barcode: "724359172125",
+        releaseDateText: "2003-09-09",
+        country: "EU",
+        conditionText: "盘面 NM",
+        shelfLocation: "CD 抽屉 J-04",
+      },
+    },
+    tracksByRelease: {
+      "rel-bt-lp": [
+        { track: 1, title: "Blue Train", duration: "10:43" },
+        { track: 2, title: "Moment's Notice", duration: "9:10" },
+        { track: 3, title: "Locomotion", duration: "7:14" },
+        { track: 4, title: "I'm Old Fashioned", duration: "7:58" },
+        { track: 5, title: "Lazy Bird", duration: "7:00" },
+      ],
+    },
+  },
+  undercurrent: {
+    credits: [
+      { role: "钢琴", value: "Bill Evans" },
+      { role: "吉他", value: "Jim Hall" },
+      { role: "制作人", value: "Alan Douglas" },
+    ],
+    copyMeta: {
+      "undercurrent-copy-1": {
+        acquiredAt: "2023-04-29",
+        acquisitionChannel: "Analogue Productions",
+        barcode: "753088150032",
+        releaseDateText: "2012",
+        country: "US",
+        shelfLocation: "客厅黑胶架 A-09",
+      },
+    },
+    tracksByRelease: {
+      "rel-uc": [
+        { track: 1, title: "My Funny Valentine", duration: "5:19" },
+        { track: 2, title: "I Hear a Rhapsody", duration: "4:35" },
+        { track: 3, title: "Dream Gypsy", duration: "4:30" },
+        { track: 4, title: "Romain", duration: "5:18" },
+        { track: 5, title: "Skating in Central Park", duration: "5:17" },
+        { track: 6, title: "Darn That Dream", duration: "5:05" },
+      ],
+    },
+  },
+  aja: {
+    credits: [
+      { role: "主唱 / 键盘", value: "Donald Fagen" },
+      { role: "贝斯 / 吉他", value: "Walter Becker" },
+      { role: "鼓 (Aja)", value: "Steve Gadd" },
+      { role: "次中音萨克斯", value: "Wayne Shorter" },
+      { role: "制作人", value: "Gary Katz" },
+      { role: "录音师", value: "Roger Nichols" },
+    ],
+    copyMeta: {
+      "aja-copy-1": {
+        acquiredAt: "2021-12-01",
+        acquisitionChannel: "Discogs 卖家直邮",
+        releaseDateText: "1977-09-23",
+        country: "US",
+        conditionText: "盘面 VG+ / 封套 VG+",
+        shelfLocation: "客厅黑胶架 B-07",
+      },
+    },
+    tracksByRelease: {
+      "rel-aja": [
+        { track: 1, title: "Black Cow", duration: "5:10" },
+        { track: 2, title: "Aja", duration: "7:57" },
+        { track: 3, title: "Deacon Blues", duration: "7:37" },
+        { track: 4, title: "Peg", duration: "3:57" },
+        { track: 5, title: "Home at Last", duration: "5:34" },
+        { track: 6, title: "I Got the News", duration: "5:06" },
+        { track: 7, title: "Josie", duration: "4:33" },
+      ],
+    },
+  },
+  "in-rainbows": {
+    credits: [
+      { role: "乐队", value: "Radiohead" },
+      { role: "制作人", value: "Nigel Godrich" },
+      { role: "封面艺术", value: "Stanley Donwood" },
+    ],
+    copyMeta: {
+      "in-rainbows-copy-1": {
+        acquiredAt: "2020-08-19",
+        acquisitionChannel: "Waste Store",
+        barcode: "634904032418",
+        releaseDateText: "2007-12-03",
+        country: "UK",
+        conditionText: "盘面 NM / 盒装完整",
+        shelfLocation: "客厅黑胶架 D-02",
+        releaseNotes: "含 Disc 2 附赠曲目与硬壳摄影画册。",
+      },
+    },
+    tracksByRelease: {
+      "rel-ir": [
+        { disc: 1, track: 1, title: "15 Step", duration: "3:58" },
+        { disc: 1, track: 2, title: "Bodysnatchers", duration: "4:02" },
+        { disc: 1, track: 3, title: "Nude", duration: "4:15", hasLyrics: true },
+        { disc: 1, track: 4, title: "Weird Fishes / Arpeggi", duration: "5:18", hasLyrics: true },
+        { disc: 1, track: 5, title: "All I Need", duration: "3:49" },
+        { disc: 2, track: 1, title: "MK 1", duration: "1:04" },
+        { disc: 2, track: 2, title: "Down Is the New Up", duration: "4:59" },
+        { disc: 2, track: 3, title: "Go Slowly", duration: "3:48" },
+        { disc: 2, track: 4, title: "Last Flowers", duration: "4:27" },
+      ],
+    },
+  },
+  loveless: {
+    credits: [
+      { role: "制作 / 词曲 / 吉他", value: "Kevin Shields" },
+      { role: "人声 / 吉他", value: "Bilinda Butcher" },
+      { role: "贝斯", value: "Debbie Googe" },
+      { role: "鼓", value: "Colm Ó Cíosóig" },
+    ],
+    copyMeta: {
+      "loveless-copy-1": {
+        acquiredAt: "2022-03-11",
+        acquisitionChannel: "eBay UK",
+        barcode: "5017556300602",
+        releaseDateText: "1991-11-04",
+        country: "UK",
+        conditionText: "盘面 NM",
+        shelfLocation: "CD 抽屉 R-08",
+      },
+    },
+    tracksByRelease: {
+      "rel-loveless": [
+        { track: 1, title: "Only Shallow", duration: "4:17", hasLyrics: true },
+        { track: 2, title: "Loomer", duration: "2:38" },
+        { track: 3, title: "To Here Knows When", duration: "5:31" },
+        { track: 4, title: "When You Sleep", duration: "4:11" },
+        { track: 5, title: "Soon", duration: "6:58" },
+      ],
+    },
+  },
+  "merry-christmas-mr-lawrence": {
+    credits: [
+      { role: "作曲 / 编曲 / 键盘", value: "坂本龍一" },
+      { role: "演唱 (Forbidden Colours)", value: "David Sylvian" },
+    ],
+    copyMeta: {
+      "mcml-copy-1": {
+        acquiredAt: "2024-01-25",
+        acquisitionChannel: "大阪二手黑胶店",
+        releaseDateText: "1983-05-01",
+        country: "JP",
+        conditionText: "盘面 NM / 含侧标",
+        shelfLocation: "客厅黑胶架 C-11",
+      },
+    },
+    tracksByRelease: {
+      "rel-mcml": [
+        { track: 1, title: "Merry Christmas Mr. Lawrence", duration: "4:34" },
+        { track: 2, title: "Batavia", duration: "1:18" },
+        { track: 3, title: "Germination", duration: "1:47" },
+        { track: 4, title: "Forbidden Colours", duration: "4:42" },
+      ],
+    },
+  },
+  "dark-side-of-the-moon": {
+    credits: [
+      { role: "乐队", value: "Pink Floyd" },
+      { role: "录音师", value: "Alan Parsons" },
+      { role: "封面设计", value: "Hipgnosis / George Hardie" },
+    ],
+    copyMeta: {
+      "dsotm-copy-1": {
+        acquiredAt: "2017-10-02",
+        acquisitionChannel: "日本雅虎竞拍",
+        releaseDateText: "1984",
+        country: "JP",
+        conditionText: "盘面 VG+",
+        shelfLocation: "CD 抽屉 R-01",
+      },
+    },
+    tracksByRelease: {
+      "rel-dsotm": [
+        { track: 1, title: "Speak to Me", duration: "1:08" },
+        { track: 2, title: "Breathe", duration: "2:49", hasLyrics: true },
+        { track: 3, title: "On the Run", duration: "3:45" },
+        { track: 4, title: "Time", duration: "6:53" },
+        { track: 5, title: "The Great Gig in the Sky", duration: "4:43" },
+        { track: 6, title: "Money", duration: "6:22" },
+      ],
+    },
+  },
+  "heaven-or-las-vegas": {
+    credits: [
+      { role: "人声", value: "Elizabeth Fraser" },
+      { role: "吉他 / 制作", value: "Robin Guthrie" },
+      { role: "贝斯", value: "Simon Raymonde" },
+      { role: "封面设计", value: "Paul West" },
+    ],
+    copyMeta: {
+      "holv-copy-1": {
+        acquiredAt: "2023-07-04",
+        acquisitionChannel: "Rough Trade London",
+        barcode: "5014436001219",
+        releaseDateText: "1990-09-17",
+        country: "UK",
+        conditionText: "盘面 VG+ / 封套 NM",
+        shelfLocation: "客厅黑胶架 D-05",
+      },
+    },
+    tracksByRelease: {
+      "rel-holv": [
+        { track: 1, title: "Cherry-Coloured Funk", duration: "3:12" },
+        { track: 2, title: "Pitch the Baby", duration: "3:14" },
+        { track: 3, title: "Heaven or Las Vegas", duration: "4:58", hasLyrics: true },
+        { track: 4, title: "Fifty-Fifty Clown", duration: "3:10" },
+        { track: 5, title: "Frou-Frou Foxes in Midsummer Fires", duration: "5:38" },
+      ],
+    },
+  },
+};
+
+function enrichVisualAlbum(raw: RawSyntheticAlbum): PcRecordAlbum {
+  const enrich = VISUAL_ENRICHMENT[raw.id];
+  if (!enrich) return finalizeSyntheticAlbum(raw);
+
+  const copies: PcRecordCopy[] = raw.copies.map((c) => {
+    const meta = enrich.copyMeta[c.copyId];
+    if (!meta) return c;
+    return {
+      ...c,
+      acquiredAt: meta.acquiredAt ?? c.acquiredAt,
+      acquisitionChannel: meta.acquisitionChannel ?? c.acquisitionChannel,
+      barcode: meta.barcode ?? c.barcode,
+      releaseDateText: meta.releaseDateText ?? c.releaseDateText,
+      country: meta.country ?? c.country,
+      releaseNotes: meta.releaseNotes ?? c.releaseNotes,
+      conditionText: meta.conditionText ?? c.conditionText,
+      shelfLocation: meta.shelfLocation ?? c.shelfLocation,
+    };
+  });
+
+  const relMap = new Map<string, PcReleaseArchive>();
+  for (const c of copies) {
+    if (relMap.has(c.releaseId)) continue;
+    const rawTracks = enrich.tracksByRelease[c.releaseId] ?? [];
+    const tracks: PcRecordTrack[] = rawTracks.map((t) => ({
+      releaseId: c.releaseId,
+      discNumber: t.disc ?? 1,
+      trackNumber: t.track,
+      title: t.title,
+      duration: t.duration,
+      hasLyrics: Boolean(t.hasLyrics),
+    }));
+    relMap.set(c.releaseId, {
+      releaseId: c.releaseId,
+      edition: c.edition,
+      label: c.label,
+      catalogCode: c.catalogCode,
+      barcode: c.barcode,
+      releaseDateText: c.releaseDateText,
+      releaseYear: c.releaseYear,
+      country: c.country,
+      format: c.medium ?? undefined,
+      notes: c.releaseNotes,
+      releaseStatus: c.releaseStatus,
+      credits: [],
+      linerNotes: enrich.releaseLinerNotes?.[c.releaseId],
+      tracks,
+    });
+  }
+
+  const releases = Array.from(relMap.values());
+  let bestTracks: PcRecordTrack[] = [];
+  for (const r of releases) {
+    if (r.tracks.length > bestTracks.length) bestTracks = r.tracks;
+  }
+
+  return finalizeSyntheticAlbum({
+    ...raw,
+    copies,
+    releases,
+    credits: enrich.credits,
+    tracks: bestTracks,
+  });
+}
 
 function finalizeSyntheticAlbum(raw: RawSyntheticAlbum): PcRecordAlbum {
   const mediaSet = new Set<PcMediaFormat>();
@@ -86,6 +576,9 @@ function finalizeSyntheticAlbum(raw: RawSyntheticAlbum): PcRecordAlbum {
   }
   return {
     ...raw,
+    releases: raw.releases ?? [],
+    credits: raw.credits ?? [],
+    tracks: raw.tracks ?? [],
     decade: yearToDecade(raw.year),
     artistGroup: artistGroupFromSortKey(raw.artistSortKey),
     mediaSet,
@@ -905,7 +1398,7 @@ function buildScaleAlbums(): PcRecordAlbum[] {
 
 export function getPcSyntheticAlbums(tier: PcSyntheticTier): PcRecordAlbum[] {
   if (tier === "visual-12") {
-    return VISUAL_RAW_ALBUMS.map(finalizeSyntheticAlbum);
+    return VISUAL_RAW_ALBUMS.map(enrichVisualAlbum);
   }
   if (!cachedScaleAlbums) {
     cachedScaleAlbums = buildScaleAlbums();

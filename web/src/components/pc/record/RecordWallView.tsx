@@ -17,6 +17,7 @@ import { IndexRail } from "./IndexRail.tsx";
 import {
   computeIndexRailBuckets,
   findTypeaheadMatch,
+  type IndexRailArtistEntry,
   type IndexRailBucket,
 } from "./recordWallModel.ts";
 
@@ -28,8 +29,10 @@ export type RecordWallViewProps = {
   sort: PcSortMode;
   selectedAlbumId: string | null;
   isCompactViewport: boolean;
+  overlayOpen?: boolean;
   flipSnapshotRef: MutableRefObject<Map<string, DOMRect>>;
   onSelectAlbum: (albumId: string, fromCoverRect?: DOMRect | null) => void;
+  onOpenOverlay: (albumId: string) => void;
   onOpenDetail: (albumId: string, focusSelector: string) => void;
   onOpenArtist: (album: PcRecordAlbum, focusSelector: string) => void;
   onClearFilters: () => void;
@@ -38,8 +41,15 @@ export type RecordWallViewProps = {
 type WallAlbumCardProps = {
   album: PcRecordAlbum;
   isSelected: boolean;
+  isCompactViewport: boolean;
   priority: boolean;
-  onCardActivate: (albumId: string, coverRect: DOMRect | null) => void;
+  onCardActivate: (
+    albumId: string,
+    coverRect: DOMRect | null,
+    detailCount: number,
+    wasSelected: boolean
+  ) => void;
+  onCardDoubleClick: (albumId: string) => void;
   onArtistClick: (album: PcRecordAlbum) => void;
 };
 
@@ -55,8 +65,10 @@ function isRectInViewport(rect: DOMRect): boolean {
 const WallAlbumCard = memo(function WallAlbumCard({
   album,
   isSelected,
+  isCompactViewport,
   priority,
   onCardActivate,
+  onCardDoubleClick,
   onArtistClick,
 }: WallAlbumCardProps) {
   const cardHoldings = useMemo(
@@ -78,7 +90,28 @@ const WallAlbumCard = memo(function WallAlbumCard({
         aria-pressed={isSelected}
         onClick={(e) => {
           const coverEl = e.currentTarget.querySelector<HTMLElement>(".pc-cover-box");
-          onCardActivate(album.id, coverEl?.getBoundingClientRect() ?? null);
+          onCardActivate(
+            album.id,
+            coverEl?.getBoundingClientRect() ?? null,
+            e.detail,
+            isSelected
+          );
+        }}
+        onDoubleClick={() => {
+          if (!isCompactViewport) {
+            onCardDoubleClick(album.id);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (
+            !isCompactViewport &&
+            isSelected &&
+            e.key === "Enter" &&
+            !e.repeat
+          ) {
+            e.preventDefault();
+            onCardDoubleClick(album.id);
+          }
         }}
       >
         <CoverVisual album={album} priority={priority} />
@@ -136,8 +169,10 @@ export function RecordWallView({
   sort,
   selectedAlbumId,
   isCompactViewport,
+  overlayOpen = false,
   flipSnapshotRef,
   onSelectAlbum,
+  onOpenOverlay,
   onOpenDetail,
   onOpenArtist,
   onClearFilters,
@@ -260,18 +295,43 @@ export function RecordWallView({
     [focusAlbumCard]
   );
 
+  const handleSelectArtistFromRail = useCallback(
+    (artist: IndexRailArtistEntry) => {
+      focusAlbumCard(artist.firstAlbumId);
+      showHud(artist.name.slice(0, 1), artist.name);
+    },
+    [focusAlbumCard, showHud]
+  );
+
   const handleCardActivate = useCallback(
-    (albumId: string, coverRect: DOMRect | null) => {
+    (
+      albumId: string,
+      coverRect: DOMRect | null,
+      detailCount: number,
+      wasSelected: boolean
+    ) => {
       const focusSelector = `.pc-card-select[data-album-id="${CSS.escape(albumId)}"]`;
       if (isCompactViewport) {
         onOpenDetail(albumId, focusSelector);
         return;
       }
-      onSelectAlbum(albumId, coverRect);
+      // Never launch a cover flight on double-click or when clicking an already-selected card.
+      const shouldFly = detailCount <= 1 && !wasSelected;
+      if (detailCount >= 2 && wasSelected) {
+        return;
+      }
+      onSelectAlbum(albumId, shouldFly ? coverRect : null);
       const el = wallRef.current?.querySelector<HTMLElement>(focusSelector);
       el?.focus({ preventScroll: true });
     },
     [isCompactViewport, onOpenDetail, onSelectAlbum]
+  );
+
+  const handleCardDoubleClick = useCallback(
+    (albumId: string) => {
+      onOpenOverlay(albumId);
+    },
+    [onOpenOverlay]
   );
 
   const handleArtistClick = useCallback(
@@ -302,6 +362,7 @@ export function RecordWallView({
       }
 
       if (
+        overlayOpen ||
         sort !== "artist" ||
         event.isComposing ||
         isComposingRef.current ||
@@ -369,7 +430,7 @@ export function RecordWallView({
       document.removeEventListener("compositionend", onCompositionEnd);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [sort, visibleAlbums, focusAlbumCard, showHud]);
+  }, [overlayOpen, sort, visibleAlbums, focusAlbumCard, showHud]);
 
   const wallSection = (
     <section
@@ -402,8 +463,10 @@ export function RecordWallView({
               key={album.id}
               album={album}
               isSelected={album.id === selectedAlbumId}
+              isCompactViewport={isCompactViewport}
               priority={idx < 4}
               onCardActivate={handleCardActivate}
+              onCardDoubleClick={handleCardDoubleClick}
               onArtistClick={handleArtistClick}
             />
           ))}
@@ -427,6 +490,7 @@ export function RecordWallView({
         buckets={railBuckets}
         sort={sort}
         onJumpToBucket={handleJumpToBucket}
+        onSelectArtist={handleSelectArtistFromRail}
       />
 
       <div

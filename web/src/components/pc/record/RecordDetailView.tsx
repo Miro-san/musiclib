@@ -1,13 +1,13 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
+import type { DataSourceMode } from "../../../types/collection.ts";
 import { usePcCoverColor } from "../hooks/usePcCoverColor.ts";
-import type { PcRecordAlbum } from "../types.ts";
-import { CoverVisual } from "./CoverVisual.tsx";
-import { RecordCopiesList } from "./RecordCopiesList.tsx";
+import type { PcRecordAlbum, PcRecordTrack } from "../types.ts";
+import { RecordDetailContent } from "./RecordDetailContent.tsx";
 
 export type RecordDetailViewProps = {
   album: PcRecordAlbum | null;
+  dataSource: DataSourceMode;
   highlightCopyId?: string;
   revealRipCopyId?: string;
   revealRipNonce?: number;
@@ -16,12 +16,14 @@ export type RecordDetailViewProps = {
 };
 
 /**
- * Single-Page Liner Notes Detail View (Artist/Label drill-down & `<1024px` Plan B).
+ * Single-Page Liner Notes Detail View (`<1024px` Plan B).
  * Uses opaque L2 `.pc-detail-panel` + top/outer ambient glow derived via
  * `usePcCoverColor` (Material Color Utilities; zero `backdrop-filter`).
+ * Shares `RecordDetailContent` with the desktop non-fullscreen overlay.
  */
 export function RecordDetailView({
   album,
+  dataSource,
   highlightCopyId,
   revealRipCopyId,
   revealRipNonce,
@@ -30,6 +32,12 @@ export function RecordDetailView({
 }: RecordDetailViewProps) {
   const reducedMotion = useReducedMotion();
   const glowHex = usePcCoverColor(album?.coverUrl, album?.dominantRgb);
+  const [activeLyricTrack, setActiveLyricTrack] =
+    useState<PcRecordTrack | null>(null);
+
+  useEffect(() => {
+    setActiveLyricTrack(null);
+  }, [album?.id]);
 
   if (!album) {
     return (
@@ -39,7 +47,6 @@ export function RecordDetailView({
     );
   }
 
-  const summary = formatHoldingsSummary(album.copies);
   const frameStyle = {
     "--pc-booth-glow-color": glowHex,
   } as CSSProperties;
@@ -59,64 +66,17 @@ export function RecordDetailView({
       <div className="pc-detail-frame" style={frameStyle}>
         <div className="pc-detail-glow" aria-hidden="true" />
         <div className="pc-detail-panel">
-          <div className="pc-detail-layout">
-            <div className="pc-detail-left">
-              <CoverVisual album={album} priority />
-              <h1 className="pc-detail-title">{album.title}</h1>
-              <div className="pc-detail-meta">
-                {album.artist && (
-                  <>
-                    <button
-                      type="button"
-                      className="pc-entity-link"
-                      onClick={() => onOpenArtist(album)}
-                    >
-                      {album.artist}
-                    </button>
-                    <span aria-hidden="true">·</span>
-                  </>
-                )}
-                <span className="pc-meta-year">
-                  {album.year == null ? "年份未详" : album.year}
-                </span>
-                {album.label && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      className="pc-entity-link"
-                      onClick={() => onOpenLabel(album.label)}
-                    >
-                      {album.label}
-                    </button>
-                  </>
-                )}
-              </div>
-              <div className="pc-detail-action-row">
-                <span className="pc-holdings-summary">{summary.booth}</span>
-                {album.copies.length >= 2 && (
-                  <button
-                    type="button"
-                    className="pc-btn-primary"
-                    aria-disabled="true"
-                    title="版本并排比较入口"
-                  >
-                    并排比较版本
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="pc-detail-right">
-              <div className="pc-section-label">藏品记录</div>
-              <RecordCopiesList
-                album={album}
-                highlightCopyId={highlightCopyId}
-                revealRipCopyId={revealRipCopyId}
-                revealRipNonce={revealRipNonce}
-              />
-            </div>
-          </div>
+          <RecordDetailContent
+            album={album}
+            dataSource={dataSource}
+            highlightCopyId={highlightCopyId}
+            revealRipCopyId={revealRipCopyId}
+            revealRipNonce={revealRipNonce}
+            activeLyricTrack={activeLyricTrack}
+            onSelectLyricTrack={setActiveLyricTrack}
+            onOpenArtist={onOpenArtist}
+            onOpenLabel={onOpenLabel}
+          />
         </div>
       </div>
     </motion.section>

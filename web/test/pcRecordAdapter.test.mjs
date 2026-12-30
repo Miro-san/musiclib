@@ -318,3 +318,85 @@ test("PC never promotes location counts to verified backups or non-audio sets to
   status.backup_status = "attention_required";
   assert.equal(read().scanStatusText, "备份需检查");
 });
+
+test("live adapter maps multi-disc tracks, credits, liner notes, release archive, and acquisition fields with R8 honesty", () => {
+  const dto = makeLiveAlbumDto({
+    archive: {
+      tier: "editorial",
+      credits: [
+        { role: "Producer", value: "Irving Townsend" },
+        { role: "", value: "ignored" },
+      ],
+      liner_notes: "Album liner note.",
+      release_status: "confirmed",
+    },
+  });
+  const relGroup = dto.releases[0];
+  relGroup.release.barcode = "074646493526";
+  relGroup.release.release_date_text = "1959-08-17";
+  relGroup.release.country = "US";
+  relGroup.release.notes = "Six-eye mono pressing";
+  relGroup.copies[0].item.acquired_on = "2024-05-12";
+  relGroup.copies[0].item.acquisition_channel = "Disk Union";
+  relGroup.tracks = [
+    { disc_number: 2, track_number: 1, title: "Bonus", duration: "4:00", has_lyrics: false },
+    { disc_number: 1, track_number: 2, title: "Second", duration: "5:10", has_lyrics: true },
+    { disc_number: 1, track_number: 1, title: "First", duration: "3:45", has_lyrics: true },
+  ];
+  relGroup.archive = {
+    tier: "credits",
+    credits: [
+      { role: "Producer", value: "Irving Townsend" },
+      { role: "Engineer", value: "Fred Plaut" },
+    ],
+    liner_notes: "Release liner note.",
+    release_status: "confirmed",
+  };
+
+  const album = adaptApiPopAlbumToPcAlbum(dto);
+  assert.equal(album.albumNote, "Album liner note.");
+  assert.deepEqual(album.credits, [
+    { role: "Producer", value: "Irving Townsend" },
+    { role: "Engineer", value: "Fred Plaut" },
+  ]);
+  assert.deepEqual(
+    album.tracks.map((t) => `${t.discNumber}-${t.trackNumber}-${t.hasLyrics}`),
+    ["1-1-true", "1-2-true", "2-1-false"]
+  );
+  assert.equal(album.copies[0].acquiredAt, "2024-05-12");
+  assert.equal(album.copies[0].acquisitionChannel, "Disk Union");
+  assert.equal(album.copies[0].barcode, "074646493526");
+  assert.equal(album.copies[0].releaseDateText, "1959-08-17");
+  assert.equal(album.copies[0].country, "US");
+  assert.equal(album.copies[0].releaseNotes, "Six-eye mono pressing");
+
+  // Pending release strips unconfirmed archive fields honestly even when top-level dto.archive carries them.
+  const pendingDto = makeLiveAlbumDto({
+    archive: {
+      tier: "minimal",
+      credits: [{ role: "Guess", value: "Top-level leak" }],
+      liner_notes: "Should not leak from dto.archive",
+      release_status: "pending_confirmation",
+    },
+  });
+  pendingDto.releases[0].release.status = "pending_confirmation";
+  pendingDto.releases[0].release.barcode = "待核对";
+  pendingDto.releases[0].archive = {
+    tier: "minimal",
+    credits: [{ role: "Guess", value: "Nope" }],
+    liner_notes: "Should not leak",
+    release_status: "pending_confirmation",
+  };
+  const pendingAlbum = adaptApiPopAlbumToPcAlbum(pendingDto);
+  assert.equal(pendingAlbum.credits.length, 0);
+  assert.equal(pendingAlbum.albumNote, undefined);
+  assert.equal(pendingAlbum.releases[0].barcode, undefined);
+  assert.equal(pendingAlbum.releases[0].linerNotes, undefined);
+
+  // Visual-12 synthetic albums include tracks, credits, multi-disc & lyrics for offline experience.
+  const visual = getPcSyntheticAlbums("visual-12");
+  assert.ok(visual.every((a) => a.tracks.length > 0 && a.credits.length > 0));
+  const inRainbows = visual.find((a) => a.id === "in-rainbows");
+  assert.ok(inRainbows && new Set(inRainbows.tracks.map((t) => t.discNumber)).size === 2);
+  assert.ok(visual.some((a) => a.tracks.some((t) => t.hasLyrics)));
+});

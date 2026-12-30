@@ -209,6 +209,28 @@ export function useGalleryHistory(params: {
       ? "← 返回唱片墙"
       : null;
 
+  const replaceDetailWithWall = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const cur = stateRef.current;
+    if (cur.hall !== "record" || cur.route.type !== "detail") return;
+    const nextToken = makeHistoryToken(
+      sessionPrefixRef.current!,
+      tokenSeqRef.current++
+    );
+    const resetState = createInitialHistoryState(
+      "record",
+      { type: "wall" },
+      nextToken
+    );
+    stateRef.current = resetState;
+    setHistoryState(resetState);
+    window.history.replaceState(
+      makeHistoryPayload(nextToken, "record"),
+      "",
+      "/pc"
+    );
+  }, []);
+
   const clearPendingRestore = useCallback(() => {
     setPendingRestore(null);
   }, []);
@@ -223,5 +245,6 @@ export function useGalleryHistory(params: {
     clearPendingRestore,
     navigate,
     goBack,
+    replaceDetailWithWall,
   };
 }

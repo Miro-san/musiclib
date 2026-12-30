@@ -6,23 +6,27 @@ export type RecordCopiesListProps = {
   highlightCopyId?: string | null;
   revealRipCopyId?: string | null;
   revealRipNonce?: number;
+  /** Optional handler used by left sticky RecordBooth to open detail overlay on that copy. */
+  onSelectCopy?: (copyId: string) => void;
 };
 
 /**
  * Shared divider-separated copy records + album liner notes used by both
- * Plan A left sticky `RecordBooth` and Plan B / drill-down `RecordDetailView`.
+ * Plan A left sticky `RecordBooth` and Plan B / overlay detail views.
  *
  * Strictly obeys R8 & V4.0 §7:
  *   - No nested cards (divider hairlines only).
  *   - `copy.role` only rendered when authoritative data provides it.
+ *   - `acquiredAt` / `acquisitionChannel` shown honestly when present.
  *   - Rip paths collapsed by default and revealed on demand (`路径` / `收起路径`).
- *   - Zero internal ledger jargon (no `（不另计藏品）`).
+ *   - Zero nested interactive `<button>` inside `<button>`.
  */
 export function RecordCopiesList({
   album,
   highlightCopyId,
   revealRipCopyId,
   revealRipNonce,
+  onSelectCopy,
 }: RecordCopiesListProps) {
   const [revealedPaths, setRevealedPaths] = useState<Record<string, boolean>>(
     () => (revealRipCopyId ? { [revealRipCopyId]: true } : {})
@@ -48,24 +52,59 @@ export function RecordCopiesList({
           const hasPaths = copy.ripPaths.length > 0;
           const showPath = Boolean(revealedPaths[copy.copyId]);
           const mediumLabel = copy.medium ?? copy.rawFormat ?? "";
+          const acqParts = [
+            copy.acquiredAt ? `购入 ${copy.acquiredAt}` : "",
+            copy.acquisitionChannel ?? "",
+          ].filter(Boolean);
+          const factParts = [
+            copy.selfDeclaredText,
+            copy.conditionText,
+            copy.shelfLocation,
+          ].filter(Boolean);
+
+          const headingInner = (
+            <>
+              {copy.role && (
+                <>
+                  <span className="pc-copy-role">{copy.role}</span>
+                  <span className="pc-copy-sep">·</span>
+                </>
+              )}
+              <span>{copy.edition}</span>
+            </>
+          );
 
           return (
             <article
               key={copy.copyId}
-              className={`pc-copy-row${isHighlighted ? " is-highlighted-copy" : ""}`}
+              className={`pc-copy-row${isHighlighted ? " is-highlighted-copy" : ""}${onSelectCopy ? " is-interactive" : ""}`}
               data-copy-id={copy.copyId}
               tabIndex={isHighlighted ? -1 : undefined}
+              onClick={
+                onSelectCopy
+                  ? (e) => {
+                      const target = e.target as HTMLElement | null;
+                      if (target?.closest("button, a")) return;
+                      const sel = window.getSelection()?.toString();
+                      if (sel && sel.length > 0) return;
+                      onSelectCopy(copy.copyId);
+                    }
+                  : undefined
+              }
             >
               <div className="pc-copy-head">
-                <div className="pc-copy-heading">
-                  {copy.role && (
-                    <>
-                      <span className="pc-copy-role">{copy.role}</span>
-                      <span className="pc-copy-sep">·</span>
-                    </>
-                  )}
-                  <span>{copy.edition}</span>
-                </div>
+                {onSelectCopy ? (
+                  <button
+                    type="button"
+                    className="pc-copy-heading pc-copy-trigger"
+                    onClick={() => onSelectCopy(copy.copyId)}
+                    aria-label={`查看藏品 ${copy.edition} ${copy.indexLabel}`}
+                  >
+                    {headingInner}
+                  </button>
+                ) : (
+                  <div className="pc-copy-heading">{headingInner}</div>
+                )}
                 <span className="pc-copy-index">
                   {mediumLabel ? `${mediumLabel} · ` : ""}
                   {copy.indexLabel}
@@ -78,18 +117,14 @@ export function RecordCopiesList({
 
               {copy.note && <p className="pc-copy-note">{copy.note}</p>}
 
-              {(copy.selfDeclaredText ||
-                copy.conditionText ||
-                copy.shelfLocation) && (
+              {factParts.length > 0 && (
                 <div className="pc-copy-self-fact">
-                  {[
-                    copy.selfDeclaredText,
-                    copy.conditionText,
-                    copy.shelfLocation,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
+                  {factParts.join(" · ")}
                 </div>
+              )}
+
+              {acqParts.length > 0 && (
+                <div className="pc-copy-acq">{acqParts.join(" · ")}</div>
               )}
 
               {(copy.attachedRipLabel || copy.scanStatusText || hasPaths) && (
@@ -113,7 +148,9 @@ export function RecordCopiesList({
                     </span>
                     {copy.scanStatusText && (
                       <span className="pc-scan-status">
-                        {copy.playable && <span className="pc-status-dot" aria-hidden="true" />}
+                        {copy.playable && (
+                          <span className="pc-status-dot" aria-hidden="true" />
+                        )}
                         {copy.scanStatusText}
                       </span>
                     )}

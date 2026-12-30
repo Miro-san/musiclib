@@ -9,6 +9,7 @@ import {
   computeVisibleAlbums,
   DECADE_ORDER,
   findTypeaheadMatch,
+  isPointInSafeTriangle,
   matchesScopeFilters,
   resolveScopeFilterTransition,
   sortRecordAlbums,
@@ -244,4 +245,53 @@ test("resolveScopeFilterTransition restores selectedAlbumId alongside sort and s
   assert.equal(missingCleared.nextSort, "artist");
   assert.equal(missingCleared.restoreScrollY, 900);
   assert.equal(missingCleared.nextSelectedAlbumId, otherFilteredAlbumId);
+});
+
+test("computeIndexRailBuckets groups artists by artistKey with disambiguation and counts owned albums", () => {
+  const scale = getPcSyntheticAlbums("scale-320");
+  const sorted = sortRecordAlbums(scale, "artist");
+  const buckets = computeIndexRailBuckets(sorted, "artist");
+  const wBucket = buckets.find((b) => b.key === "W");
+  assert.ok(wBucket && wBucket.artists.length >= 2);
+  const sumW = wBucket.artists.reduce((acc, a) => acc + a.albumCount, 0);
+  assert.equal(sumW, wBucket.count);
+  assert.equal(wBucket.uniqueArtistCount, wBucket.artists.length);
+
+  // Decade buckets have empty artists list.
+  const dBuckets = computeIndexRailBuckets(sortRecordAlbums(scale, "decade"), "decade");
+  assert.ok(dBuckets.every((b) => b.artists.length === 0));
+
+  // Homonymous artists with distinct artistId must remain separate and disambiguated.
+  const base = getPcSyntheticAlbums("visual-12")[0];
+  const homoA = {
+    ...base,
+    id: "homo-a",
+    title: "First Echo",
+    artistId: "art-1",
+    artist: "Same Name",
+    artistGroup: "S",
+  };
+  const homoB = {
+    ...base,
+    id: "homo-b",
+    title: "Second Horizon",
+    artistId: "art-2",
+    artist: "Same Name",
+    artistGroup: "S",
+  };
+  const homoBuckets = computeIndexRailBuckets([homoA, homoB], "artist");
+  const sBucket = homoBuckets.find((b) => b.key === "S");
+  assert.equal(sBucket.artists.length, 2);
+  assert.equal(sBucket.artists[0].artistKey, "id:art-1");
+  assert.equal(sBucket.artists[0].disambiguator, "First Echo");
+  assert.equal(sBucket.artists[1].artistKey, "id:art-2");
+  assert.equal(sBucket.artists[1].disambiguator, "Second Horizon");
+});
+
+test("isPointInSafeTriangle detects corridor points moving toward picker popover", () => {
+  const prev = { x: 1400, y: 300 };
+  const topRight = { x: 1360, y: 200 };
+  const botRight = { x: 1360, y: 420 };
+  assert.equal(isPointInSafeTriangle({ x: 1380, y: 310 }, prev, topRight, botRight), true);
+  assert.equal(isPointInSafeTriangle({ x: 1380, y: 120 }, prev, topRight, botRight), false);
 });
