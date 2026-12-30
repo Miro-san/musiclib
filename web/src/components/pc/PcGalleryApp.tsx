@@ -15,6 +15,7 @@ import {
   type CoverFlightRequest,
 } from "./record/SharedCoverFlight.tsx";
 import { createDefaultRecordCmdkRegistry } from "./cmdk/sectionRegistry.ts";
+import { scheduleCmdkReveal } from "./cmdk/revealTarget.ts";
 import { PcCmdkPalette } from "./cmdk/PcCmdkPalette.tsx";
 import {
   computeDecadeCounts,
@@ -94,7 +95,7 @@ export default function PcGalleryApp({
   const [revealRipCopyId, setRevealRipCopyId] = useState<string | null>(null);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [recentAlbumIds, setRecentAlbumIds] = useState<string[]>([]);
-  const [pendingRevealAlbumId, setPendingRevealAlbumId] = useState<
+  const [pendingRevealSelector, setPendingRevealSelector] = useState<
     string | null
   >(null);
   const [sort, setSort] = useState<PcSortMode>("added");
@@ -245,29 +246,10 @@ export default function PcGalleryApp({
     setPendingScrollY(null);
   }, [pendingScrollY]);
 
-  // Post-commit scroll-into-view & focus after ⌘K direct jump to a wall album/copy.
-  // Defer focus to the next macrotask so a closing Enter keypress/keyup cannot
-  // immediately click the newly focused wall card button and wipe highlight/path state.
   useEffect(() => {
-    if (!pendingRevealAlbumId) return;
-    const targetId = pendingRevealAlbumId;
-    setPendingRevealAlbumId(null);
-
-    const timer = window.setTimeout(() => {
-      const selector = `.pc-card-select[data-album-id="${CSS.escape(targetId)}"]`;
-      const el = document.querySelector<HTMLElement>(selector);
-      if (el) {
-        const chrome = document.querySelector<HTMLElement>(".pc-chrome-l1");
-        const chromeH = chrome ? chrome.getBoundingClientRect().height : 98;
-        const rect = el.getBoundingClientRect();
-        const targetY = Math.max(0, window.scrollY + rect.top - chromeH - 20);
-        window.scrollTo({ top: targetY, behavior: "instant" });
-        el.focus({ preventScroll: true });
-      }
-    }, 0);
-
-    return () => window.clearTimeout(timer);
-  }, [pendingRevealAlbumId]);
+    if (!pendingRevealSelector) return;
+    return scheduleCmdkReveal(pendingRevealSelector, () => setPendingRevealSelector(null));
+  }, [pendingRevealSelector]);
 
   // Sync html background-color & meta theme-color ONLY while /pc is mounted.
   useEffect(() => {
@@ -453,6 +435,9 @@ export default function PcGalleryApp({
 
       if (isCompactViewport) {
         setSelectedAlbumId(album.id);
+        setPendingRevealSelector(
+          copyId ? `.pc-detail-view [data-copy-id="${CSS.escape(copyId)}"]` : null
+        );
         history.navigate(
           "record",
           {
@@ -484,7 +469,9 @@ export default function PcGalleryApp({
       setSelectedAlbumId(album.id);
       setHighlightedCopyId(copyId ?? null);
       setRevealRipCopyId(revealRipPath && copyId ? copyId : null);
-      setPendingRevealAlbumId(album.id);
+      setPendingRevealSelector(
+        `.pc-card-select[data-album-id="${CSS.escape(album.id)}"]`
+      );
     },
     [
       pushRecentAlbum,
