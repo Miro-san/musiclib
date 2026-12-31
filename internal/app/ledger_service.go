@@ -470,3 +470,27 @@ func (s *LedgerService) ListDecisions(ctx context.Context, releaseID string) ([]
 func (s *LedgerService) SchemaVersion(ctx context.Context) (int, error) {
 	return storage.SchemaVersion(ctx, s.db)
 }
+
+func (s *LedgerService) LookupIdempotencyRecord(ctx context.Context, scope, key string) (storage.IdempotencyRecord, bool, error) {
+	return s.store.LookupIdempotencyRecord(ctx, scope, key)
+}
+
+func (s *LedgerService) FindArtistsExactCI(ctx context.Context, name string) ([]core.Artist, error) {
+	return s.store.FindArtistsExactCI(ctx, name)
+}
+
+func (s *LedgerService) FindReleasesByExternalID(ctx context.Context, provider, externalID string) ([]core.Release, error) {
+	return s.store.FindReleasesByExternalID(ctx, provider, externalID)
+}
+
+func (s *LedgerService) FindReleasesByNormalizedBarcode(ctx context.Context, normalizedBarcode string) ([]core.Release, error) {
+	return s.store.FindReleasesByNormalizedBarcode(ctx, normalizedBarcode)
+}
+
+func (s *LedgerService) FindReleasesByArtistAndTitleCI(ctx context.Context, artistID, title string) ([]core.Release, error) {
+	return s.store.FindReleasesByArtistAndTitleCI(ctx, artistID, title)
+}
+
+func (s *LedgerService) FindActiveItemsByReleaseIDs(ctx context.Context, releaseIDs []string) (map[string][]core.CollectionItem, error) {
+	return s.store.FindActiveItemsByReleaseIDs(ctx, releaseIDs)
+}

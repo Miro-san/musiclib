@@ -1,0 +1,257 @@
+package app
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Miro-san/musiclib/internal/storage"
+)
+
+func TestServeIntakeDisabledReturns403EvenWithGalleryState(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "serve-gate.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	qo, err := storage.OpenQueryOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenQueryOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = qo.Close() })
+
+	for _, tc := range []struct {
+		name            string
+		galleryWritable bool
+	}{
+		{"default read-only", false},
+		{"gallery-state only", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := NewReadOnlyAPIHandler(NewLedgerService(qo), NewAssetService(qo), ServeOptions{
+				AppVersion:      "test",
+				GalleryWritable: tc.galleryWritable,
+				GalleryWriteDB:  db,
+				IntakeEnabled:   false,
+			})
+			for _, ep := range []struct {
+				method string
+				path   string
+				body   string
+			}{
+				{http.MethodPost, "/api/v1/intake/preview", `{"artist":"Lamp","title":"恋人へ"}`},
+				{http.MethodPost, "/api/v1/intake/commit", `{"idempotency_key":"k1","artist":"Lamp","title":"恋人へ"}`},
+				{http.MethodGet, "/api/v1/intake/search?artist=Lamp&title=恋人へ", ""},
+			} {
+				req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(ep.body))
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s %s = %d body=%s, want 403 FORBIDDEN", ep.method, ep.path, rec.Code, rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), "FORBIDDEN") {
+					t.Fatalf("expected FORBIDDEN code in body: %s", rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestServeIntakeEnabledPreviewCommitAndSearch(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "serve-intake.db")
+	coverDir := filepath.Join(t.TempDir(), "covers")
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mockClient := &http.Client{
+		Transport: intakeRTFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "mock.discogs.local" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{
+			"pagination": {"page": 1, "pages": 1},
+			"results": [{
+				"id": 9001,
+				"master_id": 4001,
+				"type": "release",
+				"title": "Lamp - 恋人へ",
+				"country": "Japan",
+				"year": "2004",
+				"label": ["Motel Bleu"],
+				"catno": "MB-001",
+				"barcode": [],
+				"format": ["CD", "Album"],
+				"cover_image": "https://i.discogs.com/lamp.jpg"
+			}]
+		}`)),
+					Request: r,
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{
+			"releases": [{
+				"id": "11111111-2222-3333-4444-555555555555",
+				"title": "恋人へ",
+				"date": "2004-02-11",
+				"country": "JP",
+				"track-count": 8,
+				"artist-credit": [{"name": "Lamp"}]
+			}]
+		}`)),
+				Request: r,
+			}, nil
+		}),
+	}
+
+	handler := NewReadOnlyAPIHandler(NewLedgerService(db), NewAssetService(db), ServeOptions{
+		AppVersion:    "test",
+		CoverDir:      coverDir,
+		IntakeEnabled: true,
+		IntakeWriteDB: db,
+		IntakeDeps: IntakeServiceDeps{
+			CoverDir:       coverDir,
+			CacheDir:       cacheDir,
+			DiscogsBaseURL: "https://mock.discogs.local",
+			MBBaseURL:      "https://mock.mb.local",
+			HTTPClient:     mockClient,
+			Offline:        false,
+			MinInterval:    -1,
+			RetryBase:      -1,
+		},
+	})
+
+	// meta reports intake_enabled=true.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/meta = %d", rec.Code)
+	}
+	var meta apiMetaResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if !meta.IntakeEnabled || meta.ReadOnly {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+
+	// Search by artist + title merges Discogs + MusicBrainz candidates.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/intake/search?artist=Lamp&title=Koibito", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/intake/search = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var searchRes IntakeSearchResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &searchRes); err != nil {
+		t.Fatalf("decode search: %v", err)
+	}
+	if len(searchRes.Candidates) != 2 {
+		t.Fatalf("expected 2 candidates (discogs+mb), got %+v", searchRes)
+	}
+
+	// Preview.
+	pngB64 := base64.StdEncoding.EncodeToString(makeTestPNG(t, 20, 80, 140))
+	body := `{"idempotency_key":"http-lamp-1","artist":"Lamp","title":"恋人へ","format":"CD","cover_data_base64":"` + pngB64 + `"}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/preview", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/intake/preview = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Commit.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/commit", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/intake/commit = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var commitRes IntakeCommitResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &commitRes); err != nil {
+		t.Fatalf("decode commit: %v", err)
+	}
+	if commitRes.ItemID == "" || commitRes.WorkID == "" {
+		t.Fatalf("unexpected commit result: %+v", commitRes)
+	}
+
+	// Replay returns 200 with replayed=true.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/commit", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replay commit = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var replayRes IntakeCommitResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &replayRes); err != nil {
+		t.Fatalf("decode replay: %v", err)
+	}
+	if !replayRes.Replayed || replayRes.ItemID != commitRes.ItemID {
+		t.Fatalf("expected replayed commit, got %+v", replayRes)
+	}
+
+	// Immediately visible in Pop Gallery.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/albums", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/pop/albums = %d", rec.Code)
+	}
+	var albums PopAlbumsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &albums); err != nil {
+		t.Fatalf("decode albums: %v", err)
+	}
+	if albums.Total != 1 || albums.Albums[0].Title != "恋人へ" {
+		t.Fatalf("expected Lamp album immediately visible in gallery, got %+v", albums)
+	}
+
+	// Single duplicate edition commit returns 409 CONFLICT.
+	dupBody := `{"idempotency_key":"http-dc-1","artist":"Miles Davis","title":"Kind of Blue","discogs_release_id":9999}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/commit", strings.NewReader(dupBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("first discogs commit = %d body=%s", rec.Code, rec.Body.String())
+	}
+	dupBody2 := `{"idempotency_key":"http-dc-2","artist":"Miles Davis","title":"Kind of Blue","discogs_release_id":9999}`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/commit", strings.NewReader(dupBody2)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate commit = %d body=%s, want 409", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "DUPLICATE_EDITION") {
+		t.Fatalf("expected DUPLICATE_EDITION in 409 body: %s", rec.Body.String())
+	}
+
+	// Batch array commit returns per-item statuses.
+	batchBody := `[
+		{"idempotency_key":"http-batch-1","artist":"Fishmans","title":"Long Season","format":"CD"},
+		{"idempotency_key":"http-dc-3","artist":"Miles Davis","title":"Kind of Blue","discogs_release_id":9999}
+	]`
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/intake/commit", strings.NewReader(batchBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("batch commit = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var batchOut struct {
+		Total     int `json:"total"`
+		Committed int `json:"committed"`
+		Blocked   int `json:"blocked"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &batchOut); err != nil {
+		t.Fatalf("decode batch out: %v", err)
+	}
+	if batchOut.Total != 2 || batchOut.Committed != 1 || batchOut.Blocked != 1 {
+		t.Fatalf("unexpected batch out: %+v", batchOut)
+	}
+}

@@ -1699,3 +1699,243 @@ func entityExists(ctx context.Context, q DBTX, table, id string) (bool, error) {
 	}
 	return n > 0, nil
 }
+
+// IdempotencyRecord exposes a persisted idempotency row for read-only replay
+// checks across multi-step application orchestrations.
+type IdempotencyRecord struct {
+	Scope        string
+	Key          string
+	RequestHash  string
+	ResponseJSON string
+	EntityID     *string
+}
+
+// LookupIdempotencyRecord reads an existing idempotency_keys entry without
+// opening a write transaction.
+func (s *LedgerStore) LookupIdempotencyRecord(ctx context.Context, scope, key string) (IdempotencyRecord, bool, error) {
+	row, found, err := lookupIdempotencyRow(ctx, s.db, scope, key)
+	if err != nil || !found {
+		return IdempotencyRecord{}, found, err
+	}
+	return IdempotencyRecord{
+		Scope:        scope,
+		Key:          key,
+		RequestHash:  row.requestHash,
+		ResponseJSON: row.responseJSON,
+		EntityID:     row.entityID,
+	}, true, nil
+}
+
+// FindArtistsExactCI returns all artists whose canonical_name matches name
+// case-insensitively after trimming whitespace (never merges homonymous rows).
+func (s *LedgerStore) FindArtistsExactCI(ctx context.Context, name string) ([]core.Artist, error) {
+	q := strings.TrimSpace(name)
+	if q == "" {
+		return []core.Artist{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, canonical_name, disambiguation, notes, version, created_at, updated_at
+		   FROM artists
+		  WHERE LOWER(TRIM(canonical_name)) = LOWER(TRIM(?))
+		  ORDER BY created_at ASC, id ASC`, q)
+	if err != nil {
+		return nil, fmt.Errorf("storage: find exact artists: %w", err)
+	}
+	defer rows.Close()
+	out := []core.Artist{}
+	for rows.Next() {
+		var a core.Artist
+		var disamb, notes sql.NullString
+		if err := rows.Scan(&a.ID, &a.CanonicalName, &disamb, &notes, &a.Version, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan exact artist: %w", err)
+		}
+		a.Disambiguation = disamb.String
+		a.Notes = notes.String
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: iterate exact artists: %w", err)
+	}
+	for i := range out {
+		if err := s.attachArtistExtras(ctx, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// FindReleasesByExternalID returns releases linked to an active external identity
+// matching (provider, externalID).
+func (s *LedgerStore) FindReleasesByExternalID(ctx context.Context, provider, externalID string) ([]core.Release, error) {
+	prov := strings.TrimSpace(provider)
+	extID := strings.TrimSpace(externalID)
+	if prov == "" || extID == "" {
+		return []core.Release{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT entity_id
+		   FROM external_identities
+		  WHERE entity_type = 'release'
+		    AND status = 'active'
+		    AND LOWER(provider) = LOWER(?)
+		    AND external_id = ?
+		  ORDER BY entity_id ASC`, prov, extID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: find releases by external_id (%s, %s): %w", prov, extID, err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("storage: scan release id by external_id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]core.Release, 0, len(ids))
+	for _, id := range ids {
+		r, err := getReleaseTx(ctx, s.db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// FindReleasesByNormalizedBarcode returns releases whose barcode matches
+// normalizedBarcode after removing spaces, hyphens, underscores, and tabs.
+func (s *LedgerStore) FindReleasesByNormalizedBarcode(ctx context.Context, normalizedBarcode string) ([]core.Release, error) {
+	bc := strings.TrimSpace(normalizedBarcode)
+	if bc == "" {
+		return []core.Release{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id
+		   FROM releases
+		  WHERE barcode IS NOT NULL
+		    AND REPLACE(REPLACE(REPLACE(REPLACE(TRIM(barcode), '-', ''), ' ', ''), '_', ''), char(9), '') = ?
+		  ORDER BY created_at ASC, id ASC`, bc)
+	if err != nil {
+		return nil, fmt.Errorf("storage: find releases by normalized barcode: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("storage: scan release id by barcode: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]core.Release, 0, len(ids))
+	for _, id := range ids {
+		r, err := getReleaseTx(ctx, s.db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// FindReleasesByArtistAndTitleCI returns releases linked to artistID whose title
+// matches title case-insensitively after trimming whitespace.
+func (s *LedgerStore) FindReleasesByArtistAndTitleCI(ctx context.Context, artistID, title string) ([]core.Release, error) {
+	aid := strings.TrimSpace(artistID)
+	t := strings.TrimSpace(title)
+	if aid == "" || t == "" {
+		return []core.Release{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT r.id
+		   FROM releases r
+		  WHERE LOWER(TRIM(r.title)) = LOWER(TRIM(?))
+		    AND EXISTS (SELECT 1 FROM release_artists ra WHERE ra.release_id = r.id AND ra.artist_id = ?)
+		  ORDER BY r.created_at ASC, r.id ASC`, t, aid)
+	if err != nil {
+		return nil, fmt.Errorf("storage: find releases by artist and title: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("storage: scan release id by artist/title: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]core.Release, 0, len(ids))
+	for _, id := range ids {
+		r, err := getReleaseTx(ctx, s.db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// FindActiveItemsByReleaseIDs loads active collection_items grouped by release_id.
+func (s *LedgerStore) FindActiveItemsByReleaseIDs(ctx context.Context, releaseIDs []string) (map[string][]core.CollectionItem, error) {
+	out := make(map[string][]core.CollectionItem)
+	seen := make(map[string]bool, len(releaseIDs))
+	uniq := make([]string, 0, len(releaseIDs))
+	for _, id := range releaseIDs {
+		t := strings.TrimSpace(id)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		uniq = append(uniq, t)
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(uniq)), ",")
+	args := make([]any, len(uniq))
+	for i, id := range uniq {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, release_id, kind, status, revoked_at, acquisition_channel, acquired_on, price_cents,
+		        currency, condition, shelf_location, notes, version, created_at, updated_at
+		   FROM collection_items
+		  WHERE status = 'active'
+		    AND release_id IN (`+placeholders+`)
+		  ORDER BY created_at ASC, id ASC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("storage: find active items by release ids: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var it core.CollectionItem
+		var kind, status string
+		var revokedAt, ch, on, cur, cond, shelf, notes sql.NullString
+		var price sql.NullInt64
+		if err := rows.Scan(&it.ID, &it.ReleaseID, &kind, &status, &revokedAt, &ch, &on, &price, &cur, &cond, &shelf, &notes, &it.Version, &it.CreatedAt, &it.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan active item: %w", err)
+		}
+		it.Kind = core.CollectionKind(kind)
+		it.Status = core.CollectionItemStatus(status)
+		it.RevokedAt = revokedAt.String
+		it.AcquisitionChannel = ch.String
+		it.AcquiredOn = on.String
+		it.PriceCents = int64PtrFromNull(price)
+		it.Currency = cur.String
+		it.Condition = cond.String
+		it.ShelfLocation = shelf.String
+		it.Notes = notes.String
+		out[it.ReleaseID] = append(out[it.ReleaseID], it)
+	}
+	return out, rows.Err()
+}

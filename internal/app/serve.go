@@ -19,29 +19,36 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/branches/asset"
 	"github.com/Miro-san/musiclib/internal/branches/gallery"
+	"github.com/Miro-san/musiclib/internal/branches/intake"
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
 	webassets "github.com/Miro-san/musiclib/web"
 )
 
 const (
-	defaultServeAddr = "127.0.0.1:8080"
-	defaultAppName   = "MusicLib"
-	defaultAppVer    = "dev"
+	defaultServeAddr   = "127.0.0.1:8080"
+	defaultAppName     = "MusicLib"
+	defaultAppVer      = "dev"
+	maxIntakeBodyBytes = 15 << 20 // 15 MiB (supports inline base64 fallback cover)
 )
 
 // ServeOptions configures the HTTP API handler and optional SPA static asset
 // hosting. By default the server is strictly read-only; GalleryWritable opts in
 // to the 4 gallery_* lightweight state write endpoints without ever opening
-// write access to Core ledger tables.
+// write access to Core ledger tables; IntakeEnabled independently opts in to
+// the physical intake endpoints (/api/v1/intake/*).
 type ServeOptions struct {
 	StaticFS        fs.FS
 	AppVersion      string
 	CoverDir        string
 	GalleryWritable bool
 	GalleryWriteDB  *sql.DB
+	IntakeEnabled   bool
+	IntakeWriteDB   *sql.DB
+	IntakeDeps      IntakeServiceDeps
 	Now             func() time.Time
 }
 
@@ -51,6 +58,7 @@ type apiMetaResponse struct {
 	Mode            string `json:"mode"`
 	ReadOnly        bool   `json:"readonly"`
 	GalleryWritable bool   `json:"gallery_writable"`
+	IntakeEnabled   bool   `json:"intake_enabled"`
 	App             string `json:"app"`
 	Version         string `json:"version"`
 	SchemaVersion   int    `json:"schema_version"`
@@ -394,6 +402,22 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	}
 	classicalSvc := NewClassicalService(ledger.db, ledger, assets)
 
+	var intakeSvc *IntakeService
+	if opts.IntakeEnabled {
+		intakeWriteDB := opts.IntakeWriteDB
+		if intakeWriteDB == nil {
+			intakeWriteDB = ledger.db
+		}
+		intakeDeps := opts.IntakeDeps
+		if strings.TrimSpace(intakeDeps.CoverDir) == "" {
+			intakeDeps.CoverDir = opts.CoverDir
+		}
+		if intakeDeps.Now == nil {
+			intakeDeps.Now = opts.Now
+		}
+		intakeSvc = NewIntakeServiceWithWriter(ledger.db, intakeWriteDB, intakeDeps)
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/meta", func(w http.ResponseWriter, r *http.Request) {
@@ -404,8 +428,9 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 		writeHTTPJSON(w, http.StatusOK, apiMetaResponse{
 			Mode:            "live",
-			ReadOnly:        true,
+			ReadOnly:        !opts.IntakeEnabled,
 			GalleryWritable: opts.GalleryWritable,
+			IntakeEnabled:   opts.IntakeEnabled,
 			App:             defaultAppName,
 			Version:         appVer,
 			SchemaVersion:   schemaVer,
@@ -961,6 +986,164 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		writeGalleryWriteResult(w, http.StatusOK, res, err)
 	})
 
+	// --- Opt-in physical intake endpoints (--enable-intake only) ---
+
+	mux.HandleFunc("/api/v1/intake/preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		raw, status, code, msg := readBodyWithLimit(r, maxIntakeBodyBytes)
+		if status != 0 {
+			writeHTTPError(w, status, code, msg, "")
+			return
+		}
+		items, isBatch, err := intake.ParseIntakeItems(raw)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if !isBatch {
+			res, err := intakeSvc.Preview(r.Context(), items[0])
+			writeIntakeResult(w, http.StatusOK, res, err)
+			return
+		}
+		type batchPreviewItem struct {
+			Index   int                  `json:"index"`
+			Status  string               `json:"status"`
+			Preview *IntakePreviewResult `json:"preview,omitempty"`
+			Error   *CLIError            `json:"error,omitempty"`
+		}
+		out := make([]batchPreviewItem, 0, len(items))
+		for i, it := range items {
+			res, err := intakeSvc.Preview(r.Context(), it)
+			if err != nil {
+				out = append(out, batchPreviewItem{
+					Index:  i,
+					Status: "error",
+					Error:  &CLIError{Code: "INVALID_INPUT", Message: err.Error()},
+				})
+				continue
+			}
+			cp := res
+			out = append(out, batchPreviewItem{
+				Index:   i,
+				Status:  string(res.Status),
+				Preview: &cp,
+			})
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]any{
+			"items": out,
+			"total": len(out),
+		})
+	})
+
+	mux.HandleFunc("/api/v1/intake/commit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		raw, status, code, msg := readBodyWithLimit(r, maxIntakeBodyBytes)
+		if status != 0 {
+			writeHTTPError(w, status, code, msg, "")
+			return
+		}
+		items, isBatch, err := intake.ParseIntakeItems(raw)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if !isBatch {
+			res, err := intakeSvc.Commit(r.Context(), items[0])
+			writeIntakeResult(w, http.StatusOK, res, err)
+			return
+		}
+		type batchCommitItem struct {
+			Index   int                  `json:"index"`
+			Status  string               `json:"status"`
+			Result  *IntakeCommitResult  `json:"result,omitempty"`
+			Preview *IntakePreviewResult `json:"preview,omitempty"`
+			Error   *CLIError            `json:"error,omitempty"`
+		}
+		out := make([]batchCommitItem, 0, len(items))
+		committed, replayed, blocked, failed := 0, 0, 0, 0
+		for i, it := range items {
+			res, err := intakeSvc.Commit(r.Context(), it)
+			if err != nil {
+				var blk *IntakeBlockedError
+				if errors.As(err, &blk) {
+					blocked++
+					pv := blk.Preview
+					out = append(out, batchCommitItem{
+						Index:   i,
+						Status:  "blocked",
+						Preview: &pv,
+						Error:   &CLIError{Code: blk.Code, Message: blk.Message},
+					})
+					continue
+				}
+				failed++
+				_, errCode := intakeHTTPErrorStatus(err)
+				out = append(out, batchCommitItem{
+					Index:  i,
+					Status: "error",
+					Error:  &CLIError{Code: errCode, Message: err.Error()},
+				})
+				continue
+			}
+			cp := res
+			st := "committed"
+			if res.Replayed {
+				st = "replayed"
+				replayed++
+			} else {
+				committed++
+			}
+			out = append(out, batchCommitItem{
+				Index:  i,
+				Status: st,
+				Result: &cp,
+			})
+		}
+		writeHTTPJSON(w, http.StatusOK, map[string]any{
+			"items":     out,
+			"total":     len(out),
+			"committed": committed,
+			"replayed":  replayed,
+			"blocked":   blocked,
+			"failed":    failed,
+		})
+	})
+
+	mux.HandleFunc("/api/v1/intake/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use GET", "")
+			return
+		}
+		q := r.URL.Query()
+		page := 0
+		if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+			n, err := strconv.Atoi(rawPage)
+			if err != nil || n < 0 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "page must be a non-negative integer", "")
+				return
+			}
+			page = n
+		}
+		res, err := intakeSvc.Search(r.Context(), IntakeSearchQuery{
+			Barcode: q.Get("barcode"),
+			CatNo:   q.Get("catno"),
+			Label:   q.Get("label"),
+			Artist:  q.Get("artist"),
+			Title:   q.Get("title"),
+			Page:    page,
+		})
+		writeIntakeResult(w, http.StatusOK, res, err)
+	})
+
 	// Unknown /api/* routes always return JSON 404 (never SPA index.html).
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "endpoint not found", "")
@@ -997,6 +1180,16 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isIntakeRoute(r.URL.Path) {
+			if !opts.IntakeEnabled {
+				writeHTTPError(w, http.StatusForbidden, "FORBIDDEN",
+					"physical intake API is disabled",
+					"start server with --enable-intake")
+				return
+			}
+			mux.ServeHTTP(w, r)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if !opts.GalleryWritable || !isGalleryWriteRoute(r.Method, r.URL.Path) {
 				w.Header().Set("Allow", "GET, HEAD")
@@ -1008,6 +1201,71 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isIntakeRoute(urlPath string) bool {
+	return urlPath == "/api/v1/intake/preview" ||
+		urlPath == "/api/v1/intake/commit" ||
+		urlPath == "/api/v1/intake/search"
+}
+
+func readBodyWithLimit(r *http.Request, maxBytes int64) (data []byte, errStatus int, errCode, errMsg string) {
+	defer r.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return nil, http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("read request body: %v", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE",
+			fmt.Sprintf("request body exceeds maximum allowed size (%d bytes)", maxBytes)
+	}
+	return data, 0, "", ""
+}
+
+func intakeHTTPErrorStatus(err error) (int, string) {
+	switch {
+	case errors.Is(err, intake.ErrInvalidIntakeInput), errors.Is(err, core.ErrInvalidInput):
+		return http.StatusBadRequest, "INVALID_INPUT"
+	case errors.Is(err, core.ErrNotFound):
+		return http.StatusNotFound, "NOT_FOUND"
+	case errors.Is(err, storage.ErrIdempotencyConflict):
+		return http.StatusConflict, "IDEMPOTENCY_CONFLICT"
+	case errors.Is(err, core.ErrAdditionalCopyRequired):
+		return http.StatusConflict, "ADDITIONAL_COPY_REQUIRED"
+	case errors.Is(err, core.ErrConflict):
+		return http.StatusConflict, "CONFLICT"
+	case errors.Is(err, lookup.ErrOfflineOrUnavailable):
+		return http.StatusServiceUnavailable, "LOOKUP_UNAVAILABLE"
+	case storage.IsBusyError(err):
+		return http.StatusServiceUnavailable, "DATABASE_BUSY"
+	default:
+		return http.StatusInternalServerError, "INTERNAL_ERROR"
+	}
+}
+
+func writeIntakeResult(w http.ResponseWriter, okStatus int, payload any, err error) {
+	if err == nil {
+		writeHTTPJSON(w, okStatus, payload)
+		return
+	}
+	var blk *IntakeBlockedError
+	if errors.As(err, &blk) {
+		writeHTTPJSON(w, http.StatusConflict, map[string]any{
+			"error": CLIError{
+				Code:    blk.Code,
+				Message: blk.Message,
+			},
+			"preview": blk.Preview,
+		})
+		return
+	}
+	status, code := intakeHTTPErrorStatus(err)
+	hint := ""
+	if status == http.StatusServiceUnavailable && code == "DATABASE_BUSY" {
+		w.Header().Set("Retry-After", "1")
+		hint = "database is busy; please retry shortly"
+	}
+	writeHTTPError(w, status, code, err.Error(), hint)
 }
 
 func isGalleryWriteRoute(method, urlPath string) bool {
@@ -1135,18 +1393,22 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]`.
+// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dbPath, addr, staticDir, coverDir string
-	var galleryState bool
-	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only unless --gallery-state is set)")
+	var dbPath, addr, staticDir, coverDir, discogsToken, cacheDir string
+	var galleryState, enableIntake, offline bool
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only unless --gallery-state or --enable-intake is set)")
 	fsFlags.StringVar(&addr, "addr", defaultServeAddr, "HTTP listen address (default 127.0.0.1:8080)")
 	fsFlags.StringVar(&staticDir, "static-dir", "", "optional directory containing built web/dist assets")
 	fsFlags.StringVar(&coverDir, "cover-dir", "", "optional directory containing cached gallery cover images")
 	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
-	const serveUsage = "用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]"
+	fsFlags.BoolVar(&enableIntake, "enable-intake", false, "enable physical intake endpoints (/api/v1/intake/*); Core writes go through LedgerService")
+	fsFlags.StringVar(&discogsToken, "discogs-token", "", "optional Discogs personal token for intake search/enrich (defaults to MUSICLIB_DISCOGS_TOKEN)")
+	fsFlags.StringVar(&cacheDir, "cache-dir", "", "optional B4 lookup cache directory override")
+	fsFlags.BoolVar(&offline, "offline", false, "skip external network calls during intake cover fetch/search/enrich")
+	const serveUsage = "用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -1198,8 +1460,11 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	}
 	defer readDB.Close()
 
+	// Share a single MaxOpenConns(1) writer pool when either --gallery-state or
+	// --enable-intake is enabled to prevent in-process SQLITE_BUSY, while keeping
+	// the two capabilities strictly gated independently.
 	var writeDB *sql.DB
-	if galleryState {
+	if galleryState || enableIntake {
 		writeDB, err = storage.OpenGalleryWriter(ctx, dbPath)
 		if err != nil {
 			return mapLedgerError(stderr, false, err)
@@ -1214,6 +1479,14 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 		return mapLedgerError(stderr, false, err)
 	}
 
+	var galleryWriteDB, intakeWriteDB *sql.DB
+	if galleryState {
+		galleryWriteDB = writeDB
+	}
+	if enableIntake {
+		intakeWriteDB = writeDB
+	}
+
 	srv := &http.Server{
 		Addr: addr,
 		Handler: NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
@@ -1221,7 +1494,15 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 			AppVersion:      defaultAppVer,
 			CoverDir:        coverDir,
 			GalleryWritable: galleryState,
-			GalleryWriteDB:  writeDB,
+			GalleryWriteDB:  galleryWriteDB,
+			IntakeEnabled:   enableIntake,
+			IntakeWriteDB:   intakeWriteDB,
+			IntakeDeps: IntakeServiceDeps{
+				CoverDir:     coverDir,
+				Offline:      offline,
+				DiscogsToken: strings.TrimSpace(discogsToken),
+				CacheDir:     strings.TrimSpace(cacheDir),
+			},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
@@ -1233,7 +1514,12 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	}()
 
 	modeLabel := "只读"
-	if galleryState {
+	switch {
+	case galleryState && enableIntake:
+		modeLabel = "Gallery轻量写+实体入库"
+	case enableIntake:
+		modeLabel = "实体入库写"
+	case galleryState:
 		modeLabel = "Core只读+Gallery轻量写"
 	}
 	fmt.Fprintf(stdout, "MusicLib %s服务已启动: http://%s （db=%s，schema_version=%d，static=%s）\n",
