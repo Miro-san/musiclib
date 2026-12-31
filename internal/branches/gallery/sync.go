@@ -217,6 +217,8 @@ type LocalAudioTrackInput struct {
 	DiscNumber  int               `json:"disc_number"`
 	TrackNumber int               `json:"track_number"`
 	Title       string            `json:"title"`
+	Artist      string            `json:"artist,omitempty"`
+	AlbumArtist string            `json:"album_artist,omitempty"`
 	DurationSec float64           `json:"duration_sec"`
 	RawTags     map[string]string `json:"raw_tags,omitempty"`
 }
@@ -275,6 +277,8 @@ func ParseLocalAudioTrackInput(relPath string, probe core.TagProbeResult) LocalA
 		DiscNumber:  disc,
 		TrackNumber: track,
 		Title:       title,
+		Artist:      strings.TrimSpace(tags.Artist),
+		AlbumArtist: strings.TrimSpace(tags.AlbumArtist),
 		DurationSec: probe.DurationSeconds,
 		RawTags:     probe.RawTags,
 	}
@@ -376,13 +380,62 @@ func FormatTrackDuration(seconds float64) string {
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
 
+var compilationArtistMarkers = map[string]bool{
+	"variousartists":                  true,
+	"variousartist":                   true,
+	"various":                         true,
+	"va":                              true,
+	"群星":                              true,
+	"群星合辑":                            true,
+	"合辑":                              true,
+	"原声带":                             true,
+	"soundtrack":                      true,
+	"ost":                             true,
+	"originalsoundtrack":              true,
+	"originalmotionpicturesoundtrack": true,
+}
+
+// IsCompilationArtist reports whether name represents a generic compilation or
+// soundtrack album-artist placeholder (e.g. "Various Artists", "群星", "VA").
+func IsCompilationArtist(name string) bool {
+	return compilationArtistMarkers[normalizeMatchText(name)]
+}
+
 // BuildLocalTracklist sorts local audio tracks deterministically by
 // (disc_number, track_number, filename), fills missing track numbers sequentially
 // per disc, and returns both the resolved tracks and PopTrackDTO-compatible
 // tracklist_json.
 func BuildLocalTracklist(inputs []LocalAudioTrackInput) ([]LocalAudioTrackResult, string, error) {
+	return BuildLocalTracklistWithAlbumArtist(inputs, "")
+}
+
+// BuildLocalTracklistWithAlbumArtist behaves like BuildLocalTracklist and also
+// emits ArchiveTrack.Artist when the album is a compilation or a track's artist
+// differs from the album artist, keeping solo albums lean.
+func BuildLocalTracklistWithAlbumArtist(inputs []LocalAudioTrackInput, albumArtist string) ([]LocalAudioTrackResult, string, error) {
 	if len(inputs) == 0 {
 		return []LocalAudioTrackResult{}, "", nil
+	}
+
+	refAlbumArtist := strings.TrimSpace(albumArtist)
+	if refAlbumArtist == "" {
+		for _, in := range inputs {
+			if aa := strings.TrimSpace(in.AlbumArtist); aa != "" {
+				refAlbumArtist = aa
+				break
+			}
+		}
+	}
+	normRefAlbumArtist := normalizeMatchText(refAlbumArtist)
+	refIsCompilation := IsCompilationArtist(refAlbumArtist)
+
+	distinctTrackArtists := make(map[string]bool)
+	for _, in := range inputs {
+		ta := strings.TrimSpace(in.Artist)
+		if ta == "" || IsCompilationArtist(ta) {
+			continue
+		}
+		distinctTrackArtists[normalizeMatchText(ta)] = true
 	}
 
 	type normalized struct {
@@ -390,6 +443,7 @@ func BuildLocalTracklist(inputs []LocalAudioTrackInput) ([]LocalAudioTrackResult
 		track    int
 		hasTrack bool
 		title    string
+		artist   string
 		duration string
 		fileName string
 		relPath  string
@@ -419,11 +473,22 @@ func BuildLocalTracklist(inputs []LocalAudioTrackInput) ([]LocalAudioTrackResult
 				title = fileName
 			}
 		}
+		trArtist := strings.TrimSpace(in.Artist)
+		emitArtist := ""
+		if trArtist != "" && !IsCompilationArtist(trArtist) {
+			normTr := normalizeMatchText(trArtist)
+			if refIsCompilation ||
+				(normRefAlbumArtist != "" && normTr != normRefAlbumArtist) ||
+				(normRefAlbumArtist == "" && len(distinctTrackArtists) >= 2) {
+				emitArtist = trArtist
+			}
+		}
 		items = append(items, normalized{
 			disc:     disc,
 			track:    track,
 			hasTrack: hasTrack,
 			title:    title,
+			artist:   emitArtist,
 			duration: FormatTrackDuration(in.DurationSec),
 			fileName: fileName,
 			relPath:  in.RelPath,
@@ -467,6 +532,7 @@ func BuildLocalTracklist(inputs []LocalAudioTrackInput) ([]LocalAudioTrackResult
 			DiscNumber:  it.disc,
 			TrackNumber: trackNum,
 			Title:       it.title,
+			Artist:      it.artist,
 			Duration:    it.duration,
 		}
 		archiveTracks = append(archiveTracks, at)

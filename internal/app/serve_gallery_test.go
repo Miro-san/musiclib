@@ -703,3 +703,131 @@ func TestServeGalleryArtistHeroImage(t *testing.T) {
 		t.Fatalf("GET hero without cover dir = %d, want 404", rec.Code)
 	}
 }
+
+func TestServeGalleryLyricsWithTranslationsAndStaleFlag(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "lyrics-tr.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ledger := NewLedgerService(db)
+	assets := NewAssetService(db)
+	gStore := storage.NewGalleryStore(db)
+
+	art, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Utada Hikaru"})
+	if err != nil {
+		t.Fatalf("CreateArtist: %v", err)
+	}
+	rel, err := ledger.CreateRelease(ctx, CreateReleaseRequest{
+		Input: core.CreateReleaseInput{
+			Title:   "First Love",
+			Format:  "CD",
+			Artists: []core.CreateReleaseArtistInput{{ArtistID: art.Value.ID, Position: 1, Role: core.RoleMain, CreditedName: "Utada Hikaru"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRelease: %v", err)
+	}
+
+	// Track 1: original lyrics + 2 translations (zh-CN fresh, en stale).
+	const plain1 = "最後のキスは"
+	const synced1 = "[00:01.00]最後のキスは"
+	if _, err := gStore.UpsertTrackLyrics(ctx, storage.GalleryTrackLyricsRow{
+		ID: "l-t1", ReleaseID: rel.Value.ID, DiscNumber: 1, TrackNumber: 1,
+		TrackTitle: "First Love", PlainText: plain1, SyncedLRC: synced1, Source: "lrclib",
+	}); err != nil {
+		t.Fatalf("UpsertTrackLyrics t1: %v", err)
+	}
+	freshHash := gallery.ComputeLyricSourceHash(plain1, synced1)
+	if _, err := gStore.UpsertTrackLyricTranslation(ctx, storage.GalleryTrackLyricTranslationRow{
+		ID: "tr-zh", ReleaseID: rel.Value.ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "zh-CN", SourceLang: "ja", PlainText: "最后的吻", SyncedLRC: "[00:01.00]最后的吻",
+		Provider: "openai_compat", Model: "gpt-test", SourceHash: freshHash,
+	}); err != nil {
+		t.Fatalf("UpsertTrackLyricTranslation zh-CN: %v", err)
+	}
+	if _, err := gStore.UpsertTrackLyricTranslation(ctx, storage.GalleryTrackLyricTranslationRow{
+		ID: "tr-en", ReleaseID: rel.Value.ID, DiscNumber: 1, TrackNumber: 1,
+		TargetLang: "en", SourceLang: "ja", PlainText: "The last kiss", SyncedLRC: "[00:01.00]The last kiss",
+		Provider: "manual", SourceHash: strings.Repeat("0", 64),
+	}); err != nil {
+		t.Fatalf("UpsertTrackLyricTranslation en: %v", err)
+	}
+
+	// Track 2: original lyrics with NO translations -> must return "translations": [].
+	if _, err := gStore.UpsertTrackLyrics(ctx, storage.GalleryTrackLyricsRow{
+		ID: "l-t2", ReleaseID: rel.Value.ID, DiscNumber: 1, TrackNumber: 2,
+		TrackTitle: "Automatic", PlainText: "七回目のベルで", Source: "local_file",
+	}); err != nil {
+		t.Fatalf("UpsertTrackLyrics t2: %v", err)
+	}
+
+	qo, err := storage.OpenQueryOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenQueryOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = qo.Close() })
+	handler := NewReadOnlyAPIHandler(NewLedgerService(qo), NewAssetService(qo), ServeOptions{AppVersion: "test"})
+	_ = assets
+
+	// 1. Track 1 without lang returns both translations + backward-compatible top-level fields + stale flags.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/lyrics?release_id="+rel.Value.ID+"&disc=1&track=1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET t1 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp1 PopTrackLyricsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp1); err != nil {
+		t.Fatalf("decode resp1: %v", err)
+	}
+	if resp1.ID != "l-t1" || resp1.PlainText != plain1 || resp1.SyncedLRC != synced1 || resp1.Source != "lrclib" {
+		t.Fatalf("top-level backward-compat broken: %+v", resp1)
+	}
+	if len(resp1.Translations) != 2 {
+		t.Fatalf("expected 2 translations, got %+v", resp1.Translations)
+	}
+	if resp1.Translations[0].TargetLang != "en" || !resp1.Translations[0].TranslationStale {
+		t.Fatalf("expected en stale=true, got %+v", resp1.Translations[0])
+	}
+	if resp1.Translations[1].TargetLang != "zh-CN" || resp1.Translations[1].TranslationStale || resp1.Translations[1].Model != "gpt-test" {
+		t.Fatalf("expected zh-CN stale=false, got %+v", resp1.Translations[1])
+	}
+
+	// 2. ?lang=zh-cn filters case-insensitively.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/lyrics?release_id="+rel.Value.ID+"&disc=1&track=1&lang=zh-cn", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET t1 lang=zh-cn = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var respLang PopTrackLyricsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &respLang); err != nil {
+		t.Fatalf("decode respLang: %v", err)
+	}
+	if len(respLang.Translations) != 1 || respLang.Translations[0].TargetLang != "zh-CN" {
+		t.Fatalf("expected only zh-CN, got %+v", respLang.Translations)
+	}
+
+	// 3. ?lang=fr returns 200 with explicit empty array (not null).
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/lyrics?release_id="+rel.Value.ID+"&disc=1&track=1&lang=fr", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"translations":[]`) {
+		t.Fatalf("GET t1 lang=fr = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Track 2 with no translations returns explicit empty array.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/lyrics?release_id="+rel.Value.ID+"&disc=1&track=2", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"translations":[]`) {
+		t.Fatalf("GET t2 = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Missing original lyrics returns 404.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/lyrics?release_id="+rel.Value.ID+"&disc=1&track=9&lang=zh-CN", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET missing track = %d, want 404", rec.Code)
+	}
+}

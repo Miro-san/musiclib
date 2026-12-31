@@ -237,9 +237,9 @@ func ParseTrackDurationSeconds(dur string) float64 {
 	}
 }
 
-// MergeLocalTrackDurations carries forward Duration strings from an existing
-// tracklist_json when an enriched external archive (such as MusicBrainz) lacks
-// per-track durations. Matches strictly by (disc_number, track_number).
+// MergeLocalTrackDurations carries forward Duration and per-track Artist strings
+// from an existing tracklist_json when an enriched external archive (such as
+// MusicBrainz or Discogs) lacks them. Matches strictly by (disc_number, track_number).
 func MergeLocalTrackDurations(enriched EnrichedArchive, existingTracklistJSON string) EnrichedArchive {
 	tl := strings.TrimSpace(existingTracklistJSON)
 	if tl == "" || tl == "[]" || tl == "null" || len(enriched.Tracks) == 0 {
@@ -251,32 +251,46 @@ func MergeLocalTrackDurations(enriched EnrichedArchive, existingTracklistJSON st
 	}
 	type trackKey struct{ disc, track int }
 	durations := make(map[trackKey]string, len(existing))
+	artists := make(map[trackKey]string, len(existing))
 	for _, t := range existing {
 		d := t.DiscNumber
 		if d <= 0 {
 			d = 1
 		}
-		if dur := strings.TrimSpace(t.Duration); dur != "" && t.TrackNumber > 0 {
-			durations[trackKey{d, t.TrackNumber}] = dur
+		if t.TrackNumber <= 0 {
+			continue
+		}
+		k := trackKey{d, t.TrackNumber}
+		if dur := strings.TrimSpace(t.Duration); dur != "" {
+			durations[k] = dur
+		}
+		if art := strings.TrimSpace(t.Artist); art != "" {
+			artists[k] = art
 		}
 	}
-	if len(durations) == 0 {
+	if len(durations) == 0 && len(artists) == 0 {
 		return enriched
 	}
 	changed := false
 	tracks := make([]ArchiveTrack, len(enriched.Tracks))
 	copy(tracks, enriched.Tracks)
 	for i := range tracks {
-		if strings.TrimSpace(tracks[i].Duration) != "" {
-			continue
-		}
 		d := tracks[i].DiscNumber
 		if d <= 0 {
 			d = 1
 		}
-		if dur, ok := durations[trackKey{d, tracks[i].TrackNumber}]; ok {
-			tracks[i].Duration = dur
-			changed = true
+		k := trackKey{d, tracks[i].TrackNumber}
+		if strings.TrimSpace(tracks[i].Duration) == "" {
+			if dur, ok := durations[k]; ok {
+				tracks[i].Duration = dur
+				changed = true
+			}
+		}
+		if strings.TrimSpace(tracks[i].Artist) == "" {
+			if art, ok := artists[k]; ok {
+				tracks[i].Artist = art
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -287,6 +301,25 @@ func MergeLocalTrackDurations(enriched EnrichedArchive, existingTracklistJSON st
 		enriched.TracklistJSON = string(b)
 	}
 	return enriched
+}
+
+// ResolveLRCLIBArtistCandidates returns the ordered list of artist names to
+// query against LRCLIB: prefer a non-compilation per-track artist, falling back
+// to a distinct non-compilation album artist when present.
+func ResolveLRCLIBArtistCandidates(trackArtist, albumArtist string) []string {
+	tr := strings.TrimSpace(trackArtist)
+	alb := strings.TrimSpace(albumArtist)
+	if tr != "" && !IsCompilationArtist(tr) {
+		out := []string{tr}
+		if alb != "" && !IsCompilationArtist(alb) && normalizeMatchText(alb) != normalizeMatchText(tr) {
+			out = append(out, alb)
+		}
+		return out
+	}
+	if alb != "" {
+		return []string{alb}
+	}
+	return nil
 }
 
 // AutoMatchQuery describes local clues used for conservative external matching.

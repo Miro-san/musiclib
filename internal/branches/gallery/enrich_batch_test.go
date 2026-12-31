@@ -78,10 +78,60 @@ func TestMergeLocalTrackDurationsAndParse(t *testing.T) {
 		ArchiveSource: "musicbrainz:mb-1",
 		Tracks:        []ArchiveTrack{{DiscNumber: 1, TrackNumber: 1, Title: "Track One"}},
 	}
-	localTL := `[{"disc_number":1,"track_number":1,"title":"Local One","duration":"4:12"}]`
+	localTL := `[{"disc_number":1,"track_number":1,"title":"Local One","artist":"Guest Singer","duration":"4:12"}]`
 	merged := MergeLocalTrackDurations(ext, localTL)
 	if merged.Tracks[0].Duration != "4:12" || !strings.Contains(merged.TracklistJSON, `"duration":"4:12"`) {
 		t.Fatalf("duration not preserved: %+v", merged)
+	}
+	if merged.Tracks[0].Artist != "Guest Singer" || !strings.Contains(merged.TracklistJSON, `"artist":"Guest Singer"`) {
+		t.Fatalf("artist not preserved: %+v", merged)
+	}
+}
+
+func TestBuildLocalTracklistCompilationArtistAndLRCLIBCandidates(t *testing.T) {
+	soloInputs := []LocalAudioTrackInput{
+		{FileName: "01.flac", DiscNumber: 1, TrackNumber: 1, Title: "A", Artist: "David Tao", AlbumArtist: "David Tao", DurationSec: 200},
+		{FileName: "02.flac", DiscNumber: 1, TrackNumber: 2, Title: "B", Artist: "David Tao", AlbumArtist: "David Tao", DurationSec: 210},
+	}
+	soloTracks, soloJSON, err := BuildLocalTracklistWithAlbumArtist(soloInputs, "David Tao")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if soloTracks[0].Artist != "" || strings.Contains(soloJSON, `"artist"`) {
+		t.Fatalf("solo album should omit redundant artist: %s", soloJSON)
+	}
+
+	compInputs := []LocalAudioTrackInput{
+		{FileName: "01.flac", DiscNumber: 1, TrackNumber: 1, Title: "Song A", Artist: "Alice", DurationSec: 180},
+		{FileName: "02.flac", DiscNumber: 1, TrackNumber: 2, Title: "Song B", Artist: "Bob", DurationSec: 190},
+	}
+	compTracks, compJSON, err := BuildLocalTracklistWithAlbumArtist(compInputs, "Various Artists")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compTracks[0].Artist != "Alice" || compTracks[1].Artist != "Bob" || !strings.Contains(compJSON, `"artist":"Alice"`) {
+		t.Fatalf("compilation should emit per-track artist: %+v", compTracks)
+	}
+
+	guestTracks, _, err := BuildLocalTracklistWithAlbumArtist([]LocalAudioTrackInput{
+		{FileName: "01.flac", DiscNumber: 1, TrackNumber: 1, Title: "Main", Artist: "Solo"},
+		{FileName: "02.flac", DiscNumber: 1, TrackNumber: 2, Title: "Collab", Artist: "Solo feat. Guest"},
+	}, "Solo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if guestTracks[0].Artist != "" || guestTracks[1].Artist != "Solo feat. Guest" {
+		t.Fatalf("expected guest track artist preserved only where distinct: %+v", guestTracks)
+	}
+
+	if got := ResolveLRCLIBArtistCandidates("Alice", "Various Artists"); !reflect.DeepEqual(got, []string{"Alice"}) {
+		t.Fatalf("VA candidates=%v, want [Alice]", got)
+	}
+	if got := ResolveLRCLIBArtistCandidates("Alice feat. Bob", "Alice"); !reflect.DeepEqual(got, []string{"Alice feat. Bob", "Alice"}) {
+		t.Fatalf("fallback candidates=%v", got)
+	}
+	if got := ResolveLRCLIBArtistCandidates("群星", "Various Artists"); !reflect.DeepEqual(got, []string{"Various Artists"}) {
+		t.Fatalf("compilation placeholder candidates=%v", got)
 	}
 }
 

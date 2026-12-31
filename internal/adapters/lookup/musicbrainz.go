@@ -14,6 +14,8 @@ import (
 const (
 	defaultMusicBrainzBaseURL = "https://musicbrainz.org"
 	defaultMBMinInterval      = 1100 * time.Millisecond
+	defaultMBRetryBase        = 2 * time.Second
+	defaultMBMaxRetries       = 3
 	lookupUserAgent           = "MusicLib/0.1 (+https://github.com/Miro-san/musiclib)"
 )
 
@@ -23,6 +25,12 @@ var musicBrainzLimit = &rateLimiter{minInterval: defaultMBMinInterval}
 type MusicBrainzClient struct{ *sourceClient }
 
 func NewMusicBrainzClient(opts Options) (*MusicBrainzClient, error) {
+	if opts.RetryBase == 0 {
+		opts.RetryBase = defaultMBRetryBase
+	}
+	if opts.MaxRetries <= 0 {
+		opts.MaxRetries = defaultMBMaxRetries
+	}
 	c, err := newSource(opts, ProviderMusicBrainz, defaultMusicBrainzBaseURL, musicBrainzLimit)
 	if err != nil {
 		return nil, err

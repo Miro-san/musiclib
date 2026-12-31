@@ -16,6 +16,7 @@ type ArchiveTrack struct {
 	DiscNumber  int    `json:"disc_number"`
 	TrackNumber int    `json:"track_number"`
 	Title       string `json:"title"`
+	Artist      string `json:"artist,omitempty"`
 	Duration    string `json:"duration,omitempty"`
 }
 

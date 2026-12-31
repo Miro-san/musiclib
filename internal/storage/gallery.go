@@ -2485,6 +2485,41 @@ func (s *GalleryStore) ListTrackLyricTranslations(ctx context.Context, releaseID
 	return out, rows.Err()
 }
 
+// ListTrackLyricTranslationsForTrack returns stored translations for a single
+// track, optionally filtered case-insensitively by targetLang. Always returns
+// a non-nil slice.
+func (s *GalleryStore) ListTrackLyricTranslationsForTrack(ctx context.Context, releaseID string, discNumber, trackNumber int, targetLang string) ([]GalleryTrackLyricTranslationRow, error) {
+	releaseID = strings.TrimSpace(releaseID)
+	targetLang = strings.TrimSpace(targetLang)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, release_id, disc_number, track_number, target_lang, source_lang, plain_text, synced_lrc, provider, model, source_hash, updated_at
+		   FROM gallery_track_lyric_translations
+		  WHERE release_id = ?
+		    AND disc_number = ?
+		    AND track_number = ?
+		    AND (? = '' OR LOWER(target_lang) = LOWER(?))
+		  ORDER BY target_lang ASC, id ASC`,
+		releaseID, discNumber, trackNumber, targetLang, targetLang)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list gallery_track_lyric_translations for (%s d%d t%d): %w", releaseID, discNumber, trackNumber, err)
+	}
+	defer rows.Close()
+	out := []GalleryTrackLyricTranslationRow{}
+	for rows.Next() {
+		var r GalleryTrackLyricTranslationRow
+		var sourceLang, plain, synced, model sql.NullString
+		if err := rows.Scan(&r.ID, &r.ReleaseID, &r.DiscNumber, &r.TrackNumber, &r.TargetLang, &sourceLang, &plain, &synced, &r.Provider, &model, &r.SourceHash, &r.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("storage: scan gallery_track_lyric_translations: %w", err)
+		}
+		r.SourceLang = sourceLang.String
+		r.PlainText = plain.String
+		r.SyncedLRC = synced.String
+		r.Model = model.String
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ClearCachedTrackLyricTranslations deletes only non-manual cached translation
 // rows (provider <> 'manual'), preserving manual translations intact.
 func (s *GalleryStore) ClearCachedTrackLyricTranslations(ctx context.Context, releaseID string) (int64, error) {

@@ -431,18 +431,19 @@ func loadActiveReleaseWorkIDsTx(ctx context.Context, tx *sql.Tx) (map[string][]s
 // ActiveReleasePrimaryAsset pairs an active Core release with its primary local
 // asset directory and existing gallery metadata for batch offline sync.
 type ActiveReleasePrimaryAsset struct {
-	ReleaseID       string
-	Title           string
-	ReleaseYear     *int
-	ReleaseDateText string
-	PrimaryArtistID string
-	RootID          string
-	RelDir          string
-	FileSetID       string
-	Repertoire      string
-	TracklistJSON   string
-	ArchiveSource   string
-	HasLinkedWork   bool
+	ReleaseID         string
+	Title             string
+	ReleaseYear       *int
+	ReleaseDateText   string
+	PrimaryArtistID   string
+	PrimaryArtistName string
+	RootID            string
+	RelDir            string
+	FileSetID         string
+	Repertoire        string
+	TracklistJSON     string
+	ArchiveSource     string
+	HasLinkedWork     bool
 }
 
 // GallerySyncSnapshot holds the data needed by `musiclib gallery sync`, loaded
@@ -469,13 +470,8 @@ func (s *GalleryStore) LoadGallerySyncSnapshot(ctx context.Context, releaseID st
 
 	rows, err := tx.QueryContext(ctx, `
 		SELECT r.id, r.title, r.release_year, COALESCE(r.release_date_text, ''),
-		       COALESCE((
-		           SELECT ra.artist_id
-		             FROM release_artists ra
-		            WHERE ra.release_id = r.id
-		            ORDER BY CASE WHEN ra.role = 'main' THEN 0 ELSE 1 END, ra.position ASC, ra.artist_id ASC
-		            LIMIT 1
-		       ), ''),
+		       COALESCE(ra_main.artist_id, ''),
+		       COALESCE(NULLIF(trim(ra_main.credited_name), ''), ra_main.canonical_name, ''),
 		       sl.root_id, fs.rel_dir, fs.id,
 		       COALESCE(p.repertoire, ''), COALESCE(p.tracklist_json, ''), COALESCE(p.archive_source, ''),
 		       EXISTS (SELECT 1 FROM gallery_release_contents rc WHERE rc.release_id = r.id)
@@ -484,6 +480,15 @@ func (s *GalleryStore) LoadGallerySyncSnapshot(ctx context.Context, releaseID st
 		  JOIN asset_digital_copies c ON c.collection_item_id = ci.id
 		  JOIN asset_file_sets fs ON fs.digital_copy_id = c.id AND fs.role = 'primary'
 		  JOIN asset_storage_locations sl ON sl.id = fs.storage_location_id
+		  LEFT JOIN (
+		      SELECT ra.release_id, ra.artist_id, ra.credited_name, a.canonical_name,
+		             ROW_NUMBER() OVER (
+		                 PARTITION BY ra.release_id
+		                 ORDER BY CASE WHEN ra.role = 'main' THEN 0 ELSE 1 END, ra.position ASC, ra.artist_id ASC
+		             ) AS rn
+		        FROM release_artists ra
+		        LEFT JOIN artists a ON a.id = ra.artist_id
+		  ) ra_main ON ra_main.release_id = r.id AND ra_main.rn = 1
 		  LEFT JOIN gallery_release_profiles p ON p.release_id = r.id
 		 WHERE (? = '' OR r.id = ?)
 		 ORDER BY r.id ASC, fs.created_at ASC, fs.id ASC`, releaseID, releaseID)
@@ -496,7 +501,7 @@ func (s *GalleryStore) LoadGallerySyncSnapshot(ctx context.Context, releaseID st
 		var year sql.NullInt64
 		var hasLinked int
 		if err := rows.Scan(
-			&row.ReleaseID, &row.Title, &year, &row.ReleaseDateText, &row.PrimaryArtistID,
+			&row.ReleaseID, &row.Title, &year, &row.ReleaseDateText, &row.PrimaryArtistID, &row.PrimaryArtistName,
 			&row.RootID, &row.RelDir, &row.FileSetID,
 			&row.Repertoire, &row.TracklistJSON, &row.ArchiveSource, &hasLinked,
 		); err != nil {

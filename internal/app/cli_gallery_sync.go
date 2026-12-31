@@ -581,7 +581,7 @@ func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps
 					}
 					inputs = append(inputs, gallery.ParseLocalAudioTrackInput(af.relPath, probeRes))
 				}
-				built, tlJSON, berr := gallery.BuildLocalTracklist(inputs)
+				built, tlJSON, berr := gallery.BuildLocalTracklistWithAlbumArtist(inputs, rel.PrimaryArtistName)
 				if berr != nil {
 					rep.Warnings = append(rep.Warnings, fmt.Sprintf("build tracklist: %v", berr))
 				} else {

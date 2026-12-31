@@ -722,7 +722,8 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "track must be a positive integer", "")
 			return
 		}
-		row, err := gallerySvc.GetTrackLyrics(r.Context(), releaseID, disc, track)
+		lang := strings.TrimSpace(q.Get("lang"))
+		row, err := gallerySvc.GetTrackLyricsWithTranslations(r.Context(), releaseID, disc, track, lang)
 		if errors.Is(err, core.ErrNotFound) {
 			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "lyrics not found", "")
 			return

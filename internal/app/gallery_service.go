@@ -84,8 +84,30 @@ type PopTrackDTO struct {
 	DiscNumber  int    `json:"disc_number"`
 	TrackNumber int    `json:"track_number"`
 	Title       string `json:"title"`
+	Artist      string `json:"artist,omitempty"`
 	Duration    string `json:"duration,omitempty"`
 	HasLyrics   bool   `json:"has_lyrics"`
+}
+
+// PopTrackLyricTranslationDTO exposes one isolated lyric translation row with
+// a staleness indicator computed against the current original lyrics hash.
+type PopTrackLyricTranslationDTO struct {
+	TargetLang       string `json:"target_lang"`
+	SourceLang       string `json:"source_lang,omitempty"`
+	PlainText        string `json:"plain_text,omitempty"`
+	SyncedLRC        string `json:"synced_lrc,omitempty"`
+	Provider         string `json:"provider"`
+	Model            string `json:"model,omitempty"`
+	SourceHash       string `json:"source_hash"`
+	UpdatedAt        string `json:"updated_at"`
+	TranslationStale bool   `json:"translation_stale"`
+}
+
+// PopTrackLyricsResponse preserves every top-level GalleryTrackLyricsRow field
+// for backward compatibility and adds a non-nil translations slice.
+type PopTrackLyricsResponse struct {
+	storage.GalleryTrackLyricsRow
+	Translations []PopTrackLyricTranslationDTO `json:"translations"`
 }
 
 // PopAlbumReleaseDTO represents one Core release grouped under a PopAlbum.
@@ -944,6 +966,41 @@ func (s *GalleryService) GetTrackLyrics(ctx context.Context, releaseID string, d
 	return s.readStore.GetTrackLyrics(ctx, releaseID, disc, track)
 }
 
+// GetTrackLyricsWithTranslations returns the original lyrics row together with
+// its isolated translations (filtered case-insensitively when targetLang is
+// non-empty). Missing original lyrics returns core.ErrNotFound; missing
+// translations return an empty non-nil slice.
+func (s *GalleryService) GetTrackLyricsWithTranslations(ctx context.Context, releaseID string, disc, track int, targetLang string) (PopTrackLyricsResponse, error) {
+	row, err := s.GetTrackLyrics(ctx, releaseID, disc, track)
+	if err != nil {
+		return PopTrackLyricsResponse{}, err
+	}
+	trRows, err := s.readStore.ListTrackLyricTranslationsForTrack(ctx, row.ReleaseID, disc, track, strings.TrimSpace(targetLang))
+	if err != nil {
+		return PopTrackLyricsResponse{}, err
+	}
+	currentHash := gallery.ComputeLyricSourceHash(row.PlainText, row.SyncedLRC)
+	translations := make([]PopTrackLyricTranslationDTO, 0, len(trRows))
+	for _, tr := range trRows {
+		stale := strings.TrimSpace(tr.SourceHash) != "" && tr.SourceHash != currentHash
+		translations = append(translations, PopTrackLyricTranslationDTO{
+			TargetLang:       tr.TargetLang,
+			SourceLang:       tr.SourceLang,
+			PlainText:        tr.PlainText,
+			SyncedLRC:        tr.SyncedLRC,
+			Provider:         tr.Provider,
+			Model:            tr.Model,
+			SourceHash:       tr.SourceHash,
+			UpdatedAt:        tr.UpdatedAt,
+			TranslationStale: stale,
+		})
+	}
+	return PopTrackLyricsResponse{
+		GalleryTrackLyricsRow: row,
+		Translations:          translations,
+	}, nil
+}
+
 // GetCover fetches cover metadata by ID (returns core.ErrNotFound if absent).
 func (s *GalleryService) GetCover(ctx context.Context, coverID string) (storage.GalleryCoverRow, error) {
 	coverID = strings.TrimSpace(coverID)
@@ -1160,6 +1217,7 @@ func parseTracklistWithLyrics(raw string, lyricSet map[storage.GalleryLyricTrack
 		Number      int    `json:"number"`
 		Position    int    `json:"position"`
 		Title       string `json:"title"`
+		Artist      string `json:"artist"`
 		Duration    string `json:"duration"`
 	}
 	if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
@@ -1194,6 +1252,7 @@ func parseTracklistWithLyrics(raw string, lyricSet map[storage.GalleryLyricTrack
 			DiscNumber:  disc,
 			TrackNumber: track,
 			Title:       e.Title,
+			Artist:      strings.TrimSpace(e.Artist),
 			Duration:    e.Duration,
 			HasLyrics:   lyricSet[storage.GalleryLyricTrackKey{DiscNumber: disc, TrackNumber: track}],
 		})

@@ -133,7 +133,9 @@ func (c *sourceClient) request(ctx context.Context, endpoint string) ([]byte, er
 				if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
 					return nil, err
 				}
-				if resp.StatusCode == http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" {
+				if resp.StatusCode == http.StatusTooManyRequests ||
+					resp.StatusCode == http.StatusServiceUnavailable ||
+					resp.Header.Get("Retry-After") != "" {
 					c.limiter.coolDown(max(delay, retryAfter(resp.Header.Get("Retry-After"), c.now())))
 				}
 			}

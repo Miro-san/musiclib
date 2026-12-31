@@ -18,35 +18,38 @@ import (
 )
 
 type enrichBatchReleaseReport struct {
-	ReleaseID                string                  `json:"release_id"`
-	Title                    string                  `json:"title"`
-	Artist                   string                  `json:"artist,omitempty"`
-	Repertoire               string                  `json:"repertoire,omitempty"`
-	ArchiveAction            string                  `json:"archive_action"` // enriched | skipped_existing | skipped_no_external_id | needs_review | not_found | error | preview
-	ArchiveSource            string                  `json:"archive_source,omitempty"`
-	AutoMatchStatus          string                  `json:"auto_match_status,omitempty"`
-	AutoMatchCandidates      []lookup.AlbumCandidate `json:"auto_match_candidates,omitempty"`
-	TrackCount               int                     `json:"track_count"`
-	CreditCount              int                     `json:"credit_count"`
-	LyricsFetched            int                     `json:"lyrics_fetched"`
-	LyricsSkippedExisting    int                     `json:"lyrics_skipped_existing"`
-	LyricsSkippedClassic     int                     `json:"lyrics_skipped_classical"`
-	LyricsInstrumental       int                     `json:"lyrics_instrumental"`
-	LyricsNotFound           int                     `json:"lyrics_not_found"`
-	LyricsErrors             int                     `json:"lyrics_errors"`
-	TranslationsCreated      int                     `json:"translations_created"`
-	TranslationsSkippedZH    int                     `json:"translations_skipped_zh"`
-	TranslationsSkippedSame  int                     `json:"translations_skipped_unchanged"`
-	TranslationsSkippedMan   int                     `json:"translations_skipped_manual"`
-	TranslationsSkippedClass int                     `json:"translations_skipped_classical"`
-	TranslationsErrors       int                     `json:"translations_errors"`
-	Warnings                 []string                `json:"warnings,omitempty"`
-	Error                    string                  `json:"error,omitempty"`
+	ReleaseID                string                            `json:"release_id"`
+	Title                    string                            `json:"title"`
+	Artist                   string                            `json:"artist,omitempty"`
+	Repertoire               string                            `json:"repertoire,omitempty"`
+	ArchiveAction            string                            `json:"archive_action"` // enriched | skipped_existing | skipped_no_external_id | needs_review | not_found | error | preview
+	ArchiveSource            string                            `json:"archive_source,omitempty"`
+	AutoMatchStatus          string                            `json:"auto_match_status,omitempty"`
+	AutoMatchCandidates      []lookup.AlbumCandidate           `json:"auto_match_candidates,omitempty"`
+	TrackCount               int                               `json:"track_count"`
+	CreditCount              int                               `json:"credit_count"`
+	LyricsFetched            int                               `json:"lyrics_fetched"`
+	LyricsSkippedExisting    int                               `json:"lyrics_skipped_existing"`
+	LyricsSkippedClassic     int                               `json:"lyrics_skipped_classical"`
+	LyricsSkippedSuspicious  int                               `json:"lyrics_skipped_suspicious"`
+	LyricsInstrumental       int                               `json:"lyrics_instrumental"`
+	LyricsNotFound           int                               `json:"lyrics_not_found"`
+	LyricsErrors             int                               `json:"lyrics_errors"`
+	TranslationsCreated      int                               `json:"translations_created"`
+	TranslationsSkippedZH    int                               `json:"translations_skipped_zh"`
+	TranslationsSkippedSame  int                               `json:"translations_skipped_unchanged"`
+	TranslationsSkippedMan   int                               `json:"translations_skipped_manual"`
+	TranslationsSkippedClass int                               `json:"translations_skipped_classical"`
+	TranslationsErrors       int                               `json:"translations_errors"`
+	LyricWarnings            []gallery.LRCLIBValidationWarning `json:"lyric_warnings,omitempty"`
+	Warnings                 []string                          `json:"warnings,omitempty"`
+	Error                    string                            `json:"error,omitempty"`
 }
 
 type enrichBatchSummaryReport struct {
 	DryRun                   bool                       `json:"dry_run"`
 	WithLyrics               bool                       `json:"with_lyrics"`
+	StrictLRCLIB             bool                       `json:"strict_lrclib"`
 	TranslateLang            string                     `json:"translate_lang,omitempty"`
 	AutoMatch                bool                       `json:"auto_match"`
 	TotalReleases            int                        `json:"total_releases"`
@@ -59,6 +62,7 @@ type enrichBatchSummaryReport struct {
 	LyricsFetched            int                        `json:"lyrics_fetched"`
 	LyricsSkippedExisting    int                        `json:"lyrics_skipped_existing"`
 	LyricsSkippedClassic     int                        `json:"lyrics_skipped_classical"`
+	LyricsSkippedSuspicious  int                        `json:"lyrics_skipped_suspicious"`
 	LyricsInstrumental       int                        `json:"lyrics_instrumental"`
 	LyricsNotFound           int                        `json:"lyrics_not_found"`
 	LyricsErrors             int                        `json:"lyrics_errors"`
@@ -74,11 +78,12 @@ type enrichBatchSummaryReport struct {
 func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery enrich-batch", stderr)
 	var dbPath, releaseID, translateLang, discogsToken, cacheDir string
-	var withLyrics, includeClassical, autoMatch, offline, force, dryRun, asJSON bool
+	var withLyrics, strictLRCLIB, includeClassical, autoMatch, offline, force, dryRun, asJSON bool
 	var limit int
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&releaseID, "release", "", "optional single release ID to enrich")
 	fsFlags.BoolVar(&withLyrics, "with-lyrics", false, "fetch missing original-language lyrics from LRCLIB")
+	fsFlags.BoolVar(&strictLRCLIB, "strict-lrclib", false, "skip writing LRCLIB lyrics that trigger duration overflow or short-track warnings")
 	fsFlags.StringVar(&translateLang, "translate-lang", "", "optional target language for non-Chinese lyric translation (e.g. zh-Hans)")
 	fsFlags.BoolVar(&includeClassical, "include-classical", false, "include classical releases in lyrics/translation steps")
 	fsFlags.BoolVar(&autoMatch, "auto-match", false, "conservatively auto-match releases without external IDs (ambiguities marked needs_review)")
@@ -89,7 +94,7 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 	fsFlags.BoolVar(&force, "force", false, "re-fetch existing external archives, lrclib lyrics, and non-manual translations")
 	fsFlags.BoolVar(&dryRun, "dry-run", false, "preview changes read-only without writing to database")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery enrich-batch --db <db> [--release <id>] [--with-lyrics] [--translate-lang <lang>] [--include-classical] [--auto-match] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] [--limit <n>] [--force] [--dry-run] [--json]"
+	const usage = "用法: musiclib gallery enrich-batch --db <db> [--release <id>] [--with-lyrics] [--strict-lrclib] [--translate-lang <lang>] [--include-classical] [--auto-match] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] [--limit <n>] [--force] [--dry-run] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -213,6 +218,7 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 	summary := enrichBatchSummaryReport{
 		DryRun:        dryRun,
 		WithLyrics:    withLyrics,
+		StrictLRCLIB:  strictLRCLIB,
 		TranslateLang: translateLang,
 		AutoMatch:     autoMatch,
 		TotalReleases: len(snap.Releases),
@@ -356,6 +362,7 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 				summary.LyricsSkippedClassic++
 			} else {
 				tracks := parseArchiveTracksSafe(currentTracklistJSON)
+				trackTitles := make(map[storage.GalleryLyricTrackKey]string, len(tracks))
 				if len(tracks) == 0 {
 					rep.Warnings = append(rep.Warnings, "missing tracklist_json; skipped LRCLIB lyrics lookup")
 				}
@@ -368,6 +375,9 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 						continue
 					}
 					key := storage.GalleryLyricTrackKey{DiscNumber: disc, TrackNumber: tr.TrackNumber}
+					if tTitle := strings.TrimSpace(tr.Title); tTitle != "" {
+						trackTitles[key] = tTitle
+					}
 					if existing, ok := lyricsMap[key]; ok {
 						src := strings.ToLower(strings.TrimSpace(existing.Source))
 						if src == string(gallery.LyricsSourceManual) ||
@@ -379,12 +389,26 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 							continue
 						}
 					}
-					lrcRes, lerr := lrclibClient.LookupTrackLyrics(ctx, lookup.LRCLIBQuery{
-						Artist:      rel.PrimaryArtistName,
-						Track:       tr.Title,
-						Album:       rel.Title,
-						DurationSec: gallery.ParseTrackDurationSeconds(tr.Duration),
-					})
+					durSec := gallery.ParseTrackDurationSeconds(tr.Duration)
+					artistCandidates := gallery.ResolveLRCLIBArtistCandidates(tr.Artist, rel.PrimaryArtistName)
+					var (
+						lrcRes lookup.LRCLIBResult
+						lerr   error
+					)
+					for _, candArtist := range artistCandidates {
+						lrcRes, lerr = lrclibClient.LookupTrackLyrics(ctx, lookup.LRCLIBQuery{
+							Artist:      candArtist,
+							Track:       tr.Title,
+							Album:       rel.Title,
+							DurationSec: durSec,
+						})
+						if lerr != nil || lrcRes.Status != lookup.LRCLIBStatusNotFound {
+							break
+						}
+					}
+					if len(artistCandidates) == 0 {
+						lrcRes = lookup.LRCLIBResult{Status: lookup.LRCLIBStatusNotFound}
+					}
 					if lerr != nil {
 						rep.LyricsErrors++
 						summary.LyricsErrors++
@@ -411,6 +435,18 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 							rep.LyricsNotFound++
 							summary.LyricsNotFound++
 							continue
+						}
+						valWarns := gallery.ValidateLRCLIBLyrics(disc, tr.TrackNumber, tr.Title, durSec, plain, synced)
+						if len(valWarns) > 0 {
+							rep.LyricWarnings = append(rep.LyricWarnings, valWarns...)
+							for _, vw := range valWarns {
+								rep.Warnings = append(rep.Warnings, fmt.Sprintf("[%s] d%dt%d %q: %s", vw.Code, vw.DiscNumber, vw.TrackNumber, vw.TrackTitle, vw.Message))
+							}
+							if strictLRCLIB {
+								rep.LyricsSkippedSuspicious++
+								summary.LyricsSkippedSuspicious++
+								continue
+							}
 						}
 						if dryRun {
 							lyricsMap[key] = storage.GalleryTrackLyricsRow{
@@ -456,6 +492,31 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 						} else {
 							rep.LyricsSkippedExisting++
 							summary.LyricsSkippedExisting++
+						}
+					}
+				}
+				// Album-wide duplicate lyric body check across distinct tracks/titles.
+				if len(lyricsMap) >= 2 {
+					samples := make([]gallery.AlbumTrackLyricSample, 0, len(lyricsMap))
+					for _, k := range sortedLyricKeys(lyricsMap) {
+						row := lyricsMap[k]
+						title := strings.TrimSpace(row.TrackTitle)
+						if title == "" {
+							title = trackTitles[k]
+						}
+						samples = append(samples, gallery.AlbumTrackLyricSample{
+							DiscNumber:  k.DiscNumber,
+							TrackNumber: k.TrackNumber,
+							TrackTitle:  title,
+							PlainText:   row.PlainText,
+							SyncedLRC:   row.SyncedLRC,
+							Source:      row.Source,
+						})
+					}
+					if dupWarns := gallery.DetectAlbumLyricDuplicates(samples); len(dupWarns) > 0 {
+						rep.LyricWarnings = append(rep.LyricWarnings, dupWarns...)
+						for _, dw := range dupWarns {
+							rep.Warnings = append(rep.Warnings, fmt.Sprintf("[%s] d%dt%d %q: %s", dw.Code, dw.DiscNumber, dw.TrackNumber, dw.TrackTitle, dw.Message))
 						}
 					}
 				}
@@ -577,8 +638,8 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 	fmt.Fprintf(stdout, "  档案: enriched=%d, skipped_existing=%d, skipped_no_id=%d, needs_review=%d, failed=%d\n",
 		summary.ArchiveEnriched, summary.SkippedExistingArchive, summary.SkippedNoExternalID, summary.NeedsReview, summary.ArchiveFailed)
 	if withLyrics {
-		fmt.Fprintf(stdout, "  歌词(LRCLIB): fetched=%d, skipped_existing=%d, skipped_classical=%d, instrumental=%d, not_found=%d, errors=%d\n",
-			summary.LyricsFetched, summary.LyricsSkippedExisting, summary.LyricsSkippedClassic, summary.LyricsInstrumental, summary.LyricsNotFound, summary.LyricsErrors)
+		fmt.Fprintf(stdout, "  歌词(LRCLIB): fetched=%d, skipped_existing=%d, skipped_classical=%d, skipped_suspicious=%d, instrumental=%d, not_found=%d, errors=%d\n",
+			summary.LyricsFetched, summary.LyricsSkippedExisting, summary.LyricsSkippedClassic, summary.LyricsSkippedSuspicious, summary.LyricsInstrumental, summary.LyricsNotFound, summary.LyricsErrors)
 	}
 	if translateLang != "" {
 		fmt.Fprintf(stdout, "  译文(%s): created=%d, skipped_zh=%d, skipped_unchanged=%d, skipped_manual=%d, skipped_classical=%d, errors=%d\n",
