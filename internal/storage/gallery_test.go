@@ -1381,8 +1381,8 @@ func TestMigration006UpgradeFromV5WithBackup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = upgraded.Close() })
 
-	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 6 {
-		t.Fatalf("SchemaVersion = (%d, %v), want 6", sv, err)
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != LatestSchemaVersion {
+		t.Fatalf("SchemaVersion = (%d, %v), want %d", sv, err, LatestSchemaVersion)
 	}
 	entries := readDirNames(t, backupDir)
 	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v5-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
@@ -1507,5 +1507,179 @@ func TestTrackLyricTranslationUpsertManualProtectionAndSnapshot(t *testing.T) {
 	rem, err := store.ListTrackLyricTranslations(ctx, fixtureRelease1ID, "")
 	if err != nil || len(rem) != 1 || rem[0].Provider != "manual" {
 		t.Fatalf("remaining translations = (%+v, %v), want 1 manual", rem, err)
+	}
+}
+
+func TestMigration007UpgradeFromV6WithBackup(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v6.db")
+	v6FS := fstest.MapFS{}
+	for _, name := range []string{
+		"001_initial.sql",
+		"002_ledger_decisions.sql",
+		"003_core_k6.sql",
+		"004_asset_tables.sql",
+		"005_gallery_tables.sql",
+		"006_gallery_lyric_translations.sql",
+	} {
+		data, err := fs.ReadFile(EmbeddedMigrations(), name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		v6FS[name] = &fstest.MapFile{Data: data}
+	}
+
+	raw, err := openRaw(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openRaw v6: %v", err)
+	}
+	if err := Migrate(ctx, raw, v6FS); err != nil {
+		_ = raw.Close()
+		t.Fatalf("migrate v6: %v", err)
+	}
+	insertArtist(t, raw, fixtureArtistID, "Pop Artist")
+	insertRelease(t, raw, fixtureRelease1ID, "Pop Album", 2001)
+	mustExec(t, raw,
+		`INSERT INTO gallery_artist_profiles (artist_id, studio_total_override, bio_short, celebrated_studio_at, updated_at)
+		 VALUES (?, 10, 'bio', ?, ?)`, fixtureArtistID, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, raw,
+		`INSERT INTO gallery_works (id, kind, title, primary_artist_id, first_release_year, vinyl_available, created_at, updated_at)
+		 VALUES ('w-pop-v6', 'album', 'Pop Album', ?, 2001, 1, ?, ?)`, fixtureArtistID, fixtureTimestamp, fixtureTimestamp)
+	mustExec(t, raw,
+		`INSERT INTO gallery_release_profiles (release_id, repertoire, liner_notes, created_at, updated_at)
+		 VALUES (?, 'pop', 'notes', ?, ?)`, fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close v6: %v", err)
+	}
+
+	backupDir := makeBackupDir(t, dbPath)
+	upgraded, err := OpenWithBackup(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenWithBackup v6->v7: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+
+	if sv, err := SchemaVersion(ctx, upgraded); err != nil || sv != 7 {
+		t.Fatalf("SchemaVersion = (%d, %v), want 7", sv, err)
+	}
+	entries := readDirNames(t, backupDir)
+	if len(entries) != 1 || !regexp.MustCompile(`^musiclib-v6-\d{8}T\d{6}Z\.db$`).MatchString(entries[0]) {
+		t.Fatalf("expected one pre-migration v6 backup, got %v", entries)
+	}
+	if got := queryInt(t, upgraded, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_gallery_works_kind_artist'`); got != 1 {
+		t.Fatalf("expected ix_gallery_works_kind_artist index, got count=%d", got)
+	}
+	if got := tableNames(t, upgraded); !reflect.DeepEqual(got, expectedTables) {
+		t.Fatalf("tables = %v, want %v", got, expectedTables)
+	}
+	// Existing Pop rows preserved intact with defaults on new columns.
+	if got := queryString(t, upgraded, `SELECT bio_short FROM gallery_artist_profiles WHERE artist_id = ?`, fixtureArtistID); got != "bio" {
+		t.Fatalf("bio_short lost: %q", got)
+	}
+	if got := queryInt(t, upgraded, `SELECT is_box_set FROM gallery_release_profiles WHERE release_id = ?`, fixtureRelease1ID); got != 0 {
+		t.Fatalf("default is_box_set = %d, want 0", got)
+	}
+	if got := queryString(t, upgraded, `SELECT title FROM gallery_works WHERE id = 'w-pop-v6'`); got != "Pop Album" {
+		t.Fatalf("existing work lost: %q", got)
+	}
+}
+
+func TestMigration007ConstraintsAndCRUD(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertArtist(t, db, fixtureArtistID, "Johann Sebastian Bach")
+	insertRelease(t, db, fixtureRelease1ID, "Goldberg Box", 2015)
+
+	// Negative CHECK constraint tests.
+	mustFailExec(t, db, "CHECK constraint failed",
+		`INSERT INTO gallery_artist_profiles (artist_id, era, updated_at) VALUES (?, 'medieval', ?)`,
+		fixtureArtistID, fixtureTimestamp)
+	mustFailExec(t, db, "CHECK constraint failed",
+		`INSERT INTO gallery_release_profiles (release_id, repertoire, is_box_set, created_at, updated_at) VALUES (?, 'classical', 2, ?, ?)`,
+		fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+	mustFailExec(t, db, "CHECK constraint failed",
+		`INSERT INTO gallery_release_profiles (release_id, repertoire, is_box_set, disc_count, created_at, updated_at) VALUES (?, 'classical', 1, 0, ?, ?)`,
+		fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
+
+	// Populate Pop fields first, then verify classical patch preserves them.
+	store := NewGalleryStore(db)
+	override := 12
+	if _, err := store.UpsertArtistProfile(ctx, GalleryArtistProfileRow{
+		ArtistID:            fixtureArtistID,
+		StudioTotalOverride: &override,
+		BioShort:            "Original bio",
+		CelebratedStudioAt:  fixtureTimestamp,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	era := "baroque"
+	birth, death := 1685, 1750
+	prof, err := store.UpsertArtistClassicalProfile(ctx, GalleryArtistClassicalPatch{
+		ArtistID:  fixtureArtistID,
+		Era:       &era,
+		BirthYear: &birth,
+		DeathYear: &death,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prof.Era != "baroque" || prof.BirthYear == nil || *prof.BirthYear != 1685 || prof.DeathYear == nil || *prof.DeathYear != 1750 {
+		t.Fatalf("unexpected classical artist profile: %+v", prof)
+	}
+	if prof.StudioTotalOverride == nil || *prof.StudioTotalOverride != 12 || prof.BioShort != "Original bio" || prof.CelebratedStudioAt != fixtureTimestamp {
+		t.Fatalf("Pop artist profile fields were clobbered: %+v", prof)
+	}
+
+	// Work & recording round-trip with new v7 columns.
+	work, err := store.UpsertWork(ctx, GalleryWorkRow{
+		ID:                  "w-bwv988",
+		Kind:                "composition",
+		Title:               "哥德堡变奏曲",
+		OriginalTitle:       "Goldberg-Variationen",
+		Nickname:            "哥德堡",
+		CompositionYearText: "1741",
+		PrimaryArtistID:     fixtureArtistID,
+		CatalogueSystem:     "BWV",
+		CatalogueNumber:     "988",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if work.OriginalTitle != "Goldberg-Variationen" || work.Nickname != "哥德堡" || work.CompositionYearText != "1741" {
+		t.Fatalf("unexpected work v7 fields: %+v", work)
+	}
+	rec, err := store.UpsertRecording(ctx, GalleryRecordingRow{
+		ID:                "rec-1",
+		WorkID:            work.ID,
+		RecordingDateText: "1981-04/05",
+		PersonalNote:      "二次录音",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.RecordingDateText != "1981-04/05" || rec.PersonalNote != "二次录音" {
+		t.Fatalf("unexpected recording v7 fields: %+v", rec)
+	}
+
+	// Release profile cache preservation across UpsertReleaseClassicalProfile.
+	notes := "Existing liner notes"
+	src := "musicbrainz"
+	if _, err := store.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:     fixtureRelease1ID,
+		LinerNotes:    &notes,
+		ArchiveSource: &src,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	discs := 10
+	rp, err := store.UpsertReleaseClassicalProfile(ctx, fixtureRelease1ID, "classical", true, &discs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rp.Repertoire != "classical" || !rp.IsBoxSet || rp.DiscCount == nil || *rp.DiscCount != 10 {
+		t.Fatalf("unexpected classical release profile: %+v", rp)
+	}
+	if rp.LinerNotes != "Existing liner notes" || rp.ArchiveSource != "musicbrainz" {
+		t.Fatalf("archive cache fields were clobbered: %+v", rp)
 	}
 }

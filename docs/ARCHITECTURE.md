@@ -6,7 +6,7 @@
 
 - Go 模块化单体，SQLite 唯一账本，`CGO_ENABLED=0`，部署 Linux NAS（amd64 / arm64）。
 - 不做微服务、不做运行时插件框架；分支是同一模块中编译期接入的 Go 包。
-- 默认只用标准库；第三方依赖需批准（当前已批准：`modernc.org/sqlite`、`golang.org/x/sys` 直接依赖、`golang.org/x/text` 仅用于 NFC 规范化，全部纯 Go 零 CGo）。
+- 默认只用标准库；第三方依赖需批准（当前已批准：`modernc.org/sqlite`、`golang.org/x/sys` 直接依赖、`golang.org/x/text` 仅用于 NFC 规范化、`gopkg.in/yaml.v3` 仅用于古典馆本地种子 YAML 导入，全部纯 Go 零 CGo）。
 
 ```mermaid
 flowchart TD
@@ -45,7 +45,7 @@ flowchart TD
 
 ## 3. 数据与迁移
 
-- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql` + `004_asset_tables.sql` + `005_gallery_tables.sql`（**v5**：27 表、32 显式索引、25 触发器；`gallery_*` 含流行/古典三层模型 `Work → Recording → Release`）。
+- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql` + `004_asset_tables.sql` + `005_gallery_tables.sql` + `006_gallery_lyric_translations.sql` + `007_classical_gallery.sql`（**v7**：28 表、34 显式索引、25 触发器；`gallery_*` 扩展古典馆 P1–P3 字段且不改动内核表）。
 - 迁移 forward-only：按序、单事务、SHA-256 checksum、迁移前备份；无自动 DOWN；未知提交结果 fail-closed。撤销迁移用迁移前备份恢复（需人工批准）或前向补偿迁移。
 - 迁移文件命名：内核 `NNN_<描述>.sql`；分支 `NNN_<分支>_<描述>.sql`，分支表名带分支前缀。
 - 跨分支只读依赖（现状）：内核表（`001`～`003`）不引用任何分支表，移除 B3 Gallery 不影响内核 / B1 / B2；但 `gallery sync`（`internal/storage/gallery_batch.go`）与 `export-catalog`（`internal/storage/catalog.go`）当前对 B2 的 `asset_*` 表存在只读 `JOIN` / `LEFT JOIN`（仅在单独移除 B2 表时需同步调整这两处查询）。

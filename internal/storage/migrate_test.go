@@ -32,8 +32,8 @@ func TestMigrationLifecycle(t *testing.T) {
 			t.Fatalf("trigger count = %d, want 25", triggerCount)
 		}
 		indexCount := queryInt(t, db, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'`)
-		if indexCount != 33 {
-			t.Fatalf("index count = %d, want 33", indexCount)
+		if indexCount != 34 {
+			t.Fatalf("index count = %d, want 34", indexCount)
 		}
 
 		content, err := fs.ReadFile(EmbeddedMigrations(), "001_initial.sql")
