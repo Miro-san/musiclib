@@ -2,6 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiMeta, DataSourceMode } from "../../types/collection";
 import "../../styles/pc-tokens.css";
 import "../../styles/pc-gallery.css";
+import "../../styles/classical-hall.css";
+import { ClassicalHallApp } from "../../classical/ClassicalHallApp.tsx";
+import {
+  registerClassicalCmdkSections,
+  type ClassicalCmdkContext,
+} from "../../classical/classicalCmdk.ts";
+import { createMockClassicalDataSource } from "../../classical/classicalDataSource.ts";
+import {
+  resolveClassicalVisual,
+  type ClassicalDatasetMode,
+  type ClassicalGoldbergScale,
+  type ClassicalVisualMode,
+} from "../../classical/classicalModel.ts";
 import { GalleryShell } from "./GalleryShell.tsx";
 import { recentAlbumIds as getRecentAlbumIds, rememberPcView } from "./adapter/pcRecentViews.ts";
 import { loadPcRecordAlbums } from "./adapter/pcRecordAdapter.ts";
@@ -50,7 +63,8 @@ const THEME_BG: Record<PcThemePreset, string> = {
   "warm-charcoal": "#1C1B1A",
 };
 
-const CLASSICAL_BG = "#F4EFE4";
+const CLASSICAL_BG_DAY = "#F4EFE4";
+const CLASSICAL_BG_NIGHT = "#1A1815";
 
 export type PcGalleryAppProps = {
   dataSource: DataSourceMode;
@@ -91,6 +105,21 @@ export default function PcGalleryApp({
   onDataSourceChange,
 }: PcGalleryAppProps) {
   const [themePreset, setThemePreset] = useState<PcThemePreset>("purple-ink");
+  const [classicalVisualMode, setClassicalVisualMode] =
+    useState<ClassicalVisualMode>("auto");
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false
+  );
+  const [classicalScale, setClassicalScale] =
+    useState<ClassicalGoldbergScale>(2);
+  const [classicalDataset, setClassicalDataset] =
+    useState<ClassicalDatasetMode>("full");
+  const [curtainClass, setCurtainClass] = useState<string>("");
+  const [curtainActive, setCurtainActive] = useState(false);
+  const classicalHighlightNonceRef = useRef(1);
+  const curtainTimerRef = useRef<number | null>(null);
   const [syntheticTier, setSyntheticTier] =
     useState<PcSyntheticTier>("visual-12");
   const [albums, setAlbums] = useState<PcRecordAlbum[]>([]);
@@ -126,7 +155,47 @@ export default function PcGalleryApp({
   const initialDetailRevealDoneRef = useRef(false);
   const flipSnapshotRef = useRef<Map<string, DOMRect>>(new Map());
   const flightSeqRef = useRef(1);
-  const cmdkRegistry = useMemo(() => createDefaultRecordCmdkRegistry(), []);
+  const cmdkRegistry = useMemo(() => {
+    const reg = createDefaultRecordCmdkRegistry();
+    registerClassicalCmdkSections(reg);
+    return reg;
+  }, []);
+
+  const classicalVisual = resolveClassicalVisual(
+    classicalVisualMode,
+    systemPrefersDark
+  );
+
+  const classicalDataSource = useMemo(
+    () =>
+      createMockClassicalDataSource({
+        dataset: classicalDataset,
+        scale: classicalScale,
+      }),
+    [classicalDataset, classicalScale]
+  );
+
+  const classicalSearchIndex = useMemo(
+    () => classicalDataSource.getSearchIndex(),
+    [classicalDataSource]
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemPrefersDark(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (curtainTimerRef.current !== null) {
+        window.clearTimeout(curtainTimerRef.current);
+      }
+    };
+  }, []);
 
   const pushRecentAlbum = useCallback((albumId: string) => {
     if (dataSource === "live") rememberPcView(albumId);
@@ -216,11 +285,21 @@ export default function PcGalleryApp({
     getCurrentSnapshot: () => {
       const route = stateRef.current.route;
       const defaultLabel =
-        route.type === "wall"
-          ? "唱片墙"
-          : route.type === "artist" || route.type === "label"
-            ? route.name
-            : albums.find((a) => a.id === route.albumId)?.title ?? "详情";
+        stateRef.current.hall === "classical"
+          ? route.type === "classical-composer"
+            ? classicalDataSource.getComposerWorks(route.artistId)?.composer
+                .display_name ?? "作曲家"
+            : route.type === "classical-work"
+              ? classicalDataSource.getWorkDetail(route.workId)?.work.title ??
+                "作品"
+              : "古典馆"
+          : route.type === "wall"
+            ? "唱片墙"
+            : route.type === "artist" || route.type === "label"
+              ? route.name
+              : route.type === "detail"
+                ? albums.find((a) => a.id === route.albumId)?.title ?? "详情"
+                : "古典馆";
       return {
         label: defaultLabel,
         scrollY: typeof window !== "undefined" ? window.scrollY : 0,
@@ -229,15 +308,17 @@ export default function PcGalleryApp({
         sort,
         filters,
         preFilterSnapshot: preFilterRef.current,
-        focusSelector: selectedAlbumId
-          ? `.pc-card-select[data-album-id="${CSS.escape(selectedAlbumId)}"]`
-          : null,
+        focusSelector:
+          stateRef.current.hall === "record" && selectedAlbumId
+            ? `.pc-card-select[data-album-id="${CSS.escape(selectedAlbumId)}"]`
+            : null,
       };
     },
     onRestoreEntry: handleRestoreEntry,
   });
 
-  const stateRef = useRef({ route: history.route });
+  const stateRef = useRef({ hall: history.hall, route: history.route });
+  stateRef.current.hall = history.hall;
   stateRef.current.route = history.route;
 
   // Deterministic post-commit scroll & focus restoration after popstate / back.
@@ -319,7 +400,11 @@ export default function PcGalleryApp({
     const prevMeta = metaTheme?.getAttribute("content") ?? null;
 
     const activeBg =
-      history.hall === "classical" ? CLASSICAL_BG : THEME_BG[themePreset];
+      history.hall === "classical"
+        ? classicalVisual === "A-night"
+          ? CLASSICAL_BG_NIGHT
+          : CLASSICAL_BG_DAY
+        : THEME_BG[themePreset];
     html.style.backgroundColor = activeBg;
     if (metaTheme) {
       metaTheme.setAttribute("content", activeBg);
@@ -331,7 +416,7 @@ export default function PcGalleryApp({
         metaTheme.setAttribute("content", prevMeta);
       }
     };
-  }, [history.hall, themePreset]);
+  }, [history.hall, themePreset, classicalVisual]);
 
   useEffect(() => {
     let cancelled = false;
@@ -455,12 +540,26 @@ export default function PcGalleryApp({
   );
 
   const currentRouteLabel = useCallback(() => {
-    if (history.hall === "classical") return "古典馆";
     const r = history.route;
+    if (history.hall === "classical") {
+      if (r.type === "classical-composer") {
+        return (
+          classicalDataSource.getComposerWorks(r.artistId)?.composer
+            .display_name ?? "作曲家"
+        );
+      }
+      if (r.type === "classical-work") {
+        return classicalDataSource.getWorkDetail(r.workId)?.work.title ?? "作品";
+      }
+      return "古典馆";
+    }
     if (r.type === "wall") return "唱片墙";
     if (r.type === "artist" || r.type === "label") return r.name;
-    return albums.find((a) => a.id === r.albumId)?.title ?? "详情";
-  }, [history.hall, history.route, albums]);
+    if (r.type === "detail") {
+      return albums.find((a) => a.id === r.albumId)?.title ?? "详情";
+    }
+    return "古典馆";
+  }, [history.hall, history.route, albums, classicalDataSource]);
 
   const handleOpenDetailOverlay = useCallback(
     (
@@ -681,17 +780,75 @@ export default function PcGalleryApp({
       if (nextHall === history.hall) return;
       setDetailOverlay(null);
       setActiveFlight(null);
-      const fromLabel =
-        history.hall === "record"
-          ? history.route.type === "wall"
-            ? "唱片墙"
-            : history.route.type === "artist" || history.route.type === "label"
-              ? history.route.name
-              : "唱片馆"
-          : "古典馆";
-      history.navigate(nextHall, { type: "wall" }, fromLabel);
+      const fromLabel = currentRouteLabel();
+      const targetClass =
+        nextHall === "record" ? "to-record" : `to-${classicalVisual}`;
+      setCurtainClass(targetClass);
+      if (curtainTimerRef.current !== null) {
+        window.clearTimeout(curtainTimerRef.current);
+      }
+      window.requestAnimationFrame(() => {
+        setCurtainActive(true);
+        curtainTimerRef.current = window.setTimeout(() => {
+          history.navigate(nextHall, { type: "wall" }, fromLabel);
+          window.requestAnimationFrame(() => setCurtainActive(false));
+        }, 180);
+      });
     },
-    [history]
+    [history, currentRouteLabel, classicalVisual]
+  );
+
+  const handleClassicalOpenComposer = useCallback(
+    (artistId: string, focusSelector?: string) => {
+      setCmdkOpen(false);
+      history.navigate(
+        "classical",
+        { type: "classical-composer", artistId },
+        { label: currentRouteLabel(), focusSelector }
+      );
+    },
+    [history, currentRouteLabel]
+  );
+
+  const handleClassicalOpenWork = useCallback(
+    (
+      workId: string,
+      options?: {
+        focusSelector?: string;
+        expandRecordingId?: string;
+        highlightReleaseId?: string;
+      }
+    ) => {
+      setCmdkOpen(false);
+      const nonce = options?.highlightReleaseId
+        ? classicalHighlightNonceRef.current++
+        : undefined;
+      history.navigate(
+        "classical",
+        {
+          type: "classical-work",
+          workId,
+          expandRecordingId: options?.expandRecordingId,
+          highlightReleaseId: options?.highlightReleaseId,
+          highlightNonce: nonce,
+        },
+        { label: currentRouteLabel(), focusSelector: options?.focusSelector }
+      );
+    },
+    [history, currentRouteLabel]
+  );
+
+  const classicalCmdkContext = useMemo<ClassicalCmdkContext>(
+    () => ({
+      searchIndex: classicalSearchIndex,
+      onOpenWork: (workId, opts) => handleClassicalOpenWork(workId, opts),
+      onOpenComposer: (artistId) => handleClassicalOpenComposer(artistId),
+    }),
+    [
+      classicalSearchIndex,
+      handleClassicalOpenWork,
+      handleClassicalOpenComposer,
+    ]
   );
 
   const handleOpenDetailFromWall = useCallback(
@@ -959,6 +1116,56 @@ export default function PcGalleryApp({
       onHallChange={handleHallChange}
       onOpenCmdk={ready ? () => setCmdkOpen(true) : undefined}
       wallHeader={wallHeader}
+      classicalVisual={classicalVisual}
+      classicalVisualMode={classicalVisualMode}
+      onClassicalVisualModeChange={setClassicalVisualMode}
+      classicalScale={classicalScale}
+      onClassicalScaleChange={(next) => {
+        setClassicalScale(next);
+        if (history.hall === "classical" && history.route.type !== "classical-work") {
+          history.navigate("classical", { type: "classical-work", workId: "w-bwv988" }, { label: currentRouteLabel() });
+        }
+      }}
+      classicalDataset={classicalDataset}
+      onClassicalDatasetChange={(next) => {
+        setClassicalDataset(next);
+        if (history.hall === "classical" && history.route.type !== "wall") {
+          history.navigate("classical", { type: "wall" }, { label: currentRouteLabel() });
+        }
+      }}
+      hallCurtain={
+        <div
+          className={`ch-hall-curtain ${curtainClass}${curtainActive ? " is-active" : ""}`}
+          aria-hidden="true"
+        />
+      }
+      classicalStage={
+        <ClassicalHallApp
+          route={history.route}
+          dataSource={classicalDataSource}
+          onOpenComposer={handleClassicalOpenComposer}
+          onOpenWork={handleClassicalOpenWork}
+        />
+      }
+      globalOverlays={
+        <PcCmdkPalette
+          open={ready && cmdkOpen}
+          hall={history.hall}
+          albums={albums}
+          recentAlbumIds={recentAlbumIds}
+          filters={filters}
+          registry={cmdkRegistry}
+          classical={classicalCmdkContext}
+          onClose={() => setCmdkOpen(false)}
+          onOpenAlbum={handleCmdkOpenAlbum}
+          onOpenCopy={handleCmdkOpenCopy}
+          onOpenArtist={handleCmdkOpenArtist}
+          onApplyScopeFilters={handleCmdkApplyScopeFilters}
+          onToggleMedia={handleToggleMedia}
+          onClearDecade={() => handleSelectDecade(null)}
+          onClearFilters={handleClearFilters}
+        />
+      }
     >
       {loading ? (
         <p className="pc-meta-mono" aria-live="polite">
@@ -1023,23 +1230,6 @@ export default function PcGalleryApp({
         onClose={handleCloseDetailOverlay}
         onOpenArtist={handleOpenArtistFromDetail}
         onOpenLabel={handleOpenLabelFromDetail}
-      />
-
-      <PcCmdkPalette
-        open={ready && cmdkOpen}
-        hall={history.hall}
-        albums={albums}
-        recentAlbumIds={recentAlbumIds}
-        filters={filters}
-        registry={cmdkRegistry}
-        onClose={() => setCmdkOpen(false)}
-        onOpenAlbum={handleCmdkOpenAlbum}
-        onOpenCopy={handleCmdkOpenCopy}
-        onOpenArtist={handleCmdkOpenArtist}
-        onApplyScopeFilters={handleCmdkApplyScopeFilters}
-        onToggleMedia={handleToggleMedia}
-        onClearDecade={() => handleSelectDecade(null)}
-        onClearFilters={handleClearFilters}
       />
     </GalleryShell>
   );

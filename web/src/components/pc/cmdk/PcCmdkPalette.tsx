@@ -19,6 +19,7 @@ import {
   type CmdkSectionRegistry,
   type RecordCmdkContext,
 } from "./sectionRegistry.ts";
+import type { ClassicalCmdkContext } from "../../../classical/classicalCmdk.ts";
 
 export type PcCmdkPaletteProps = {
   open: boolean;
@@ -27,6 +28,7 @@ export type PcCmdkPaletteProps = {
   recentAlbumIds: string[];
   filters: PcScopeFilters;
   registry: CmdkSectionRegistry<RecordCmdkContext>;
+  classical?: ClassicalCmdkContext;
   onClose: () => void;
   onOpenAlbum: (album: PcRecordAlbum) => void;
   onOpenCopy: (
@@ -92,6 +94,7 @@ export function PcCmdkPalette({
   recentAlbumIds,
   filters,
   registry,
+  classical,
   onClose,
   onOpenAlbum,
   onOpenCopy,
@@ -139,16 +142,56 @@ export function PcCmdkPalette({
     return picked;
   }, [albums, recentAlbumIds]);
 
+  const isClassical = hall === "classical";
   const parsedScope = useMemo(
-    () => (trimmedQuery ? parseCmdkScopeQuery(trimmedQuery, albums) : null),
-    [trimmedQuery, albums]
+    () =>
+      !isClassical && trimmedQuery
+        ? parseCmdkScopeQuery(trimmedQuery, albums)
+        : null,
+    [isClassical, trimmedQuery, albums]
   );
+
+  const classicalQuickItems = useMemo(() => {
+    if (!isClassical || !classical) return [];
+    const works = classical.searchIndex.works
+      .filter((w) => w.work_id === "w-bwv988" || w.work_id === "w-op125")
+      .map((w) => ({
+        id: `quick-work-${w.work_id}`,
+        title: w.nickname ? `${w.title}「${w.nickname}」` : w.title,
+        subtitle: [
+          w.composer_display_name,
+          [w.catalogue_system, w.catalogue_number].filter(Boolean).join(" "),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        actionLabel: "打开作品 ↵",
+        onSelect: () => classical.onOpenWork(w.work_id),
+      }));
+    const ml5060 = classical.searchIndex.releases.find(
+      (r) => r.catalog_number === "ML 5060"
+    );
+    if (ml5060) {
+      works.push({
+        id: `quick-rel-${ml5060.release_id}`,
+        title: `${ml5060.label ?? ""} ${ml5060.catalog_number}`.trim(),
+        subtitle: ml5060.title,
+        actionLabel: "定位发行 ↵",
+        onSelect: () =>
+          classical.onOpenWork(ml5060.work_id, {
+            expandRecordingId: ml5060.recording_id,
+            highlightReleaseId: ml5060.release_id,
+          }),
+      });
+    }
+    return works;
+  }, [isClassical, classical]);
 
   const sections = useMemo(() => {
     if (!trimmedQuery) return [];
     const ctx: RecordCmdkContext = {
       albums,
       activeScope: parsedScope,
+      classical,
       onOpenAlbum,
       onOpenCopy,
       onOpenArtist,
@@ -160,6 +203,7 @@ export function PcCmdkPalette({
     trimmedQuery,
     albums,
     parsedScope,
+    classical,
     expandedGroups,
     onOpenAlbum,
     onOpenCopy,
@@ -176,11 +220,17 @@ export function PcCmdkPalette({
     };
 
     if (!trimmedQuery) {
-      if (hasFilters) {
-        add("scope-clear-empty", "清除筛选 ↵");
-      }
-      for (const album of recentAlbums) {
-        add(`recent-${album.id}`, "打开专辑 ↵");
+      if (isClassical) {
+        for (const item of classicalQuickItems) {
+          add(`item-${item.id}`, item.actionLabel);
+        }
+      } else {
+        if (hasFilters) {
+          add("scope-clear-empty", "清除筛选 ↵");
+        }
+        for (const album of recentAlbums) {
+          add(`recent-${album.id}`, "打开专辑 ↵");
+        }
       }
     } else {
       if (parsedScope) {
@@ -197,7 +247,7 @@ export function PcCmdkPalette({
     }
 
     return { orderedValues: values, actionLabelMap: labels };
-  }, [trimmedQuery, hasFilters, recentAlbums, parsedScope, sections]);
+  }, [isClassical, classicalQuickItems, trimmedQuery, hasFilters, recentAlbums, parsedScope, sections]);
 
   // Keep active item valid and always pre-select item 0 on open / query change.
   useEffect(() => {
@@ -266,7 +316,11 @@ export function PcCmdkPalette({
             <Command.Input
               ref={inputRef}
               className="pc-cmdk-input"
-              placeholder="搜索专辑、艺人、目录号…"
+              placeholder={
+                isClassical
+                  ? "搜索作品、作曲家、演奏者、目录号（BWV 988 / 贝九 / ML 5060）…"
+                  : "搜索专辑、艺人、目录号…"
+              }
               value={query}
               onValueChange={(next) => {
                 setQuery(next);
@@ -298,6 +352,7 @@ export function PcCmdkPalette({
             />
           </div>
 
+          {!isClassical && (
           <div
             className="pc-cmdk-scope-bar"
             role="group"
@@ -354,9 +409,46 @@ export function PcCmdkPalette({
               </button>
             )}
           </div>
+          )}
 
           <Command.List ref={listRef} className="pc-cmdk-results" label="搜索结果">
             {!trimmedQuery ? (
+              isClassical ? (
+                classicalQuickItems.length === 0 ? (
+                  <div className="pc-cmdk-empty">
+                    输入作品名、作曲家、演奏者、目录号或手记关键词
+                  </div>
+                ) : (
+                  <Command.Group
+                    heading={
+                      <div className="pc-cmdk-group-head">
+                        <span>古典馆快速直达</span>
+                        <span>{classicalQuickItems.length} 条</span>
+                      </div>
+                    }
+                  >
+                    {classicalQuickItems.map((item) => (
+                      <Command.Item
+                        key={item.id}
+                        value={`item-${item.id}`}
+                        className="pc-cmdk-item"
+                        onSelect={item.onSelect}
+                      >
+                        <div className="pc-cmdk-item-left">
+                          <div className="pc-cmdk-item-text">
+                            <span className="pc-cmdk-item-title">
+                              {item.title}
+                            </span>
+                            <span className="pc-cmdk-item-sub">
+                              {item.subtitle}
+                            </span>
+                          </div>
+                        </div>
+                      </Command.Item>
+                    ))}
+                  </Command.Group>
+                )
+              ) : (
               <>
                 {hasFilters && (
                   <Command.Group heading="范围">
@@ -426,6 +518,7 @@ export function PcCmdkPalette({
                   </Command.Group>
                 )}
               </>
+              )
             ) : (
               <>
                 {parsedScope && (
@@ -484,13 +577,14 @@ export function PcCmdkPalette({
                         onSelect={item.onSelect}
                       >
                         <div className="pc-cmdk-item-left">
-                          {section.id !== "record-notes" && (
-                            <CmdkThumb
-                              coverUrl={item.coverUrl}
-                              placeholderTone={item.placeholderTone}
-                              title={item.title}
-                            />
-                          )}
+                          {section.id !== "record-notes" &&
+                            !section.id.startsWith("classical-") && (
+                              <CmdkThumb
+                                coverUrl={item.coverUrl}
+                                placeholderTone={item.placeholderTone}
+                                title={item.title}
+                              />
+                            )}
                           <div className="pc-cmdk-item-text">
                             <span className="pc-cmdk-item-title">
                               {item.title}
@@ -531,7 +625,9 @@ export function PcCmdkPalette({
 
                 {orderedValues.length === 0 && (
                   <div className="pc-cmdk-empty">
-                    未找到与「{trimmedQuery}」匹配的专辑、艺人、目录号或手记
+                    {isClassical
+                      ? `未找到与「${trimmedQuery}」匹配的古典作品、作曲家、演奏者、目录号或手记`
+                      : `未找到与「${trimmedQuery}」匹配的专辑、艺人、目录号或手记`}
                   </div>
                 )}
               </>

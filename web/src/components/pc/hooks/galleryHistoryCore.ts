@@ -123,6 +123,13 @@ export function serializePcQuery(hall: GalleryHall, route: PcViewRoute): string 
   const params = new URLSearchParams();
   if (hall === "classical") {
     params.set("hall", "classical");
+    if (route.type === "classical-composer") {
+      params.set("view", "composer");
+      params.set("artist", route.artistId);
+    } else if (route.type === "classical-work") {
+      params.set("view", "work");
+      params.set("work", route.workId);
+    }
     const s = params.toString();
     return s ? `?${s}` : "";
   }
@@ -152,6 +159,24 @@ export function parsePcQuery(search: string): {
   const params = new URLSearchParams(raw);
   const hallParam = params.get("hall");
   if (hallParam === "classical") {
+    const view = params.get("view");
+    if (view === "composer") {
+      const artistId = params.get("artist") || "";
+      if (artistId) {
+        return {
+          hall: "classical",
+          route: { type: "classical-composer", artistId },
+        };
+      }
+    } else if (view === "work") {
+      const workId = params.get("work") || "";
+      if (workId) {
+        return {
+          hall: "classical",
+          route: { type: "classical-work", workId },
+        };
+      }
+    }
     return { hall: "classical", route: { type: "wall" } };
   }
 
