@@ -392,6 +392,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	if opts.Now != nil {
 		gallerySvc.SetClock(opts.Now)
 	}
+	classicalSvc := NewClassicalService(ledger.db, ledger, assets)
 
 	mux := http.NewServeMux()
 
@@ -819,6 +820,75 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(data)
 		}
+	})
+
+	// --- Classical Hall read-only endpoints ---
+
+	mux.HandleFunc("/api/v1/classical/composers", func(w http.ResponseWriter, r *http.Request) {
+		res, err := classicalSvc.ListComposers(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/composers/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/api/v1/classical/composers/")
+		if !strings.HasSuffix(rest, "/works") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical composer endpoint not found", "")
+			return
+		}
+		artistID := strings.TrimSpace(strings.TrimSuffix(rest, "/works"))
+		if artistID == "" || strings.Contains(artistID, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "composer not found", "")
+			return
+		}
+		res, err := classicalSvc.GetComposerWorks(r.Context(), artistID)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "composer not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/works/", func(w http.ResponseWriter, r *http.Request) {
+		workID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/classical/works/"))
+		if workID == "" || strings.Contains(workID, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical work not found", "")
+			return
+		}
+		res, err := classicalSvc.GetWorkDetail(r.Context(), workID)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical work not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/search-index", func(w http.ResponseWriter, r *http.Request) {
+		res, err := classicalSvc.GetSearchIndex(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
 	})
 
 	// --- Opt-in lightweight gallery_* write endpoints (--gallery-state only) ---

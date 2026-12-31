@@ -13,22 +13,25 @@ import (
 
 // GalleryWorkRow mirrors one row of gallery_works (album or composition).
 type GalleryWorkRow struct {
-	ID                 string `json:"id"`
-	Kind               string `json:"kind"`
-	Title              string `json:"title"`
-	TitleAliasesJSON   string `json:"title_aliases_json,omitempty"`
-	PrimaryArtistID    string `json:"primary_artist_id,omitempty"`
-	FirstReleaseYear   *int   `json:"first_release_year,omitempty"`
-	FirstReleaseDate   string `json:"first_release_date,omitempty"`
-	ReleaseType        string `json:"release_type,omitempty"`
-	VinylAvailable     bool   `json:"vinyl_available"`
-	StudioCatalogOrder *int   `json:"studio_catalog_order,omitempty"`
-	CatalogueSystem    string `json:"catalogue_system,omitempty"`
-	CatalogueNumber    string `json:"catalogue_number,omitempty"`
-	WorkForm           string `json:"work_form,omitempty"`
-	KeySignature       string `json:"key_signature,omitempty"`
-	CreatedAt          string `json:"created_at"`
-	UpdatedAt          string `json:"updated_at"`
+	ID                  string `json:"id"`
+	Kind                string `json:"kind"`
+	Title               string `json:"title"`
+	TitleAliasesJSON    string `json:"title_aliases_json,omitempty"`
+	PrimaryArtistID     string `json:"primary_artist_id,omitempty"`
+	FirstReleaseYear    *int   `json:"first_release_year,omitempty"`
+	FirstReleaseDate    string `json:"first_release_date,omitempty"`
+	ReleaseType         string `json:"release_type,omitempty"`
+	VinylAvailable      bool   `json:"vinyl_available"`
+	StudioCatalogOrder  *int   `json:"studio_catalog_order,omitempty"`
+	CatalogueSystem     string `json:"catalogue_system,omitempty"`
+	CatalogueNumber     string `json:"catalogue_number,omitempty"`
+	WorkForm            string `json:"work_form,omitempty"`
+	KeySignature        string `json:"key_signature,omitempty"`
+	OriginalTitle       string `json:"original_title,omitempty"`
+	Nickname            string `json:"nickname,omitempty"`
+	CompositionYearText string `json:"composition_year_text,omitempty"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 // GalleryRecordingRow mirrors one row of gallery_recordings.
@@ -38,11 +41,13 @@ type GalleryRecordingRow struct {
 	PerformersJSON     string `json:"performers_json,omitempty"`
 	RecordingYearStart *int   `json:"recording_year_start,omitempty"`
 	RecordingYearEnd   *int   `json:"recording_year_end,omitempty"`
+	RecordingDateText  string `json:"recording_date_text,omitempty"`
 	RecordingVenue     string `json:"recording_venue,omitempty"`
 	AudioChannel       string `json:"audio_channel"`
 	IsLive             bool   `json:"is_live"`
 	IsExcerpt          bool   `json:"is_excerpt"`
 	ExcerptNote        string `json:"excerpt_note,omitempty"`
+	PersonalNote       string `json:"personal_note,omitempty"`
 	SungLanguage       string `json:"sung_language,omitempty"`
 	CreatedAt          string `json:"created_at"`
 	UpdatedAt          string `json:"updated_at"`
@@ -90,6 +95,8 @@ type GalleryWorkRecordingDetail struct {
 type GalleryReleaseProfileRow struct {
 	ReleaseID     string `json:"release_id"`
 	Repertoire    string `json:"repertoire"`
+	IsBoxSet      bool   `json:"is_box_set"`
+	DiscCount     *int   `json:"disc_count,omitempty"`
 	TracklistJSON string `json:"tracklist_json,omitempty"`
 	CreditsJSON   string `json:"credits_json,omitempty"`
 	LinerNotes    string `json:"liner_notes,omitempty"`
@@ -137,10 +144,32 @@ type GalleryArtistProfileRow struct {
 	StudioTotalOverride  *int   `json:"studio_total_override,omitempty"`
 	HeroImageRelPath     string `json:"hero_image_rel_path,omitempty"`
 	BioShort             string `json:"bio_short,omitempty"`
+	Era                  string `json:"era,omitempty"`
+	BirthYear            *int   `json:"birth_year,omitempty"`
+	DeathYear            *int   `json:"death_year,omitempty"`
 	CelebratedStudioAt   string `json:"celebrated_studio_at,omitempty"`
 	CelebratedVinylAt    string `json:"celebrated_vinyl_at,omitempty"`
 	CelebratedLosslessAt string `json:"celebrated_lossless_at,omitempty"`
 	UpdatedAt            string `json:"updated_at"`
+}
+
+// GalleryArtistClassicalPatch updates classical composer profile columns
+// without clearing Pop Gallery fields (studio_total_override, celebrated_*_at).
+// Nil pointers preserve existing column values; non-nil pointers overwrite them.
+type GalleryArtistClassicalPatch struct {
+	ArtistID         string
+	Era              *string
+	BirthYear        *int
+	DeathYear        *int
+	HeroImageRelPath *string
+	BioShort         *string
+}
+
+func optionalNullInt(p *int) (set int, val any) {
+	if p == nil {
+		return 0, nil
+	}
+	return 1, *p
 }
 
 // GalleryWishlistRow mirrors one row of gallery_wishlist.
@@ -236,20 +265,24 @@ func boolToInt(b bool) int {
 
 const galleryWorkCols = `id, kind, title, title_aliases_json, primary_artist_id,
 	first_release_year, first_release_date, release_type, vinyl_available, studio_catalog_order,
-	catalogue_system, catalogue_number, work_form, key_signature, created_at, updated_at`
+	catalogue_system, catalogue_number, work_form, key_signature,
+	original_title, nickname, composition_year_text, created_at, updated_at`
 
 const galleryRecordingCols = `id, work_id, performers_json, recording_year_start, recording_year_end,
-	recording_venue, audio_channel, is_live, is_excerpt, excerpt_note, sung_language, created_at, updated_at`
+	recording_date_text, recording_venue, audio_channel, is_live, is_excerpt, excerpt_note,
+	personal_note, sung_language, created_at, updated_at`
 
 func scanGalleryWorkInto(scan func(dest ...any) error) (GalleryWorkRow, error) {
 	var r GalleryWorkRow
 	var aliases, artistID, releaseDate, releaseType, catSys, catNum, workForm, keySig sql.NullString
+	var originalTitle, nickname, compYearText sql.NullString
 	var releaseYear, catalogOrder sql.NullInt64
 	var vinylAvail int
 	err := scan(
 		&r.ID, &r.Kind, &r.Title, &aliases, &artistID,
 		&releaseYear, &releaseDate, &releaseType, &vinylAvail, &catalogOrder,
-		&catSys, &catNum, &workForm, &keySig, &r.CreatedAt, &r.UpdatedAt,
+		&catSys, &catNum, &workForm, &keySig,
+		&originalTitle, &nickname, &compYearText, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return r, err
@@ -265,18 +298,21 @@ func scanGalleryWorkInto(scan func(dest ...any) error) (GalleryWorkRow, error) {
 	r.CatalogueNumber = catNum.String
 	r.WorkForm = workForm.String
 	r.KeySignature = keySig.String
+	r.OriginalTitle = originalTitle.String
+	r.Nickname = nickname.String
+	r.CompositionYearText = compYearText.String
 	return r, nil
 }
 
 func scanGalleryRecordingInto(scan func(dest ...any) error) (GalleryRecordingRow, error) {
 	var r GalleryRecordingRow
-	var performers, venue, excerptNote, sungLang sql.NullString
+	var performers, recDateText, venue, excerptNote, personalNote, sungLang sql.NullString
 	var yrStart, yrEnd sql.NullInt64
 	var isLive, isExcerpt int
 	err := scan(
 		&r.ID, &r.WorkID, &performers, &yrStart, &yrEnd,
-		&venue, &r.AudioChannel, &isLive, &isExcerpt, &excerptNote, &sungLang,
-		&r.CreatedAt, &r.UpdatedAt,
+		&recDateText, &venue, &r.AudioChannel, &isLive, &isExcerpt, &excerptNote,
+		&personalNote, &sungLang, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return r, err
@@ -284,10 +320,12 @@ func scanGalleryRecordingInto(scan func(dest ...any) error) (GalleryRecordingRow
 	r.PerformersJSON = performers.String
 	r.RecordingYearStart = intPtrFromNull(yrStart)
 	r.RecordingYearEnd = intPtrFromNull(yrEnd)
+	r.RecordingDateText = recDateText.String
 	r.RecordingVenue = venue.String
 	r.IsLive = isLive != 0
 	r.IsExcerpt = isExcerpt != 0
 	r.ExcerptNote = excerptNote.String
+	r.PersonalNote = personalNote.String
 	r.SungLanguage = sungLang.String
 	return r, nil
 }
@@ -302,28 +340,33 @@ func (s *GalleryStore) UpsertWork(ctx context.Context, row GalleryWorkRow) (Gall
 		`INSERT INTO gallery_works
 		    (id, kind, title, title_aliases_json, primary_artist_id,
 		     first_release_year, first_release_date, release_type, vinyl_available, studio_catalog_order,
-		     catalogue_system, catalogue_number, work_form, key_signature, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		     catalogue_system, catalogue_number, work_form, key_signature,
+		     original_title, nickname, composition_year_text, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
-		    kind                 = excluded.kind,
-		    title                = excluded.title,
-		    title_aliases_json   = excluded.title_aliases_json,
-		    primary_artist_id    = excluded.primary_artist_id,
-		    first_release_year   = excluded.first_release_year,
-		    first_release_date   = excluded.first_release_date,
-		    release_type         = excluded.release_type,
-		    vinyl_available      = excluded.vinyl_available,
-		    studio_catalog_order = excluded.studio_catalog_order,
-		    catalogue_system     = excluded.catalogue_system,
-		    catalogue_number     = excluded.catalogue_number,
-		    work_form            = excluded.work_form,
-		    key_signature        = excluded.key_signature,
-		    updated_at           = excluded.updated_at`,
+		    kind                  = excluded.kind,
+		    title                 = excluded.title,
+		    title_aliases_json    = excluded.title_aliases_json,
+		    primary_artist_id     = excluded.primary_artist_id,
+		    first_release_year    = excluded.first_release_year,
+		    first_release_date    = excluded.first_release_date,
+		    release_type          = excluded.release_type,
+		    vinyl_available       = excluded.vinyl_available,
+		    studio_catalog_order  = excluded.studio_catalog_order,
+		    catalogue_system      = excluded.catalogue_system,
+		    catalogue_number      = excluded.catalogue_number,
+		    work_form             = excluded.work_form,
+		    key_signature         = excluded.key_signature,
+		    original_title        = excluded.original_title,
+		    nickname              = excluded.nickname,
+		    composition_year_text = excluded.composition_year_text,
+		    updated_at            = excluded.updated_at`,
 		row.ID, row.Kind, row.Title, nullString(row.TitleAliasesJSON), nullString(row.PrimaryArtistID),
 		nullInt(row.FirstReleaseYear), nullString(row.FirstReleaseDate), nullString(row.ReleaseType),
 		boolToInt(row.VinylAvailable), nullInt(row.StudioCatalogOrder),
 		nullString(row.CatalogueSystem), nullString(row.CatalogueNumber),
 		nullString(row.WorkForm), nullString(row.KeySignature),
+		nullString(row.OriginalTitle), nullString(row.Nickname), nullString(row.CompositionYearText),
 		row.CreatedAt, row.UpdatedAt)
 	if err != nil {
 		return GalleryWorkRow{}, fmt.Errorf("storage: upsert gallery_work %q: %w", row.ID, err)
@@ -408,25 +451,28 @@ func (s *GalleryStore) UpsertRecording(ctx context.Context, row GalleryRecording
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO gallery_recordings
 		    (id, work_id, performers_json, recording_year_start, recording_year_end,
-		     recording_venue, audio_channel, is_live, is_excerpt, excerpt_note, sung_language, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		     recording_date_text, recording_venue, audio_channel, is_live, is_excerpt, excerpt_note,
+		     personal_note, sung_language, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		    work_id              = excluded.work_id,
 		    performers_json      = excluded.performers_json,
 		    recording_year_start = excluded.recording_year_start,
 		    recording_year_end   = excluded.recording_year_end,
+		    recording_date_text  = excluded.recording_date_text,
 		    recording_venue      = excluded.recording_venue,
 		    audio_channel        = excluded.audio_channel,
 		    is_live              = excluded.is_live,
 		    is_excerpt           = excluded.is_excerpt,
 		    excerpt_note         = excluded.excerpt_note,
+		    personal_note        = excluded.personal_note,
 		    sung_language        = excluded.sung_language,
 		    updated_at           = excluded.updated_at`,
 		row.ID, row.WorkID, row.PerformersJSON,
 		nullInt(row.RecordingYearStart), nullInt(row.RecordingYearEnd),
-		nullString(row.RecordingVenue), row.AudioChannel,
+		nullString(row.RecordingDateText), nullString(row.RecordingVenue), row.AudioChannel,
 		boolToInt(row.IsLive), boolToInt(row.IsExcerpt),
-		nullString(row.ExcerptNote), nullString(row.SungLanguage),
+		nullString(row.ExcerptNote), nullString(row.PersonalNote), nullString(row.SungLanguage),
 		row.CreatedAt, row.UpdatedAt)
 	if err != nil {
 		return GalleryRecordingRow{}, fmt.Errorf("storage: upsert gallery_recording %q: %w", row.ID, err)
@@ -884,11 +930,12 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 		`SELECT rc.id, rc.release_id, rc.recording_id, rc.position,
 		        rc.disc_start, rc.track_start, rc.disc_end, rc.track_end,
 		        r.id, r.work_id, r.performers_json, r.recording_year_start, r.recording_year_end,
-		        r.recording_venue, r.audio_channel, r.is_live, r.is_excerpt, r.excerpt_note, r.sung_language,
-		        r.created_at, r.updated_at,
+		        r.recording_date_text, r.recording_venue, r.audio_channel, r.is_live, r.is_excerpt, r.excerpt_note,
+		        r.personal_note, r.sung_language, r.created_at, r.updated_at,
 		        w.id, w.kind, w.title, w.title_aliases_json, w.primary_artist_id,
 		        w.first_release_year, w.first_release_date, w.release_type, w.vinyl_available, w.studio_catalog_order,
-		        w.catalogue_system, w.catalogue_number, w.work_form, w.key_signature, w.created_at, w.updated_at
+		        w.catalogue_system, w.catalogue_number, w.work_form, w.key_signature,
+		        w.original_title, w.nickname, w.composition_year_text, w.created_at, w.updated_at
 		   FROM gallery_release_contents rc
 		   JOIN gallery_recordings r ON r.id = rc.recording_id
 		   JOIN gallery_works w ON w.id = r.work_id
@@ -903,10 +950,11 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 	for rows.Next() {
 		var item GalleryReleaseContentDetail
 		var ds, ts, de, te sql.NullInt64
-		var performers, venue, excerptNote, sungLang sql.NullString
+		var performers, recDateText, venue, excerptNote, personalNote, sungLang sql.NullString
 		var yrStart, yrEnd sql.NullInt64
 		var isLive, isExcerpt int
 		var aliases, artistID, releaseDate, releaseType, catSys, catNum, workForm, keySig sql.NullString
+		var originalTitle, nickname, compYearText sql.NullString
 		var releaseYear, catalogOrder sql.NullInt64
 		var vinylAvail int
 
@@ -914,11 +962,12 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 			&item.Content.ID, &item.Content.ReleaseID, &item.Content.RecordingID, &item.Content.Position,
 			&ds, &ts, &de, &te,
 			&item.Recording.ID, &item.Recording.WorkID, &performers, &yrStart, &yrEnd,
-			&venue, &item.Recording.AudioChannel, &isLive, &isExcerpt, &excerptNote, &sungLang,
-			&item.Recording.CreatedAt, &item.Recording.UpdatedAt,
+			&recDateText, &venue, &item.Recording.AudioChannel, &isLive, &isExcerpt, &excerptNote,
+			&personalNote, &sungLang, &item.Recording.CreatedAt, &item.Recording.UpdatedAt,
 			&item.Work.ID, &item.Work.Kind, &item.Work.Title, &aliases, &artistID,
 			&releaseYear, &releaseDate, &releaseType, &vinylAvail, &catalogOrder,
-			&catSys, &catNum, &workForm, &keySig, &item.Work.CreatedAt, &item.Work.UpdatedAt,
+			&catSys, &catNum, &workForm, &keySig,
+			&originalTitle, &nickname, &compYearText, &item.Work.CreatedAt, &item.Work.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_release_content detail: %w", err)
 		}
@@ -931,10 +980,12 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 		item.Recording.PerformersJSON = performers.String
 		item.Recording.RecordingYearStart = intPtrFromNull(yrStart)
 		item.Recording.RecordingYearEnd = intPtrFromNull(yrEnd)
+		item.Recording.RecordingDateText = recDateText.String
 		item.Recording.RecordingVenue = venue.String
 		item.Recording.IsLive = isLive != 0
 		item.Recording.IsExcerpt = isExcerpt != 0
 		item.Recording.ExcerptNote = excerptNote.String
+		item.Recording.PersonalNote = personalNote.String
 		item.Recording.SungLanguage = sungLang.String
 
 		item.Work.TitleAliasesJSON = aliases.String
@@ -948,6 +999,9 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 		item.Work.CatalogueNumber = catNum.String
 		item.Work.WorkForm = workForm.String
 		item.Work.KeySignature = keySig.String
+		item.Work.OriginalTitle = originalTitle.String
+		item.Work.Nickname = nickname.String
+		item.Work.CompositionYearText = compYearText.String
 
 		out = append(out, item)
 	}
@@ -1066,19 +1120,53 @@ func (s *GalleryStore) ClearReleaseArchiveCache(ctx context.Context, releaseID s
 	return n, nil
 }
 
+// UpsertReleaseClassicalProfile inserts or updates only classical release
+// profile columns (repertoire, is_box_set, disc_count) while preserving
+// existing archive cache fields (tracklist_json, credits_json, liner_notes,
+// archive_source).
+func (s *GalleryStore) UpsertReleaseClassicalProfile(ctx context.Context, releaseID, repertoire string, isBoxSet bool, discCount *int) (GalleryReleaseProfileRow, error) {
+	releaseID = strings.TrimSpace(releaseID)
+	repertoire = strings.TrimSpace(repertoire)
+	if releaseID == "" {
+		return GalleryReleaseProfileRow{}, fmt.Errorf("%w: release_id is required", core.ErrInvalidInput)
+	}
+	if repertoire == "" {
+		repertoire = "classical"
+	}
+	now := s.nowRFC3339()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_release_profiles
+		    (release_id, repertoire, is_box_set, disc_count, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(release_id) DO UPDATE SET
+		    repertoire = excluded.repertoire,
+		    is_box_set = excluded.is_box_set,
+		    disc_count = excluded.disc_count,
+		    updated_at = excluded.updated_at`,
+		releaseID, repertoire, boolToInt(isBoxSet), nullInt(discCount), now, now)
+	if err != nil {
+		return GalleryReleaseProfileRow{}, fmt.Errorf("storage: upsert classical gallery_release_profile %q: %w", releaseID, err)
+	}
+	return s.GetReleaseProfile(ctx, releaseID)
+}
+
 func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) (GalleryReleaseProfileRow, error) {
 	var r GalleryReleaseProfileRow
+	var isBoxSet int
+	var discCount sql.NullInt64
 	var tracklist, credits, notes, source sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
 		   FROM gallery_release_profiles WHERE release_id = ?`, releaseID).
-		Scan(&r.ReleaseID, &r.Repertoire, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: gallery_release_profile %q", core.ErrNotFound, releaseID)
 	}
 	if err != nil {
 		return r, fmt.Errorf("storage: get gallery_release_profile %q: %w", releaseID, err)
 	}
+	r.IsBoxSet = isBoxSet != 0
+	r.DiscCount = intPtrFromNull(discCount)
 	r.TracklistJSON = tracklist.String
 	r.CreditsJSON = credits.String
 	r.LinerNotes = notes.String
@@ -1088,7 +1176,7 @@ func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) 
 
 func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleaseProfileRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT release_id, repertoire, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
 		   FROM gallery_release_profiles ORDER BY release_id`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_release_profiles: %w", err)
@@ -1097,10 +1185,14 @@ func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleas
 	out := []GalleryReleaseProfileRow{}
 	for rows.Next() {
 		var r GalleryReleaseProfileRow
+		var isBoxSet int
+		var discCount sql.NullInt64
 		var tracklist, credits, notes, source sql.NullString
-		if err := rows.Scan(&r.ReleaseID, &r.Repertoire, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_release_profile: %w", err)
 		}
+		r.IsBoxSet = isBoxSet != 0
+		r.DiscCount = intPtrFromNull(discCount)
 		r.TracklistJSON = tracklist.String
 		r.CreditsJSON = credits.String
 		r.LinerNotes = notes.String
@@ -1446,18 +1538,22 @@ func (s *GalleryStore) UpsertArtistProfile(ctx context.Context, row GalleryArtis
 	row.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO gallery_artist_profiles
-		    (artist_id, studio_total_override, hero_image_rel_path, bio_short, celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		    (artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
+		     celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(artist_id) DO UPDATE SET
 		    studio_total_override  = excluded.studio_total_override,
 		    hero_image_rel_path    = excluded.hero_image_rel_path,
 		    bio_short              = excluded.bio_short,
+		    era                    = excluded.era,
+		    birth_year             = excluded.birth_year,
+		    death_year             = excluded.death_year,
 		    celebrated_studio_at   = COALESCE(NULLIF(gallery_artist_profiles.celebrated_studio_at, ''), excluded.celebrated_studio_at),
 		    celebrated_vinyl_at    = COALESCE(NULLIF(gallery_artist_profiles.celebrated_vinyl_at, ''), excluded.celebrated_vinyl_at),
 		    celebrated_lossless_at = COALESCE(NULLIF(gallery_artist_profiles.celebrated_lossless_at, ''), excluded.celebrated_lossless_at),
 		    updated_at             = excluded.updated_at`,
 		row.ArtistID, nullInt(row.StudioTotalOverride), nullString(row.HeroImageRelPath),
-		nullString(row.BioShort),
+		nullString(row.BioShort), nullString(row.Era), nullInt(row.BirthYear), nullInt(row.DeathYear),
 		nullString(row.CelebratedStudioAt), nullString(row.CelebratedVinylAt), nullString(row.CelebratedLosslessAt),
 		row.UpdatedAt)
 	if err != nil {
@@ -1466,14 +1562,49 @@ func (s *GalleryStore) UpsertArtistProfile(ctx context.Context, row GalleryArtis
 	return s.GetArtistProfile(ctx, row.ArtistID)
 }
 
+// UpsertArtistClassicalProfile updates only classical profile fields while
+// preserving Pop Gallery fields (studio_total_override, celebrated_*_at, and
+// any column whose patch pointer is nil).
+func (s *GalleryStore) UpsertArtistClassicalProfile(ctx context.Context, patch GalleryArtistClassicalPatch) (GalleryArtistProfileRow, error) {
+	artistID := strings.TrimSpace(patch.ArtistID)
+	if artistID == "" {
+		return GalleryArtistProfileRow{}, fmt.Errorf("%w: artist_id is required", core.ErrInvalidInput)
+	}
+	setEra, valEra := optionalNullString(patch.Era)
+	setBirth, valBirth := optionalNullInt(patch.BirthYear)
+	setDeath, valDeath := optionalNullInt(patch.DeathYear)
+	setHero, valHero := optionalNullString(patch.HeroImageRelPath)
+	setBio, valBio := optionalNullString(patch.BioShort)
+
+	now := s.nowRFC3339()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_artist_profiles
+		    (artist_id, era, birth_year, death_year, hero_image_rel_path, bio_short, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(artist_id) DO UPDATE SET
+		    era                 = CASE WHEN ? = 1 THEN excluded.era                 ELSE gallery_artist_profiles.era END,
+		    birth_year          = CASE WHEN ? = 1 THEN excluded.birth_year          ELSE gallery_artist_profiles.birth_year END,
+		    death_year          = CASE WHEN ? = 1 THEN excluded.death_year          ELSE gallery_artist_profiles.death_year END,
+		    hero_image_rel_path = CASE WHEN ? = 1 THEN excluded.hero_image_rel_path ELSE gallery_artist_profiles.hero_image_rel_path END,
+		    bio_short           = CASE WHEN ? = 1 THEN excluded.bio_short           ELSE gallery_artist_profiles.bio_short END,
+		    updated_at          = excluded.updated_at`,
+		artistID, valEra, valBirth, valDeath, valHero, valBio, now,
+		setEra, setBirth, setDeath, setHero, setBio)
+	if err != nil {
+		return GalleryArtistProfileRow{}, fmt.Errorf("storage: upsert classical gallery_artist_profile %q: %w", artistID, err)
+	}
+	return s.GetArtistProfile(ctx, artistID)
+}
+
 func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (GalleryArtistProfileRow, error) {
 	var r GalleryArtistProfileRow
-	var override sql.NullInt64
-	var hero, bio, cStudio, cVinyl, cLossless sql.NullString
+	var override, birthYear, deathYear sql.NullInt64
+	var hero, bio, era, cStudio, cVinyl, cLossless sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
+		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
+		        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
 		   FROM gallery_artist_profiles WHERE artist_id = ?`, artistID).
-		Scan(&r.ArtistID, &override, &hero, &bio, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt)
+		Scan(&r.ArtistID, &override, &hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: gallery_artist_profile %q", core.ErrNotFound, artistID)
 	}
@@ -1483,6 +1614,9 @@ func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (G
 	r.StudioTotalOverride = intPtrFromNull(override)
 	r.HeroImageRelPath = hero.String
 	r.BioShort = bio.String
+	r.Era = era.String
+	r.BirthYear = intPtrFromNull(birthYear)
+	r.DeathYear = intPtrFromNull(deathYear)
 	r.CelebratedStudioAt = cStudio.String
 	r.CelebratedVinylAt = cVinyl.String
 	r.CelebratedLosslessAt = cLossless.String
@@ -1491,7 +1625,8 @@ func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (G
 
 func (s *GalleryStore) ListArtistProfiles(ctx context.Context) ([]GalleryArtistProfileRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
+		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
+		        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
 		   FROM gallery_artist_profiles ORDER BY artist_id`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_artist_profiles: %w", err)
@@ -1500,14 +1635,17 @@ func (s *GalleryStore) ListArtistProfiles(ctx context.Context) ([]GalleryArtistP
 	out := []GalleryArtistProfileRow{}
 	for rows.Next() {
 		var r GalleryArtistProfileRow
-		var override sql.NullInt64
-		var hero, bio, cStudio, cVinyl, cLossless sql.NullString
-		if err := rows.Scan(&r.ArtistID, &override, &hero, &bio, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
+		var override, birthYear, deathYear sql.NullInt64
+		var hero, bio, era, cStudio, cVinyl, cLossless sql.NullString
+		if err := rows.Scan(&r.ArtistID, &override, &hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_artist_profile: %w", err)
 		}
 		r.StudioTotalOverride = intPtrFromNull(override)
 		r.HeroImageRelPath = hero.String
 		r.BioShort = bio.String
+		r.Era = era.String
+		r.BirthYear = intPtrFromNull(birthYear)
+		r.DeathYear = intPtrFromNull(deathYear)
 		r.CelebratedStudioAt = cStudio.String
 		r.CelebratedVinylAt = cVinyl.String
 		r.CelebratedLosslessAt = cLossless.String

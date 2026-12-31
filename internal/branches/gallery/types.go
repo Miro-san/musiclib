@@ -39,6 +39,28 @@ func ValidWorkKind(k WorkKind) bool {
 	return k == WorkKindAlbum || k == WorkKindComposition
 }
 
+// ClassicalEra classifies a composer's historical period in Classical Hall.
+type ClassicalEra string
+
+const (
+	EraBaroque      ClassicalEra = "baroque"
+	EraClassical    ClassicalEra = "classical"
+	EraRomantic     ClassicalEra = "romantic"
+	EraModern       ClassicalEra = "modern"
+	EraContemporary ClassicalEra = "contemporary"
+	EraOther        ClassicalEra = "other"
+)
+
+// ValidClassicalEra reports whether e is a permitted Classical Hall era value.
+func ValidClassicalEra(e ClassicalEra) bool {
+	switch e {
+	case EraBaroque, EraClassical, EraRomantic, EraModern, EraContemporary, EraOther:
+		return true
+	default:
+		return false
+	}
+}
+
 // AudioChannel classifies the recorded channel layout.
 type AudioChannel string
 
