@@ -8,10 +8,12 @@ import { normalizeLookupKey } from "../adapter/pcRecordAdapter.ts";
 import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
 import { artistKey, matchesScopeFilters } from "../record/recordWallModel.ts";
 import { isFileOrPathQuery, type ParsedScopeQuery } from "./cmdkScopeParser.ts";
+import type { ClassicalCmdkContext } from "../../../classical/classicalCmdk.ts";
 
 export type RecordCmdkContext = {
   albums: PcRecordAlbum[];
   activeScope?: ParsedScopeQuery | null;
+  classical?: ClassicalCmdkContext;
   onOpenAlbum: (album: PcRecordAlbum) => void;
   onOpenCopy: (
     album: PcRecordAlbum,

@@ -13,6 +13,14 @@ export type PcViewRoute =
       albumId: string;
       highlightCopyId?: string;
       revealRipCopyId?: string;
+    }
+  | { type: "classical-composer"; artistId: string }
+  | {
+      type: "classical-work";
+      workId: string;
+      expandRecordingId?: string;
+      highlightReleaseId?: string;
+      highlightNonce?: number;
     };
 
 export type PcScopeFilters = {

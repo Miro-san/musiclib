@@ -13,6 +13,12 @@ import type {
   PcSyntheticTier,
   PcThemePreset,
 } from "./types.ts";
+import type {
+  ClassicalDatasetMode,
+  ClassicalGoldbergScale,
+  ClassicalVisualMode,
+  ResolvedClassicalVisual,
+} from "../../classical/classicalModel.ts";
 
 export const PcShellContainerContext = createContext<HTMLElement | null>(null);
 
@@ -40,8 +46,27 @@ export type GalleryShellProps = {
   onOpenCmdk?: () => void;
   /** Optional wall title row rendered inside L1 sticky chrome (PR 4.2+). */
   wallHeader?: ReactNode;
+  classicalVisual?: ResolvedClassicalVisual;
+  classicalVisualMode?: ClassicalVisualMode;
+  onClassicalVisualModeChange?: (mode: ClassicalVisualMode) => void;
+  classicalScale?: ClassicalGoldbergScale;
+  onClassicalScaleChange?: (scale: ClassicalGoldbergScale) => void;
+  classicalDataset?: ClassicalDatasetMode;
+  onClassicalDatasetChange?: (dataset: ClassicalDatasetMode) => void;
+  classicalStage?: ReactNode;
+  hallCurtain?: ReactNode;
+  globalOverlays?: ReactNode;
   children: ReactNode;
 };
+
+const CLASSICAL_VISUAL_OPTIONS: ReadonlyArray<{
+  id: ClassicalVisualMode;
+  label: string;
+}> = [
+  { id: "auto", label: "跟随系统" },
+  { id: "A-day", label: "日间" },
+  { id: "A-night", label: "夜间" },
+];
 
 const THEME_OPTIONS: ReadonlyArray<{ id: PcThemePreset; label: string }> = [
   { id: "purple-ink", label: "深紫墨" },
@@ -72,6 +97,16 @@ export function GalleryShell({
   onHallChange,
   onOpenCmdk,
   wallHeader,
+  classicalVisual = "A-day",
+  classicalVisualMode = "auto",
+  onClassicalVisualModeChange,
+  classicalScale = 2,
+  onClassicalScaleChange,
+  classicalDataset = "full",
+  onClassicalDatasetChange,
+  classicalStage,
+  hallCurtain,
+  globalOverlays,
   children,
 }: GalleryShellProps) {
   const [scrolled, setScrolled] = useState(false);
@@ -93,7 +128,9 @@ export function GalleryShell({
       className="pc-gallery-shell"
       data-hall={hall}
       data-pc-theme={hall === "record" ? themePreset : undefined}
+      data-classical-visual={hall === "classical" ? classicalVisual : undefined}
     >
+      {hallCurtain}
       <header className={`pc-chrome-l1${scrolled ? " is-scrolled" : ""}`}>
         <div className="pc-chrome-inner">
           <div className="pc-topbar">
@@ -131,16 +168,37 @@ export function GalleryShell({
               )}
             </div>
 
-            <button
-              type="button"
-              className="pc-cmdk-trigger"
-              aria-label="搜索"
-              disabled={!onOpenCmdk}
-              onClick={onOpenCmdk}
-            >
-              <span>搜索</span>
-              <span className="pc-kbd-hint">⌘K</span>
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {hall === "classical" && onClassicalVisualModeChange && (
+                <div
+                  className="ch-visual-pill"
+                  role="group"
+                  aria-label="古典馆视觉模式"
+                >
+                  {CLASSICAL_VISUAL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className="ch-visual-pill-btn"
+                      aria-pressed={classicalVisualMode === opt.id}
+                      onClick={() => onClassicalVisualModeChange(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="pc-cmdk-trigger"
+                aria-label="搜索"
+                disabled={!onOpenCmdk}
+                onClick={onOpenCmdk}
+              >
+                <span>搜索</span>
+                <span className="pc-kbd-hint">⌘K</span>
+              </button>
+            </div>
           </div>
 
           {hall === "record" && wallHeader}
@@ -159,22 +217,26 @@ export function GalleryShell({
           {hall === "record" ? (
             children
           ) : (
-            <section className="pc-classical-placeholder" aria-label="古典馆占位">
-              <h1 className="pc-classical-title">古典馆</h1>
-              <p className="pc-classical-note">
-                作品与乐章的中英文对应模型待单独评审，本阶段暂不展开。
-              </p>
-              <button
-                type="button"
-                className="pc-btn-secondary"
-                onClick={() => onHallChange("record")}
-              >
-                ← 返回唱片馆
-              </button>
-            </section>
+            classicalStage ?? (
+              <section className="pc-classical-placeholder" aria-label="古典馆占位">
+                <h1 className="pc-classical-title">古典馆</h1>
+                <p className="pc-classical-note">
+                  作品与乐章的中英文对应模型待单独评审，本阶段暂不展开。
+                </p>
+                <button
+                  type="button"
+                  className="pc-btn-secondary"
+                  onClick={() => onHallChange("record")}
+                >
+                  ← 返回唱片馆
+                </button>
+              </section>
+            )
           )}
         </motion.div>
       </AnimatePresence>
+
+      {globalOverlays}
 
       {/* L3 Collapsible Design Notes Drawer via @radix-ui/react-popover (default collapsed) */}
       <Popover.Root open={notesOpen} onOpenChange={setNotesOpen}>
@@ -195,84 +257,157 @@ export function GalleryShell({
             sideOffset={8}
             collisionPadding={16}
           >
-            <div className="pc-dn-title">V4.0 · 唱片馆收口</div>
-            <p>
-              PR 4.5 完成真实曲库 <code>live</code> 联调收口、黑白封面中性灰柔光回退、窄屏安全区定位与全量边界巡检。
-            </p>
+            {hall === "classical" ? (
+              <>
+                <div className="pc-dn-title">古典馆 · 示意数据验收</div>
+                <p>
+                  视觉 A 日夜双态（默认跟随系统深浅），按契约 V3.2 对齐，仅用真实封面或无封面空状态。
+                </p>
 
-            {!backendAvailable && dataSource === "synthetic" && (
-              <div className="pc-dn-section">
-                <p>未连接真实账本，当前显示合成样本。</p>
-                <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
-                  重新连接
-                </button>
-              </div>
-            )}
+                {onClassicalVisualModeChange && (
+                  <div className="pc-dn-section">
+                    <div className="pc-dn-label">视觉模式（视觉 A）</div>
+                    <div className="pc-dn-seg cols-3" role="group" aria-label="切换古典馆视觉模式">
+                      {CLASSICAL_VISUAL_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`pc-dn-seg-btn${classicalVisualMode === opt.id ? " is-active" : ""}`}
+                          aria-pressed={classicalVisualMode === opt.id}
+                          onClick={() => onClassicalVisualModeChange(opt.id)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-            {backendAvailable && (
-              <div className="pc-dn-section">
-                <div className="pc-dn-label">数据源</div>
-                <div className="pc-dn-seg cols-2" role="group" aria-label="数据源切换">
-                  <button
-                    type="button"
-                    className={`pc-dn-seg-btn${dataSource === "live" ? " is-active" : ""}`}
-                    aria-pressed={dataSource === "live"}
-                    onClick={() => onDataSourceChange("live")}
-                  >
-                    真实账本
-                  </button>
-                  <button
-                    type="button"
-                    className={`pc-dn-seg-btn${dataSource === "synthetic" ? " is-active" : ""}`}
-                    aria-pressed={dataSource === "synthetic"}
-                    onClick={() => onDataSourceChange("synthetic")}
-                  >
-                    合成样本
-                  </button>
+                {onClassicalScaleChange && (
+                  <div className="pc-dn-section">
+                    <div className="pc-dn-label">哥德堡 P3 录音压力档</div>
+                    <div className="pc-dn-seg cols-3" role="group" aria-label="哥德堡录音档位">
+                      {([2, 5, 20] as const).map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          className={`pc-dn-seg-btn${classicalScale === tier ? " is-active" : ""}`}
+                          aria-pressed={classicalScale === tier}
+                          onClick={() => onClassicalScaleChange(tier)}
+                        >
+                          {tier} 条
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {onClassicalDatasetChange && (
+                  <div className="pc-dn-section">
+                    <div className="pc-dn-label">P1 藏库规模（策展带退化）</div>
+                    <div className="pc-dn-seg cols-2" role="group" aria-label="古典馆藏库规模">
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${classicalDataset === "full" ? " is-active" : ""}`}
+                        aria-pressed={classicalDataset === "full"}
+                        onClick={() => onClassicalDatasetChange("full")}
+                      >
+                        常态库（显策展）
+                      </button>
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${classicalDataset === "sparse" ? " is-active" : ""}`}
+                        aria-pressed={classicalDataset === "sparse"}
+                        onClick={() => onClassicalDatasetChange("sparse")}
+                      >
+                        稀疏库（自动隐藏）
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="pc-dn-title">V4.0 · 唱片馆收口</div>
+                <p>
+                  PR 4.5 完成真实曲库 <code>live</code> 联调收口、黑白封面中性灰柔光回退、窄屏安全区定位与全量边界巡检。
+                </p>
+
+                {!backendAvailable && dataSource === "synthetic" && (
+                  <div className="pc-dn-section">
+                    <p>未连接真实账本，当前显示合成样本。</p>
+                    <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
+                      重新连接
+                    </button>
+                  </div>
+                )}
+
+                {backendAvailable && (
+                  <div className="pc-dn-section">
+                    <div className="pc-dn-label">数据源</div>
+                    <div className="pc-dn-seg cols-2" role="group" aria-label="数据源切换">
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${dataSource === "live" ? " is-active" : ""}`}
+                        aria-pressed={dataSource === "live"}
+                        onClick={() => onDataSourceChange("live")}
+                      >
+                        真实账本
+                      </button>
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${dataSource === "synthetic" ? " is-active" : ""}`}
+                        aria-pressed={dataSource === "synthetic"}
+                        onClick={() => onDataSourceChange("synthetic")}
+                      >
+                        合成样本
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {dataSource === "synthetic" && (
+                  <div className="pc-dn-section">
+                    <div className="pc-dn-label">样本规模</div>
+                    <div className="pc-dn-seg cols-2" role="group" aria-label="样本规模切换">
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${syntheticTier === "visual-12" ? " is-active" : ""}`}
+                        aria-pressed={syntheticTier === "visual-12"}
+                        onClick={() => onSyntheticTierChange("visual-12")}
+                      >
+                        视觉验证（12）
+                      </button>
+                      <button
+                        type="button"
+                        className={`pc-dn-seg-btn${syntheticTier === "scale-320" ? " is-active" : ""}`}
+                        aria-pressed={syntheticTier === "scale-320"}
+                        onClick={() => onSyntheticTierChange("scale-320")}
+                      >
+                        规模验证（320）
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="pc-dn-section">
+                  <div className="pc-dn-label">底色预览</div>
+                  <div className="pc-dn-seg cols-3" role="group" aria-label="切换底色主题">
+                    {THEME_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`pc-dn-seg-btn${themePreset === opt.id ? " is-active" : ""}`}
+                        aria-pressed={themePreset === opt.id}
+                        onClick={() => onThemePresetChange(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              </>
             )}
-
-            {dataSource === "synthetic" && (
-              <div className="pc-dn-section">
-                <div className="pc-dn-label">样本规模</div>
-                <div className="pc-dn-seg cols-2" role="group" aria-label="样本规模切换">
-                  <button
-                    type="button"
-                    className={`pc-dn-seg-btn${syntheticTier === "visual-12" ? " is-active" : ""}`}
-                    aria-pressed={syntheticTier === "visual-12"}
-                    onClick={() => onSyntheticTierChange("visual-12")}
-                  >
-                    视觉验证（12）
-                  </button>
-                  <button
-                    type="button"
-                    className={`pc-dn-seg-btn${syntheticTier === "scale-320" ? " is-active" : ""}`}
-                    aria-pressed={syntheticTier === "scale-320"}
-                    onClick={() => onSyntheticTierChange("scale-320")}
-                  >
-                    规模验证（320）
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="pc-dn-section">
-              <div className="pc-dn-label">底色预览</div>
-              <div className="pc-dn-seg cols-3" role="group" aria-label="切换底色主题">
-                {THEME_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`pc-dn-seg-btn${themePreset === opt.id ? " is-active" : ""}`}
-                    aria-pressed={themePreset === opt.id}
-                    onClick={() => onThemePresetChange(opt.id)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </Popover.Content>
         </Popover.Portal>
       </Popover.Root>

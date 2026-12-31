@@ -1,0 +1,1273 @@
+/*
+ * MusicLib Classical Hall V3.2 — Visual A Scoped Design Tokens & Styles
+ *
+ * Redlines:
+ *   - Visual A ONLY (A-day ivory paper / A-night warm charcoal paper).
+ *   - Zero Visual B tokens, rules, or controls.
+ *   - Liquid glass restricted to topbar, sticky work header, overlays/popovers,
+ *     and key pill buttons. Main directories & recording lists sit on paper.
+ *   - Zero `transition: all`.
+ *   - Full `prefers-reduced-motion: reduce` degradation.
+ *   - Strictly isolated under `[data-hall="classical"]` and `.ch-*` classes.
+ */
+
+/* ── 1. Visual A · Day (Ivory Paper) ── */
+[data-hall="classical"][data-classical-visual="A-day"],
+[data-hall="classical"]:not([data-classical-visual]) {
+  color-scheme: light;
+  --ch-font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  --ch-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Inter", sans-serif;
+  --ch-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  --ch-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ch-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ch-dur-fast: 150ms;
+  --ch-dur-mid: 240ms;
+  --ch-dur-hall: 380ms;
+
+  --ch-radius-cover: 2px;
+  --ch-radius-control: 8px;
+  --ch-radius-pill: 999px;
+  --ch-radius-panel: 14px;
+  --ch-content-max: 1280px;
+
+  --ch-bg-canvas: #F4EFE4;
+  --ch-bg-surface: #FAF6ED;
+  --ch-ink-primary: #1B1814;
+  --ch-ink-secondary: #5A5247;
+  --ch-ink-muted: #6A6257;
+  --ch-hairline: rgba(27, 24, 20, 0.11);
+  --ch-hairline-strong: rgba(27, 24, 20, 0.22);
+  --ch-accent: #1C5947;
+  --ch-accent-soft: rgba(28, 89, 71, 0.09);
+  --ch-accent-ink: #FAF7F0;
+  --ch-playable: #1F7A4D;
+  --ch-tag-live-bg: rgba(168, 56, 43, 0.10);
+  --ch-tag-live-ink: #962D20;
+  --ch-tag-excerpt-bg: rgba(148, 102, 24, 0.12);
+  --ch-tag-excerpt-ink: #7A510B;
+  --ch-row-hover: rgba(27, 24, 20, 0.035);
+  --ch-row-selected: rgba(28, 89, 71, 0.08);
+
+  --ch-glass-bg: linear-gradient(135deg, rgba(255, 253, 248, 0.78) 0%, rgba(244, 239, 228, 0.62) 100%);
+  --ch-glass-bg-strong: linear-gradient(135deg, rgba(255, 254, 250, 0.94) 0%, rgba(246, 241, 231, 0.88) 100%);
+  --ch-glass-blur: blur(22px) saturate(165%);
+  --ch-glass-border: 1px solid rgba(255, 255, 255, 0.74);
+  --ch-glass-shadow:
+    0 1px 0 rgba(27, 24, 20, 0.07),
+    0 10px 30px -12px rgba(27, 24, 20, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0 rgba(27, 24, 20, 0.05);
+  --ch-glass-pill-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.82) 0%, rgba(245, 240, 230, 0.56) 100%);
+  --ch-glass-pill-shadow:
+    0 2px 10px rgba(27, 24, 20, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(27, 24, 20, 0.08);
+  --ch-cover-empty-bg: linear-gradient(145deg, #ECE5D7 0%, #E2D9C6 100%);
+  --ch-modal-scrim: rgba(27, 24, 20, 0.24);
+  --ch-orb-1: radial-gradient(circle, rgba(255, 250, 236, 0.92) 0%, rgba(244, 236, 215, 0.35) 45%, rgba(244, 239, 228, 0) 72%);
+  --ch-orb-2: radial-gradient(circle, rgba(206, 224, 214, 0.34) 0%, rgba(244, 239, 228, 0) 68%);
+
+  /* Map shared shell & ⌘K tokens seamlessly onto Visual A Day */
+  --pc-surface-l0: #F4EFE4;
+  --pc-surface-l1: rgba(255, 253, 248, 0.82);
+  --pc-surface-l2: #FAF6ED;
+  --pc-surface-l3: #FFFDF8;
+  --pc-surface-l4: #FFFDF8;
+  --pc-topbar-bg: rgba(255, 253, 248, 0.78);
+  --pc-topbar-blur: 22px;
+  --pc-topbar-border: rgba(27, 24, 20, 0.11);
+  --pc-surface-control: rgba(255, 255, 255, 0.72);
+  --pc-surface-control-hover: rgba(255, 255, 255, 0.92);
+  --pc-surface-control-active: rgba(28, 89, 71, 0.10);
+  --pc-surface-kbd: rgba(27, 24, 20, 0.06);
+  --pc-surface-row-hover: rgba(27, 24, 20, 0.035);
+  --pc-surface-cmdk-active: rgba(28, 89, 71, 0.09);
+  --pc-scrim-l4: rgba(27, 24, 20, 0.24);
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --pc-border-subtle: rgba(27, 24, 20, 0.09);
+  --pc-border-divider: rgba(27, 24, 20, 0.11);
+  --pc-border-control: rgba(27, 24, 20, 0.18);
+  --pc-border-control-hover: rgba(27, 24, 20, 0.30);
+  --pc-border-floating: rgba(27, 24, 20, 0.12);
+  --pc-text-primary: #1B1814;
+  --pc-text-secondary: #5A5247;
+  --pc-text-muted: #6A6257;
+  --pc-text-dim: #8C8477;
+  --pc-text-on-accent: #FAF7F0;
+  --pc-accent: #1C5947;
+  --pc-accent-soft: rgba(28, 89, 71, 0.09);
+  --pc-accent-soft-strong: rgba(28, 89, 71, 0.15);
+  --pc-accent-ring: #1C5947;
+  --pc-status-playable: #1F7A4D;
+  --pc-shadow-l3: 0 14px 36px rgba(27, 24, 20, 0.14);
+  --pc-shadow-l4: 0 24px 70px rgba(27, 24, 20, 0.24);
+  --pc-selection-bg: rgba(28, 89, 71, 0.18);
+  --pc-selection-fg: #1B1814;
+}
+
+/* ── 2. Visual A · Night (Warm Charcoal Paper) ── */
+[data-hall="classical"][data-classical-visual="A-night"] {
+  color-scheme: dark;
+  --ch-font-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  --ch-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Inter", sans-serif;
+  --ch-font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  --ch-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ch-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ch-dur-fast: 150ms;
+  --ch-dur-mid: 240ms;
+  --ch-dur-hall: 380ms;
+
+  --ch-radius-cover: 2px;
+  --ch-radius-control: 8px;
+  --ch-radius-pill: 999px;
+  --ch-radius-panel: 14px;
+  --ch-content-max: 1280px;
+
+  --ch-bg-canvas: #1A1815;
+  --ch-bg-surface: #23201C;
+  --ch-ink-primary: #E6DFD2;
+  --ch-ink-secondary: #B4AB9C;
+  --ch-ink-muted: #938B7E;
+  --ch-hairline: rgba(230, 223, 210, 0.10);
+  --ch-hairline-strong: rgba(230, 223, 210, 0.20);
+  --ch-accent: #7CB09A;
+  --ch-accent-soft: rgba(124, 176, 154, 0.13);
+  --ch-accent-ink: #151816;
+  --ch-playable: #62C390;
+  --ch-tag-live-bg: rgba(226, 114, 98, 0.16);
+  --ch-tag-live-ink: #EE9B8E;
+  --ch-tag-excerpt-bg: rgba(217, 176, 98, 0.15);
+  --ch-tag-excerpt-ink: #E2BE78;
+  --ch-row-hover: rgba(230, 223, 210, 0.04);
+  --ch-row-selected: rgba(124, 176, 154, 0.11);
+
+  --ch-glass-bg: linear-gradient(135deg, rgba(44, 39, 33, 0.80) 0%, rgba(28, 25, 21, 0.74) 100%);
+  --ch-glass-bg-strong: linear-gradient(135deg, rgba(48, 43, 37, 0.94) 0%, rgba(32, 29, 24, 0.92) 100%);
+  --ch-glass-blur: blur(22px) saturate(140%);
+  --ch-glass-border: 1px solid rgba(235, 224, 205, 0.13);
+  --ch-glass-shadow:
+    0 1px 0 rgba(0, 0, 0, 0.45),
+    0 14px 36px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(240, 228, 208, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  --ch-glass-pill-bg: linear-gradient(180deg, rgba(54, 48, 41, 0.84) 0%, rgba(36, 32, 27, 0.76) 100%);
+  --ch-glass-pill-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.26),
+    inset 0 1px 0 rgba(240, 228, 208, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.30);
+  --ch-cover-empty-bg: linear-gradient(145deg, #2A2621 0%, #201D19 100%);
+  --ch-modal-scrim: rgba(10, 9, 7, 0.58);
+  --ch-orb-1: radial-gradient(circle, rgba(168, 134, 86, 0.10) 0%, rgba(26, 24, 21, 0) 68%);
+  --ch-orb-2: radial-gradient(circle, rgba(108, 154, 134, 0.08) 0%, rgba(26, 24, 21, 0) 68%);
+
+  /* Map shared shell & ⌘K tokens seamlessly onto Visual A Night */
+  --pc-surface-l0: #1A1815;
+  --pc-surface-l1: rgba(44, 39, 33, 0.78);
+  --pc-surface-l2: #23201C;
+  --pc-surface-l3: #2B2722;
+  --pc-surface-l4: #2B2722;
+  --pc-topbar-bg: rgba(34, 30, 25, 0.82);
+  --pc-topbar-blur: 22px;
+  --pc-topbar-border: rgba(230, 223, 210, 0.11);
+  --pc-surface-control: rgba(54, 48, 41, 0.84);
+  --pc-surface-control-hover: rgba(66, 59, 50, 0.92);
+  --pc-surface-control-active: rgba(124, 176, 154, 0.16);
+  --pc-surface-kbd: rgba(230, 223, 210, 0.08);
+  --pc-surface-row-hover: rgba(230, 223, 210, 0.04);
+  --pc-surface-cmdk-active: rgba(124, 176, 154, 0.14);
+  --pc-scrim-l4: rgba(10, 9, 7, 0.58);
+  --pc-highlight-top-edge: inset 0 1px 0 rgba(240, 228, 208, 0.14);
+  --pc-border-subtle: rgba(230, 223, 210, 0.09);
+  --pc-border-divider: rgba(230, 223, 210, 0.11);
+  --pc-border-control: rgba(230, 223, 210, 0.18);
+  --pc-border-control-hover: rgba(230, 223, 210, 0.30);
+  --pc-border-floating: rgba(235, 224, 205, 0.14);
+  --pc-text-primary: #E6DFD2;
+  --pc-text-secondary: #B4AB9C;
+  --pc-text-muted: #938B7E;
+  --pc-text-dim: #756E62;
+  --pc-text-on-accent: #151816;
+  --pc-accent: #7CB09A;
+  --pc-accent-soft: rgba(124, 176, 154, 0.13);
+  --pc-accent-soft-strong: rgba(124, 176, 154, 0.22);
+  --pc-accent-ring: #7CB09A;
+  --pc-status-playable: #62C390;
+  --pc-shadow-l3: 0 20px 54px rgba(0, 0, 0, 0.42);
+  --pc-shadow-l4: 0 28px 80px rgba(0, 0, 0, 0.58);
+  --pc-selection-bg: rgba(124, 176, 154, 0.24);
+  --pc-selection-fg: #E6DFD2;
+}
+
+/* ── 3. Ambient Background Micro-Glow & Cross-Hall Curtain ── */
+.ch-ambient-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.ch-ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  will-change: transform;
+}
+
+.ch-ambient-orb--1 {
+  width: 68vw;
+  height: 68vw;
+  top: -28vw;
+  right: -12vw;
+  background: var(--ch-orb-1);
+  animation: ch-drift-1 30s var(--ch-ease-in-out) infinite alternate;
+}
+
+.ch-ambient-orb--2 {
+  width: 56vw;
+  height: 56vw;
+  bottom: -24vw;
+  left: -14vw;
+  background: var(--ch-orb-2);
+  animation: ch-drift-2 36s var(--ch-ease-in-out) infinite alternate;
+}
+
+@keyframes ch-drift-1 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-4vw, 3vh, 0) scale(1.06); }
+}
+
+@keyframes ch-drift-2 {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(4vw, -3vh, 0) scale(1.05); }
+}
+
+.ch-hall-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(1.025);
+  transition: opacity 380ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 380ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.ch-hall-curtain.to-A-day {
+  background: radial-gradient(circle at 50% 30%, #FFFDF8 0%, #F4EFE4 66%, #E8DFCE 100%);
+}
+
+.ch-hall-curtain.to-A-night {
+  background: radial-gradient(circle at 50% 30%, #27231E 0%, #1A1815 72%);
+}
+
+.ch-hall-curtain.to-record {
+  background: radial-gradient(circle at 50% 25%, #231E33 0%, #15131C 72%);
+}
+
+.ch-hall-curtain.is-active {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* ── 4. Classical Shell Topbar Visual Switcher (Classical Hall only) ── */
+.ch-visual-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--ch-radius-pill);
+  background: var(--ch-glass-pill-bg);
+  border: var(--ch-glass-border);
+  box-shadow: var(--ch-glass-pill-shadow);
+}
+
+.ch-visual-pill-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: var(--ch-radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ch-ink-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out),
+    color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-visual-pill-btn:hover {
+  color: var(--ch-ink-primary);
+}
+
+.ch-visual-pill-btn[aria-pressed="true"] {
+  background: var(--ch-ink-primary);
+  color: var(--ch-bg-canvas);
+  font-weight: 600;
+}
+
+.ch-visual-pill-btn:focus-visible {
+  outline: 2px solid var(--ch-accent);
+  outline-offset: 2px;
+}
+
+/* ── 5. Main Stage & Typography ── */
+.ch-stage {
+  position: relative;
+  z-index: 1;
+  max-width: var(--ch-content-max);
+  margin: 0 auto;
+  padding: 36px 36px 120px;
+  color: var(--ch-ink-primary);
+  font-family: var(--ch-font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.ch-stage button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.ch-stage button:focus-visible,
+.ch-stage select:focus-visible,
+.ch-stage [role="button"]:focus-visible {
+  outline: 2px solid var(--ch-accent);
+  outline-offset: 2px;
+}
+
+.ch-mono {
+  font-family: var(--ch-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 28px;
+}
+
+.ch-page-title {
+  margin: 0;
+  font-family: var(--ch-font-serif);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ch-ink-primary);
+}
+
+.ch-page-sub {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--ch-ink-secondary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ch-mock-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--ch-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ch-ink-secondary);
+  border: 1px solid var(--ch-hairline-strong);
+  background: var(--ch-bg-surface);
+}
+
+.ch-page-meta-right {
+  font-family: var(--ch-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  white-space: nowrap;
+}
+
+.ch-empty-state {
+  margin-top: 24px;
+  padding: 44px 28px;
+  border-radius: var(--ch-radius-panel);
+  border: 1px dashed var(--ch-hairline-strong);
+  background: var(--ch-bg-surface);
+  color: var(--ch-ink-secondary);
+  font-size: 14px;
+}
+
+.ch-empty-state-title {
+  font-family: var(--ch-font-serif);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ch-ink-primary);
+  margin-bottom: 6px;
+}
+
+/* ── 6. Sticky Compressed Work Header (P3) ── */
+.ch-sticky-work-bar {
+  position: fixed;
+  top: var(--pc-topbar-height, 52px);
+  left: 0;
+  right: 0;
+  z-index: 35;
+  background: var(--ch-glass-bg);
+  backdrop-filter: var(--ch-glass-blur);
+  -webkit-backdrop-filter: var(--ch-glass-blur);
+  border-bottom: 1px solid var(--ch-hairline);
+  box-shadow: var(--ch-glass-shadow);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-8px);
+  transition: opacity 180ms var(--ch-ease-out),
+    transform 180ms var(--ch-ease-out),
+    visibility 180ms;
+}
+
+.ch-sticky-work-bar.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.ch-sticky-work-inner {
+  max-width: var(--ch-content-max);
+  margin: 0 auto;
+  padding: 10px 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ch-sticky-work-title {
+  font-family: var(--ch-font-serif);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--ch-ink-primary);
+}
+
+.ch-sticky-work-meta {
+  font-family: var(--ch-font-mono);
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  margin-left: 10px;
+}
+
+/* ── 7. P1 Curation Strip & Composer Directory ── */
+.ch-curation-strip {
+  margin-bottom: 34px;
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--ch-hairline);
+}
+
+.ch-curation-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  gap: 12px;
+}
+
+.ch-section-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ch-ink-muted);
+}
+
+.ch-curation-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ch-curation-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: var(--ch-radius-panel);
+  background: var(--ch-glass-bg);
+  backdrop-filter: var(--ch-glass-blur);
+  -webkit-backdrop-filter: var(--ch-glass-blur);
+  border: var(--ch-glass-border);
+  box-shadow: var(--ch-glass-shadow);
+  text-align: left;
+  transition: transform var(--ch-dur-fast) var(--ch-ease-out),
+    border-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-curation-card:active {
+  transform: scale(0.985);
+}
+
+.ch-curation-thumb {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: var(--ch-radius-cover);
+  object-fit: cover;
+  background: var(--ch-cover-empty-bg);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+
+.ch-curation-thumb--empty {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  border-radius: var(--ch-radius-cover);
+  background: var(--ch-cover-empty-bg);
+  border: 1px solid var(--ch-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ch-ink-muted);
+  font-size: 11px;
+}
+
+.ch-curation-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ch-curation-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ch-accent);
+  margin-bottom: 3px;
+}
+
+.ch-curation-title {
+  font-family: var(--ch-font-serif);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ch-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-curation-meta {
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-era-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 36px 56px;
+}
+
+.ch-era-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1.5px solid var(--ch-ink-primary);
+  margin-bottom: 4px;
+}
+
+.ch-era-name {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ch-ink-primary);
+}
+
+.ch-era-span {
+  font-family: var(--ch-font-mono);
+  font-size: 11px;
+  color: var(--ch-ink-muted);
+}
+
+.ch-composer-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 10px;
+  border-bottom: 1px solid var(--ch-hairline);
+  text-align: left;
+  border-radius: 6px;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-composer-name-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ch-composer-zh {
+  font-family: var(--ch-font-serif);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ch-ink-primary);
+  white-space: nowrap;
+}
+
+.ch-composer-orig {
+  font-size: 13px;
+  color: var(--ch-ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ch-composer-count {
+  font-family: var(--ch-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  white-space: nowrap;
+}
+
+/* ── 8. P2 Composer Works Directory ── */
+.ch-genre-block {
+  margin-bottom: 34px;
+}
+
+.ch-genre-head {
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--ch-ink-primary);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  margin-bottom: 4px;
+  color: var(--ch-ink-primary);
+}
+
+.ch-work-row {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 15px 10px;
+  border-bottom: 1px solid var(--ch-hairline);
+  text-align: left;
+  border-radius: 6px;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-work-row-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.ch-work-row-title {
+  font-family: var(--ch-font-serif);
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ch-ink-primary);
+}
+
+.ch-work-row-cat {
+  font-family: var(--ch-font-mono);
+  font-size: 12px;
+  color: var(--ch-ink-muted);
+}
+
+/* ── 9. P3 Work Page (Timeline, Summary Rows, Compare Mode) ── */
+.ch-work-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 22px;
+  border-bottom: 1.5px solid var(--ch-ink-primary);
+  margin-bottom: 22px;
+}
+
+.ch-work-eyebrow {
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ch-text-link {
+  color: var(--ch-accent);
+  font-weight: 600;
+}
+
+.ch-text-link:hover {
+  text-decoration: underline;
+}
+
+.ch-work-title {
+  margin: 0;
+  font-family: var(--ch-font-serif);
+  font-size: 42px;
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--ch-ink-primary);
+}
+
+.ch-work-orig {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--ch-ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ch-work-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ch-glass-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-radius: var(--ch-radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ch-ink-primary);
+  background: var(--ch-glass-pill-bg);
+  border: var(--ch-glass-border);
+  box-shadow: var(--ch-glass-pill-shadow);
+  white-space: nowrap;
+  transition: transform 140ms var(--ch-ease-out),
+    background-color var(--ch-dur-fast) var(--ch-ease-out),
+    color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-glass-btn:active {
+  transform: scale(0.97);
+}
+
+.ch-glass-btn[aria-pressed="true"],
+.ch-glass-btn.is-primary {
+  background: var(--ch-accent);
+  color: var(--ch-accent-ink);
+  border-color: transparent;
+}
+
+.ch-compare-banner {
+  margin-bottom: 18px;
+  padding: 12px 18px;
+  border-radius: var(--ch-radius-panel);
+  background: var(--ch-glass-bg);
+  backdrop-filter: var(--ch-glass-blur);
+  -webkit-backdrop-filter: var(--ch-glass-blur);
+  border: var(--ch-glass-border);
+  box-shadow: var(--ch-glass-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.ch-compare-banner-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ch-ink-primary);
+}
+
+.ch-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.ch-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ch-chip {
+  padding: 5px 12px;
+  border-radius: var(--ch-radius-pill);
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  border: 1px solid var(--ch-hairline-strong);
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out),
+    color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-chip[aria-pressed="true"] {
+  background: var(--ch-ink-primary);
+  color: var(--ch-bg-canvas);
+  border-color: var(--ch-ink-primary);
+}
+
+.ch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  vertical-align: middle;
+}
+
+.ch-badge--live {
+  background: var(--ch-tag-live-bg);
+  color: var(--ch-tag-live-ink);
+}
+
+.ch-badge--excerpt {
+  background: var(--ch-tag-excerpt-bg);
+  color: var(--ch-tag-excerpt-ink);
+}
+
+.ch-timeline-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ch-rec-block {
+  padding: 20px 0;
+  border-bottom: 1px solid var(--ch-hairline);
+}
+
+.ch-rec-block:first-child {
+  padding-top: 4px;
+}
+
+.ch-rec-block--compact {
+  padding: 4px 0;
+}
+
+.ch-rec-block--selectable {
+  cursor: pointer;
+  border-radius: 10px;
+  padding: 16px 12px;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-rec-block--picked {
+  background: var(--ch-row-selected);
+}
+
+.ch-rec-head-trigger {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  text-align: left;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-rec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ch-rec-head-main {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ch-rec-year {
+  font-family: var(--ch-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ch-ink-primary);
+  width: 66px;
+  flex-shrink: 0;
+}
+
+.ch-rec-block--compact .ch-rec-year {
+  font-size: 18px;
+  width: 58px;
+}
+
+.ch-rec-identity {
+  min-width: 0;
+  flex: 1;
+}
+
+.ch-rec-performers {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ch-ink-primary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ch-rec-block--compact .ch-rec-performers {
+  font-size: 15px;
+}
+
+.ch-rec-submeta {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ch-rec-body {
+  padding-bottom: 10px;
+}
+
+.ch-rec-note {
+  margin: 10px 0 0 80px;
+  padding-left: 12px;
+  border-left: 2px solid var(--ch-accent);
+  font-size: 14px;
+  color: var(--ch-ink-primary);
+  max-width: 72ch;
+}
+
+.ch-rec-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ch-expand-toggle {
+  font-family: var(--ch-font-mono);
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+  padding: 4px 10px;
+  border-radius: var(--ch-radius-pill);
+  border: 1px solid var(--ch-hairline);
+}
+
+.ch-select-pill {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ch-hairline-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: transparent;
+  flex-shrink: 0;
+  transition: background-color var(--ch-dur-fast) var(--ch-ease-out),
+    border-color var(--ch-dur-fast) var(--ch-ease-out);
+}
+
+.ch-select-pill.is-picked {
+  background: var(--ch-accent);
+  border-color: var(--ch-accent);
+  color: var(--ch-accent-ink);
+}
+
+/* ── 10. Release & Item Rows (96px Cover, Highlight <= 1.5s) ── */
+.ch-release-list {
+  margin: 16px 0 0 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ch-release-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  padding: 14px 12px 12px;
+  border-top: 1px solid var(--ch-hairline);
+  border-radius: 10px;
+  transition: background-color 260ms var(--ch-ease-out),
+    box-shadow 260ms var(--ch-ease-out);
+}
+
+.ch-release-row:first-child {
+  padding-top: 10px;
+  border-top: 0;
+}
+
+.ch-release-row--highlight {
+  background: var(--ch-row-selected);
+  box-shadow: inset 0 0 0 2px var(--ch-accent);
+}
+
+.ch-release-cover {
+  width: 96px;
+  height: 96px;
+  flex-shrink: 0;
+  border-radius: var(--ch-radius-cover);
+  object-fit: cover;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+}
+
+.ch-release-cover--empty {
+  width: 96px;
+  height: 96px;
+  flex-shrink: 0;
+  border-radius: var(--ch-radius-cover);
+  background: var(--ch-cover-empty-bg);
+  border: 1px solid var(--ch-hairline);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  color: var(--ch-ink-muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.ch-release-cover-mark {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--ch-hairline-strong);
+  position: relative;
+}
+
+.ch-release-cover-mark::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--ch-hairline-strong);
+}
+
+.ch-release-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.ch-release-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ch-ink-primary);
+}
+
+.ch-release-meta {
+  margin-top: 2px;
+  font-family: var(--ch-font-mono);
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+}
+
+.ch-boxset-hint {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ch-accent);
+  background: var(--ch-accent-soft);
+  padding: 3px 9px;
+  border-radius: 5px;
+}
+
+.ch-item-list {
+  margin-top: 10px;
+  border-top: 1px solid var(--ch-hairline);
+}
+
+.ch-item-row {
+  padding: 8px 0;
+  border-bottom: 1px dashed var(--ch-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ch-item-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.ch-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ch-item-role {
+  font-weight: 600;
+  color: var(--ch-ink-primary);
+}
+
+.ch-item-facts {
+  font-size: 12px;
+  color: var(--ch-ink-secondary);
+}
+
+.ch-item-note {
+  font-size: 13px;
+  color: var(--ch-ink-primary);
+}
+
+.ch-rip-line {
+  font-family: var(--ch-font-mono);
+  font-size: 11px;
+  color: var(--ch-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ch-dot-playable {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ch-playable);
+  display: inline-block;
+}
+
+/* ── 11. Side-by-Side Comparison Grid ── */
+.ch-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.ch-compare-col {
+  padding: 22px 24px;
+  border-radius: var(--ch-radius-panel);
+  background: var(--ch-bg-surface);
+  border: 1px solid var(--ch-hairline);
+}
+
+.ch-compare-col-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--ch-hairline);
+}
+
+.ch-compare-col-tag {
+  font-family: var(--ch-font-mono);
+  font-size: 11px;
+  color: var(--ch-ink-muted);
+  letter-spacing: 0.06em;
+}
+
+.ch-compare-select {
+  max-width: 280px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-family: var(--ch-font-sans);
+  background: var(--ch-bg-canvas);
+  border: 1px solid var(--ch-hairline-strong);
+  color: var(--ch-ink-primary);
+}
+
+.ch-compare-col .ch-release-list {
+  margin-left: 0;
+}
+
+.ch-compare-col .ch-rec-note {
+  margin-left: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ch-composer-row:hover,
+  .ch-work-row:hover,
+  .ch-rec-head-trigger:hover,
+  .ch-rec-block--selectable:hover {
+    background: var(--ch-row-hover);
+  }
+  .ch-rec-block--picked:hover {
+    background: var(--ch-row-selected);
+  }
+  .ch-curation-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--ch-hairline-strong);
+  }
+  .ch-glass-btn:hover {
+    transform: translateY(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ch-ambient-orb {
+    animation: none;
+  }
+  .ch-hall-curtain {
+    transform: none;
+    transition: opacity 150ms ease;
+  }
+  .ch-release-row {
+    transition: none;
+  }
+  .ch-release-row--highlight {
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--ch-accent);
+  }
+  .ch-sticky-work-bar {
+    transform: none;
+    transition: opacity 150ms ease;
+  }
+  .ch-curation-card:hover,
+  .ch-glass-btn:hover {
+    transform: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .ch-curation-grid,
+  .ch-era-grid,
+  .ch-compare-grid {
+    grid-template-columns: 1fr;
+  }
+  .ch-stage,
+  .ch-sticky-work-inner {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .ch-release-list,
+  .ch-rec-note {
+    margin-left: 0;
+  }
+}
