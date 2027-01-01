@@ -64,10 +64,12 @@ type ClassicalSeedRecording struct {
 
 // ClassicalSeedReleaseProfile sets classical profile metadata for an existing Core release.
 type ClassicalSeedReleaseProfile struct {
-	ReleaseID  string `yaml:"release_id"`
-	Repertoire string `yaml:"repertoire"`
-	IsBoxSet   bool   `yaml:"is_box_set"`
-	DiscCount  *int   `yaml:"disc_count"`
+	ReleaseID    string   `yaml:"release_id"`
+	Repertoire   string   `yaml:"repertoire"`
+	IsBoxSet     bool     `yaml:"is_box_set"`
+	DiscCount    *int     `yaml:"disc_count"`
+	EditionNote  *string  `yaml:"edition_note"`
+	ReviewBadges []string `yaml:"review_badges"`
 }
 
 // ClassicalSeedReleaseContent links an existing Core release to a recording slot.
@@ -294,6 +296,8 @@ func ParseClassicalSeedYAML(data []byte) (ClassicalSeedFile, error) {
 		if rp.DiscCount != nil && *rp.DiscCount < 1 {
 			return ClassicalSeedFile{}, fmt.Errorf("%w: release_profiles[%d].disc_count must be >= 1", ErrInvalidGalleryInput, i)
 		}
+		rp.EditionNote = trimOptStringPtr(rp.EditionNote)
+		rp.ReviewBadges = normalizeStringList(rp.ReviewBadges)
 		out.ReleaseProfiles = append(out.ReleaseProfiles, rp)
 	}
 

@@ -401,6 +401,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		gallerySvc.SetClock(opts.Now)
 	}
 	classicalSvc := NewClassicalService(ledger.db, ledger, assets)
+	searchSvc := NewSearchService(storage.NewGalleryStore(ledger.db))
 
 	var intakeSvc *IntakeService
 	if opts.IntakeEnabled {
@@ -910,6 +911,25 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 
 	mux.HandleFunc("/api/v1/classical/search-index", func(w http.ResponseWriter, r *http.Request) {
 		res, err := classicalSvc.GetSearchIndex(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		limit := defaultSearchLimit
+		if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+			parsed, err := strconv.Atoi(rawLimit)
+			if err != nil || parsed < 1 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "limit must be a positive integer", "pass ?limit=1..50")
+				return
+			}
+			limit = parsed
+		}
+		res, err := searchSvc.Search(r.Context(), q, limit)
 		if err != nil {
 			writeReadError(w, err)
 			return

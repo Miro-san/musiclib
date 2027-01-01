@@ -321,11 +321,18 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 			return classicalSeedPlan{}, fmt.Errorf("%w: release %q already has repertoire %q; refusing implicit reclassification via seed",
 				core.ErrInvalidInput, rp.ReleaseID, existingRep)
 		}
+		badgesJSON := ""
+		if len(rp.ReviewBadges) > 0 {
+			b, _ := json.Marshal(rp.ReviewBadges)
+			badgesJSON = string(b)
+		}
 		plan.ApplyInput.ReleaseProfiles = append(plan.ApplyInput.ReleaseProfiles, storage.GalleryReleaseProfileRow{
-			ReleaseID:  rp.ReleaseID,
-			Repertoire: rp.Repertoire,
-			IsBoxSet:   rp.IsBoxSet,
-			DiscCount:  rp.DiscCount,
+			ReleaseID:        rp.ReleaseID,
+			Repertoire:       rp.Repertoire,
+			IsBoxSet:         rp.IsBoxSet,
+			DiscCount:        rp.DiscCount,
+			EditionNote:      derefStr(rp.EditionNote),
+			ReviewBadgesJSON: badgesJSON,
 		})
 		if _, exists := state.ExistingRelProfiles[rp.ReleaseID]; exists {
 			plan.Summary.ReleaseProfiles.Update++

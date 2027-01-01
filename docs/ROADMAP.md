@@ -19,7 +19,7 @@ flowchart LR
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v7：含 `007_classical_gallery.sql`）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）+ `006_gallery_lyric_translations.sql`（非中文歌词隔离译文表）+ `007_classical_gallery.sql`（古典馆作品/演绎/版本扩展） |
+| SQLite 账本 schema（v8：含 `007_classical_gallery.sql` + `008_gallery_search_fts.sql`）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）+ `006_gallery_lyric_translations.sql`（非中文歌词隔离译文表）+ `007_classical_gallery.sql`（古典馆作品/演绎/版本扩展）+ `008_gallery_search_fts.sql`（`edition_note` / `review_badges_json` 与 FTS5 `trigram` 搜索索引） |
 | **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含 `#33` #30 版次/目录号冲突保守匹配与 `--choose-reason` 强约束） |
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
 | **B1 数字归档整理**：`tidy <plan\|apply\|resume>` 写入闭环 + `#38` 多图无损改写与 H-010 流式清洗 | ✅ 已实现 FLAC / ID3v2.3&2.4 / MP4 主图定点替换、完整块回读、RFC 9639 边界验证与零重编码流式暂存（30 MB 合成样本与 `-race` CI 全绿）；真实 NAS 批量验收待执行 |

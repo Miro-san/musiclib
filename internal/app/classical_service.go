@@ -164,6 +164,8 @@ type ClassicalRecordingReleaseDTO struct {
 	Notes         *string                      `json:"notes"`
 	IsBoxSet      bool                         `json:"is_box_set"`
 	DiscCount     *int                         `json:"disc_count"`
+	EditionNote   *string                      `json:"edition_note,omitempty"`
+	ReviewBadges  []string                     `json:"review_badges,omitempty"`
 	DiscStart     *int                         `json:"disc_start"`
 	DiscEnd       *int                         `json:"disc_end"`
 	TrackStart    *int                         `json:"track_start"`
@@ -558,6 +560,8 @@ func (s *ClassicalService) GetWorkDetail(ctx context.Context, workID string) (Cl
 				Notes:         stringPtrOrNil(rel.Notes),
 				IsBoxSet:      relWrap.IsBoxSet,
 				DiscCount:     copyIntPtr(relWrap.DiscCount),
+				EditionNote:   stringPtrOrNil(relWrap.EditionNote),
+				ReviewBadges:  nilIfEmptyStrings(parseStringArrayJSON(relWrap.ReviewBadgesJSON)),
 				DiscStart:     copyIntPtr(slot.DiscStart),
 				DiscEnd:       copyIntPtr(slot.DiscEnd),
 				TrackStart:    copyIntPtr(slot.TrackStart),
@@ -1050,6 +1054,13 @@ func dedupeStrings(in []string) []string {
 		out = append(out, trimmed)
 	}
 	return out
+}
+
+func nilIfEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	return in
 }
 
 func classicalArtistDisplay(artists map[string]storage.ArtistDisplayRow, artistID string) string {

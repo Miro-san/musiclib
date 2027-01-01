@@ -93,16 +93,30 @@ type GalleryWorkRecordingDetail struct {
 
 // GalleryReleaseProfileRow mirrors one row of gallery_release_profiles.
 type GalleryReleaseProfileRow struct {
-	ReleaseID     string `json:"release_id"`
-	Repertoire    string `json:"repertoire"`
-	IsBoxSet      bool   `json:"is_box_set"`
-	DiscCount     *int   `json:"disc_count,omitempty"`
-	TracklistJSON string `json:"tracklist_json,omitempty"`
-	CreditsJSON   string `json:"credits_json,omitempty"`
-	LinerNotes    string `json:"liner_notes,omitempty"`
-	ArchiveSource string `json:"archive_source,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
+	ReleaseID        string `json:"release_id"`
+	Repertoire       string `json:"repertoire"`
+	IsBoxSet         bool   `json:"is_box_set"`
+	DiscCount        *int   `json:"disc_count,omitempty"`
+	TracklistJSON    string `json:"tracklist_json,omitempty"`
+	CreditsJSON      string `json:"credits_json,omitempty"`
+	LinerNotes       string `json:"liner_notes,omitempty"`
+	ArchiveSource    string `json:"archive_source,omitempty"`
+	EditionNote      string `json:"edition_note,omitempty"`
+	ReviewBadgesJSON string `json:"review_badges_json,omitempty"`
+	CreatedAt        string `json:"created_at"`
+	UpdatedAt        string `json:"updated_at"`
+}
+
+// GalleryReleaseClassicalPatch carries optional updates to classical release
+// profile columns on gallery_release_profiles. Nil pointers preserve existing
+// column values; non-nil pointers (including &"") overwrite them.
+type GalleryReleaseClassicalPatch struct {
+	ReleaseID        string
+	Repertoire       string
+	IsBoxSet         bool
+	DiscCount        *int
+	EditionNote      *string
+	ReviewBadgesJSON *string
 }
 
 // GalleryReleaseArchiveCachePatch carries optional updates to rebuildable
@@ -1514,15 +1528,50 @@ func (s *GalleryStore) UpsertReleaseClassicalProfile(ctx context.Context, releas
 	return s.GetReleaseProfile(ctx, releaseID)
 }
 
+// UpsertReleaseClassicalProfileWithNotes inserts or updates classical release
+// profile columns including optional edition_note and review_badges_json while
+// preserving archive cache fields (tracklist_json, credits_json, liner_notes,
+// archive_source).
+func (s *GalleryStore) UpsertReleaseClassicalProfileWithNotes(ctx context.Context, patch GalleryReleaseClassicalPatch) (GalleryReleaseProfileRow, error) {
+	releaseID := strings.TrimSpace(patch.ReleaseID)
+	repertoire := strings.TrimSpace(patch.Repertoire)
+	if releaseID == "" {
+		return GalleryReleaseProfileRow{}, fmt.Errorf("%w: release_id is required", core.ErrInvalidInput)
+	}
+	if repertoire == "" {
+		repertoire = "classical"
+	}
+	setEdition, valEdition := optionalNullString(patch.EditionNote)
+	setBadges, valBadges := optionalNullString(patch.ReviewBadgesJSON)
+	now := s.nowRFC3339()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_release_profiles
+		    (release_id, repertoire, is_box_set, disc_count, edition_note, review_badges_json, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(release_id) DO UPDATE SET
+		    repertoire         = excluded.repertoire,
+		    is_box_set         = excluded.is_box_set,
+		    disc_count         = excluded.disc_count,
+		    edition_note       = CASE WHEN ? = 1 THEN excluded.edition_note       ELSE gallery_release_profiles.edition_note END,
+		    review_badges_json = CASE WHEN ? = 1 THEN excluded.review_badges_json ELSE gallery_release_profiles.review_badges_json END,
+		    updated_at         = excluded.updated_at`,
+		releaseID, repertoire, boolToInt(patch.IsBoxSet), nullInt(patch.DiscCount), valEdition, valBadges, now, now,
+		setEdition, setBadges)
+	if err != nil {
+		return GalleryReleaseProfileRow{}, fmt.Errorf("storage: upsert classical gallery_release_profile %q: %w", releaseID, err)
+	}
+	return s.GetReleaseProfile(ctx, releaseID)
+}
+
 func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) (GalleryReleaseProfileRow, error) {
 	var r GalleryReleaseProfileRow
 	var isBoxSet int
 	var discCount sql.NullInt64
-	var tracklist, credits, notes, source sql.NullString
+	var tracklist, credits, notes, source, editionNote, reviewBadges sql.NullString
 	err := s.db.QueryRowContext(ctx,
-		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, edition_note, review_badges_json, created_at, updated_at
 		   FROM gallery_release_profiles WHERE release_id = ?`, releaseID).
-		Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &editionNote, &reviewBadges, &r.CreatedAt, &r.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, fmt.Errorf("%w: gallery_release_profile %q", core.ErrNotFound, releaseID)
 	}
@@ -1535,12 +1584,14 @@ func (s *GalleryStore) GetReleaseProfile(ctx context.Context, releaseID string) 
 	r.CreditsJSON = credits.String
 	r.LinerNotes = notes.String
 	r.ArchiveSource = source.String
+	r.EditionNote = editionNote.String
+	r.ReviewBadgesJSON = reviewBadges.String
 	return r, nil
 }
 
 func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleaseProfileRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, created_at, updated_at
+		`SELECT release_id, repertoire, is_box_set, disc_count, tracklist_json, credits_json, liner_notes, archive_source, edition_note, review_badges_json, created_at, updated_at
 		   FROM gallery_release_profiles ORDER BY release_id`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: list gallery_release_profiles: %w", err)
@@ -1551,8 +1602,8 @@ func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleas
 		var r GalleryReleaseProfileRow
 		var isBoxSet int
 		var discCount sql.NullInt64
-		var tracklist, credits, notes, source sql.NullString
-		if err := rows.Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		var tracklist, credits, notes, source, editionNote, reviewBadges sql.NullString
+		if err := rows.Scan(&r.ReleaseID, &r.Repertoire, &isBoxSet, &discCount, &tracklist, &credits, &notes, &source, &editionNote, &reviewBadges, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_release_profile: %w", err)
 		}
 		r.IsBoxSet = isBoxSet != 0
@@ -1561,6 +1612,8 @@ func (s *GalleryStore) ListReleaseProfiles(ctx context.Context) ([]GalleryReleas
 		r.CreditsJSON = credits.String
 		r.LinerNotes = notes.String
 		r.ArchiveSource = source.String
+		r.EditionNote = editionNote.String
+		r.ReviewBadgesJSON = reviewBadges.String
 		out = append(out, r)
 	}
 	return out, rows.Err()

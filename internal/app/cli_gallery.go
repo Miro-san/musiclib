@@ -43,7 +43,7 @@ type galleryCLIDeps struct {
 	now              func() time.Time
 }
 
-// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status>`.
+// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex>`.
 func RunGallery(args []string, stdout, stderr io.Writer) int {
 	return runGalleryWithDeps(args, stdout, stderr, galleryCLIDeps{})
 }
@@ -52,7 +52,7 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
 		return writeCLIError(stderr, false, "USAGE_ERROR", "missing gallery subcommand",
-			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status> ...", ExitUsage)
+			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> ...", ExitUsage)
 	}
 	switch args[0] {
 	case "cover-register":
@@ -67,9 +67,11 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 		return runGallerySync(args[1:], stdout, stderr, deps)
 	case "status":
 		return runGalleryStatus(args[1:], stdout, stderr)
+	case "search-reindex":
+		return runGallerySearchReindex(args[1:], stdout, stderr)
 	default:
 		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown gallery subcommand %q", args[0]),
-			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status", ExitUsage)
+			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status, search-reindex", ExitUsage)
 	}
 }
 
@@ -770,5 +772,43 @@ func runGalleryStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  已注册封面: %d（含主色 dominant_rgb: %d）\n", st.ReleasesWithCover, st.ReleasesWithDominantRGB)
 	fmt.Fprintf(stdout, "  已有曲目表: %d，已有 Credits: %d\n", st.ReleasesWithTracklist, st.ReleasesWithCredits)
 	fmt.Fprintf(stdout, "  已有歌词发行: %d（曲目数: %d，已翻译曲目数: %d）\n", st.ReleasesWithLyrics, st.LyricTracks, st.TranslatedLyricTracks)
+	return ExitOK
+}
+
+func runGallerySearchReindex(args []string, stdout, stderr io.Writer) int {
+	fsFlags := newFlagSet("gallery search-reindex", stderr)
+	var dbPath string
+	var asJSON bool
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
+	const usage = "用法: musiclib gallery search-reindex --db <db> [--json]"
+	if isHelp, err := parseFlags(fsFlags, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
+	}
+	dbPath = strings.TrimSpace(dbPath)
+	if dbPath == "" {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db is required", usage, ExitUsage)
+	}
+
+	ctx := context.Background()
+	db, err := storage.OpenGalleryWriter(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	stats, err := storage.NewGalleryStore(db).RebuildSearchIndex(ctx)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, stats)
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "FTS5 搜索索引已重建（总计 %d）: works=%d albums=%d people=%d catalogs=%d\n",
+		stats.Total, stats.Works, stats.Albums, stats.People, stats.Catalogs)
 	return ExitOK
 }

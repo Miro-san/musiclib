@@ -978,6 +978,11 @@ func (s *IntakeService) linkGalleryBestEffort(
 	if clean.Enrich && (clean.DiscogsReleaseID > 0 || clean.MBID != "") {
 		s.enrichBestEffort(ctx, clean, release.ID, out)
 	}
+
+	// 5e. Best-effort FTS5 search index refresh (never fails intake commit).
+	if _, err := s.writeGallery.RebuildSearchIndex(ctx); err != nil {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("search index rebuild failed: %v", err))
+	}
 }
 
 func (s *IntakeService) fetchAndStoreCoverBestEffort(ctx context.Context, clean intake.IntakeItem, releaseID string, out *IntakeCommitResult) {

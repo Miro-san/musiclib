@@ -40,6 +40,7 @@
 | 31 | 2026-12-29 | B3 展厅采用 schema v5 `gallery_*` 9 表（`005_gallery_tables.sql`，3 层 `Work → Recording → Release` 模型）；`musiclib serve` 默认严格只读，仅在显式 `--gallery-state` 时启用独立单连接写池写轻量展厅状态（遇锁返回 HTTP 503 `DATABASE_BUSY`），严禁写入内核表；离线同步 `musiclib gallery sync` 仅只读消费 B2 `asset_*` 与本地文件（PR `#40` / `#41`）。 |
 | 32 | 2026-12-29 | 仓库采用 MIT 开源许可证（根目录 `LICENSE`）；唱片店扫码对照「手里这版与家里那版」（原 Issue `#29`）交由外部伴随仓库实现，不纳入当前 MusicLib 内核/B3 排期。 |
 | 33 | 2026-12-31 | 古典馆后端 PR-B1（契约 `MusicLib_Classical_Hall_Contract_V3.2.md`）：新增分支迁移 `007_classical_gallery.sql`（schema **v7**：28 表 / 34 显式索引 / 25 触发器，仅扩展 `gallery_*` 表，零改动内核表与 Pop 行为）；批准引入纯 Go 零 CGo 依赖 `gopkg.in/yaml.v3` 仅用于 `musiclib classical seed` 本地 YAML 预演/幂等导入（默认 dry-run，`--apply` 写库，严禁自动新建 Core `artists`/`releases`/`collection_items`）；新增 4 个只读 HTTP 接口（`/api/v1/classical/composers`、`/api/v1/classical/composers/{artist_id}/works`、`/api/v1/classical/works/{work_id}`、`/api/v1/classical/search-index`）。 |
+| 34 | 2027-01-01 | 全库搜索底座与古典版本扩展（`feat/classical-search-fts5`）：复用 schema v7 已有古典字段，迁移 `008_gallery_search_fts.sql`（schema **v8**：28 业务表 + 6 FTS5 表 = 34 表，34 显式索引 / 25 触发器）仅在 `gallery_release_profiles` 新增 `edition_note` / `review_badges_json` 并建立 SQLite FTS5 `trigram` 虚拟表 `gallery_search_fts`（零新增第三方依赖、零独立搜索引擎、零改动内核表与 `web/`）；新增只读 `GET /api/v1/search?q=&limit=`（1–2 字中文短词自动走 `LIKE` 兜底）及 `musiclib gallery search-reindex` 命令；`ApplyClassicalSeed` 同事务原子重建索引，`intake` 入库后尽力刷新索引。 |
 
 ## 待决
 

@@ -44,7 +44,8 @@ var expectedV1Tables = []string{
 	"source_metadata",
 }
 
-// expectedTables is the full current table set after migration 006: 28 tables.
+// expectedTables is the full current table set after migration 008: 34 tables
+// (28 base tables + 6 tables created by gallery_search_fts virtual table).
 var expectedTables = []string{
 	"artist_aliases",
 	"artists",
@@ -63,6 +64,12 @@ var expectedTables = []string{
 	"gallery_recordings",
 	"gallery_release_contents",
 	"gallery_release_profiles",
+	"gallery_search_fts",
+	"gallery_search_fts_config",
+	"gallery_search_fts_content",
+	"gallery_search_fts_data",
+	"gallery_search_fts_docsize",
+	"gallery_search_fts_idx",
 	"gallery_track_lyric_translations",
 	"gallery_track_lyrics",
 	"gallery_wishlist",

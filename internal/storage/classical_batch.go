@@ -26,9 +26,11 @@ type ClassicalDigitalCopyRow struct {
 
 // ClassicalReleaseRow pairs a Core release with classical profile attributes.
 type ClassicalReleaseRow struct {
-	Release   core.Release
-	IsBoxSet  bool
-	DiscCount *int
+	Release          core.Release
+	IsBoxSet         bool
+	DiscCount        *int
+	EditionNote      string
+	ReviewBadgesJSON string
 }
 
 // ClassicalBatch holds all read-only data needed by Classical Hall P1-P3 and
@@ -77,7 +79,7 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 	relRows, err := tx.QueryContext(ctx,
 		`SELECT r.id, r.title, r.label, r.catalog_number, r.barcode, r.release_year, r.year_precision,
 		        r.release_date_text, r.country, r.format, r.status, r.notes, r.version, r.created_at, r.updated_at,
-		        p.is_box_set, p.disc_count
+		        p.is_box_set, p.disc_count, p.edition_note, p.review_badges_json
 		   FROM releases r
 		   JOIN gallery_release_profiles p ON p.release_id = r.id AND p.repertoire = 'classical'
 		  WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = r.id AND ci.status = 'active')`)
@@ -86,14 +88,14 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 	}
 	for relRows.Next() {
 		var r core.Release
-		var label, catNo, barcode, dateText, country, format, notes sql.NullString
+		var label, catNo, barcode, dateText, country, format, notes, editionNote, reviewBadges sql.NullString
 		var year, discCount sql.NullInt64
 		var prec, status string
 		var isBoxSet int
 		if err := relRows.Scan(
 			&r.ID, &r.Title, &label, &catNo, &barcode, &year, &prec,
 			&dateText, &country, &format, &status, &notes, &r.Version, &r.CreatedAt, &r.UpdatedAt,
-			&isBoxSet, &discCount,
+			&isBoxSet, &discCount, &editionNote, &reviewBadges,
 		); err != nil {
 			_ = relRows.Close()
 			return ClassicalBatch{}, fmt.Errorf("storage: scan classical release batch: %w", err)
@@ -109,9 +111,11 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 		r.Status = core.ReleaseStatus(status)
 		r.Notes = notes.String
 		batch.Releases[r.ID] = ClassicalReleaseRow{
-			Release:   r,
-			IsBoxSet:  isBoxSet != 0,
-			DiscCount: intPtrFromNull(discCount),
+			Release:          r,
+			IsBoxSet:         isBoxSet != 0,
+			DiscCount:        intPtrFromNull(discCount),
+			EditionNote:      editionNote.String,
+			ReviewBadgesJSON: reviewBadges.String,
 		}
 	}
 	if err := relRows.Err(); err != nil {
@@ -763,14 +767,17 @@ func (s *GalleryStore) ApplyClassicalSeed(ctx context.Context, input ClassicalSe
 		}
 		if _, err := conn.ExecContext(ctx,
 			`INSERT INTO gallery_release_profiles
-			    (release_id, repertoire, is_box_set, disc_count, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?)
+			    (release_id, repertoire, is_box_set, disc_count, edition_note, review_badges_json, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(release_id) DO UPDATE SET
-			    repertoire = excluded.repertoire,
-			    is_box_set = excluded.is_box_set,
-			    disc_count = excluded.disc_count,
-			    updated_at = excluded.updated_at`,
-			rp.ReleaseID, rep, boolToInt(rp.IsBoxSet), nullInt(rp.DiscCount), now, now); err != nil {
+			    repertoire         = excluded.repertoire,
+			    is_box_set         = excluded.is_box_set,
+			    disc_count         = excluded.disc_count,
+			    edition_note       = excluded.edition_note,
+			    review_badges_json = excluded.review_badges_json,
+			    updated_at         = excluded.updated_at`,
+			rp.ReleaseID, rep, boolToInt(rp.IsBoxSet), nullInt(rp.DiscCount),
+			nullString(rp.EditionNote), nullString(rp.ReviewBadgesJSON), now, now); err != nil {
 			return rollback(fmt.Errorf("storage: seed gallery_release_profile %q: %w", rp.ReleaseID, err))
 		}
 	}
@@ -779,6 +786,10 @@ func (s *GalleryStore) ApplyClassicalSeed(ctx context.Context, input ClassicalSe
 		if err := upsertReleaseContentExec(ctx, conn, rc); err != nil {
 			return rollback(err)
 		}
+	}
+
+	if _, err := s.rebuildSearchIndexConn(ctx, conn); err != nil {
+		return rollback(fmt.Errorf("storage: rebuild search index during classical seed: %w", err))
 	}
 
 	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
