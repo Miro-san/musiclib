@@ -15,11 +15,11 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-30，基线 `main` `6d40eaa`）
+## 1. 当前状态（2026-12-31，基线 `main` `3c44c2d`）
 
 | 能力 | 状态 |
 | --- | --- |
-| SQLite 账本 schema（v6：28 表 / 33 显式索引 / 25 触发器）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）+ `006_gallery_lyric_translations.sql`（非中文歌词隔离译文表） |
+| SQLite 账本 schema（v7：含 `007_classical_gallery.sql`）、迁移、备份/恢复、幂等事务 | ✅ K-1～K-6 + `004_asset_tables.sql` + `005_gallery_tables.sql`（3 层 `Work → Recording → Release` 双轨表）+ `006_gallery_lyric_translations.sql`（非中文歌词隔离译文表）+ `007_classical_gallery.sql`（古典馆作品/演绎/版本扩展） |
 | **内核 v1（K-1～K-6）：登记、查询、修改、撤销、版次确认、统计收藏** | ✅ 已实现（含 `#33` #30 版次/目录号冲突保守匹配与 `--choose-reason` 强约束） |
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
 | **B1 数字归档整理**：`tidy <plan\|apply\|resume>` 写入闭环 + `#38` 多图无损改写与 H-010 流式清洗 | ✅ 已实现 FLAC / ID3v2.3&2.4 / MP4 主图定点替换、完整块回读、RFC 9639 边界验证与零重编码流式暂存（30 MB 合成样本与 `-race` CI 全绿）；真实 NAS 批量验收待执行 |
@@ -29,8 +29,10 @@ flowchart LR
 | **B3 展厅离线入库与在线批量补全 CLI** | ✅ 已实现 `musiclib gallery <cover-register\|lyrics-import\|enrich\|enrich-batch\|status\|sync>`（离线批量封面/主色缓存、`large_cover > folder` 优先级、`ffprobe` 含 `stream_tags` 曲目表、双路歌词优先级 `manual > local_file > embedded_tag > lrclib`、可选 `--auto-match` 保守匹配、LRCLIB 补歌词、非中文歌词 OpenAI-compatible 隔离译文），严守零内核写入 |
 | **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（如 CrateScout）接入 |
 | 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、关键三包 `-race`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| **B3 PC Gallery V4.0（Stage 4）** | ✅ 已收官合入 `main`（设计文档见 [branches/pc-gallery-v4.0.md](branches/pc-gallery-v4.0.md)）：完成 PR 4.1–4.5、外部审计修复 `#45`–`#53` 与 3 项 P1/P2 浏览器复测修复（刷新后退会话隔离 token、筛选清空恢复左侧展位、重复搜索抓轨路径展开与 `Enter` 竞态防误触、窄屏刷新详情自动定位）；前端单测 `66/66` 全绿，零 Go / CGo 改动 |
-| 后续优先级：本地实体条码/目录号快录 → 展厅译文只读 API 与古典馆（Stage 5）→ iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
+| **B3 PC Gallery V4.0（Stage 4）与 V4.1 详情覆层** | ✅ 已收官合入 `main`（设计文档见 [branches/pc-gallery-v4.0.md](branches/pc-gallery-v4.0.md)）：完成 PR 4.1–4.5、外部审计修复 `#45`–`#53`、3 项 P1/P2 浏览器复测修复及 V4.1 详情覆层/双击/A-Z 艺人选择器/完整专辑档案 |
+| **Classical Hall（Stage 5）PR-B1 & PR-F1** | ✅ 已合入 `main`（`2c6774b`、`3c44c2d`）：迁移 `007_classical_gallery.sql`、4 个古典只读端点（`composers` / `works` / `work detail` / `search-index`）、YAML seed CLI 与古典前端首版（含 `⌘K` 古典区块） |
+| 待合并本地分支 | ⏳ `feat/physical-intake-backend`（`9e04b56`：实体唱片入库分支）与 `feat/gallery-backend-polish`（`9664c14`：歌词译文只读 API、MusicBrainz 503 退避、合辑单曲艺人透传、LRCLIB 脏数据校验）待合并 |
+| 后续优先级：全库 FTS5 检索底座与古典馆扩展 → iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
@@ -61,7 +63,7 @@ flowchart LR
 | --- | --- | --- |
 | **B1 数字归档整理** | ✅ 已选 `#34` 为唯一写入主线，合入 `#33` 修复、评审补丁与 `#32` 独有能力（MusicBrainz 降级、`H-011` 垃圾标签清理、`H-109` `--strip-privacy` 隐私原子清理、FLAC 前置 ID3v2 / 64 KiB 尾部扫描）。详见 [branches/archive.md](branches/archive.md) 与 [FILE-STANDARD.md](FILE-STANDARD.md) | R-001～R-006、Slice 4 |
 | **B2 数字资产与备份状态** | ✅ `asset_*` 5 表（schema v4，含 `physical_identity`）、逐份数字拷贝备份核验、同目录/符号链接/硬链接拒绝、一致性/独立性/验证时间分离输出、单件 SQL 下推查询及 `musiclib asset` CLI 已实现并验证。详见 [branches/asset.md](branches/asset.md) | Slice 3 |
-| **B3 录入与唱片墙** | 🚧 Mobile Pop Gallery V3.0（`#40`）、`musiclib gallery` 离线同步 CLI（`#41`）、B1 实测修复（`#43`）、`gallery enrich-batch` 在线批量补全 / Schema v6 隔离译文表（`#44`）及 **PC Gallery V4.0 Stage 4（`#45`–`#53` + 3 项 P1/P2 复测修复）** 均已合入 `main`；下一步为展厅译文只读 API、古典馆（Stage 5）与本地实体条码快录 | Slice 2 |
+| **B3 录入与唱片墙** | 🚧 Mobile Pop Gallery V3.0（`#40`）、`musiclib gallery` 离线同步 CLI（`#41`）、B1 实测修复（`#43`）、`gallery enrich-batch` 在线批量补全 / Schema v6 隔离译文表（`#44`）、PC Gallery V4.0 Stage 4（`#45`–`#53` + V4.1 详情覆层）及 Classical Hall Stage 5 PR-B1 / PR-F1（`2c6774b`、`3c44c2d`）均已合入 `main`；实体入库与后端收口分支待合并 | Slice 2 |
 | **B4 外部候选源** | ✅ 只读 MusicBrainz 图谱与 Discogs 版次/证据（含 `MasterID`）已合入 `main`（`#37`、`#39`），只提供候选与证据，不自动写内核 | Slice 6 前置 |
 | **B5 旧数字曲库** | APE+CUE、音频校验、标签修正、补正清单 | Slice 5 |
 | **B6 AI 淘碟** | 条码/目录号 → 单张图片 → 整箱识别 | Slice 6–7 |
@@ -74,12 +76,12 @@ flowchart LR
 
 > 以下事项均已确认不阻塞当前主线，等展厅前端联调或真实曲库大批量导入后再按实际痛点排期：
 
-- **配合前端联调（最先做）**：`serve.go` 暴露 `gallery_track_lyric_translations` 只读译文接口；前端 `PopLyricSheet` 渲染时兼容/剥离增强型逐字 LRC（`<mm:ss.xxx>`）标签（保留数据库原始词级时间轴）。
+- **配合前端联调（后端已完成待合并）**：`feat/gallery-backend-polish` 已在 `serve.go` 暴露 `gallery_track_lyric_translations` 只读译文接口（`?lang=` 与 `translation_stale`）；前端 `PopLyricSheet` 渲染时兼容/剥离增强型逐字 LRC（`<mm:ss.xxx>`）标签（保留数据库原始词级时间轴）。
 - **中文简繁与搜索偏好**：展示与入库尽量保留简体中文（已确认 MusicBrainz 覆写简体曲名符合偏好），后续在搜索层考虑繁简归一匹配（不改原始文件）。
 - **第二歌词源评估**：保持 LRCLIB 为默认主力；后续若缺口明显，优先加**网易云音乐**作为显式开启的本地个人回退源（补齐华语简体缺口与社区校对 `tlyric` 英中翻译），而非曲库偏小的 AMLL TTML。
-- **LRCLIB 脏数据交叉校验**：本地音频时长 vs `synced_lrc` 最大时间戳、同专辑曲目正文重复检测、极短过场曲可疑提示（错误条目手工覆盖标 `manual` 即可永久锁死）。
-- **外部 API 稳健性**：放大 MusicBrainz 公共接口 `HTTP 503` 退避重试（如 `2s → 4s → 8s`，3 次重试）；合辑（`Various Artists`）后续为 `tracklist_json` 补单曲艺人以提升 LRCLIB 命中率。
-- **Discogs 全面接入**：底层 `SearchReleases` / `GetRelease` 已就绪，待做**实体唱片条码/目录号快录**时统一接入多源裁决与 Credits 补全（注意需个人 Token、限流 3s/次、仅限实体媒介）。
+- **LRCLIB 脏数据交叉校验**：✅ 已在 `feat/gallery-backend-polish` 实现（纯函数校验 + warnings + `--strict-lrclib` 拦截，绝不覆写 `manual`）。
+- **外部 API 稳健性**：✅ 已在 `feat/gallery-backend-polish` 实现（MusicBrainz 默认 503 退避 `2s → 4s → 8s` 与冷却；合辑单曲艺人透传 `ArchiveTrack.Artist`）。
+- **Discogs 全面接入**：🚧 `feat/physical-intake-backend` 已接入实体唱片入库与手工兜底搜索（`--enable-intake`）；后续按需补充多源裁决。
 - **文件整理长尾**：古典乐目录模板（`classical` profile）与 B5 整轨镜像（`APE/FLAC/WAV + CUE`）无损拆轨。
 
 ## 5. 工作方式
