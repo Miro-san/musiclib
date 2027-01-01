@@ -223,3 +223,43 @@ func TestRebuildSearchIndexExcludesRevokedAndAtomicOnSeed(t *testing.T) {
 		t.Fatalf("revoked-only release leaked into search index: %+v", revokedHits)
 	}
 }
+
+func TestSearchGalleryFTSLikeEmptyGroupAndSynonymScoring(t *testing.T) {
+	db, _ := openFixtureDB(t)
+	ctx := context.Background()
+
+	insertArtist(t, db, fixtureArtistID, "Mozart")
+	insertRelease(t, db, fixtureRelease1ID, "Sonata K. 448", 1985)
+	insertCollectionItem(t, db, fixtureItem1ID, fixtureRelease1ID, "physical")
+	mustExec(t, db, `INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES (?, ?, 1, 'main', 'Mozart')`,
+		fixtureRelease1ID, fixtureArtistID)
+
+	gs := NewGalleryStore(db)
+	if _, err := gs.RebuildSearchIndex(ctx); err != nil {
+		t.Fatalf("RebuildSearchIndex: %v", err)
+	}
+
+	// Empty / whitespace-only token groups must never panic and must return empty results.
+	for _, groups := range [][][]string{
+		{{}},
+		{{}, {"  "}},
+		{{""}, {}},
+	} {
+		rows, err := gs.SearchGalleryFTS(ctx, "albums", false, "", groups, 10)
+		if err != nil {
+			t.Fatalf("SearchGalleryFTS(%v): unexpected error: %v", groups, err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("SearchGalleryFTS(%v) = %d rows, want 0", groups, len(rows))
+		}
+	}
+
+	// Leading empty group followed by synonym group scores against every synonym in first non-empty group.
+	rows, err := gs.SearchGalleryFTS(ctx, "albums", false, "", [][]string{{}, {"nonexistent", "Sonata"}}, 10)
+	if err != nil {
+		t.Fatalf("SearchGalleryFTS(synonym): %v", err)
+	}
+	if len(rows) != 1 || rows[0].Score != -10.0 {
+		t.Fatalf("expected primary_text score -10.0 for synonym match, got %+v", rows)
+	}
+}

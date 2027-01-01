@@ -1386,6 +1386,55 @@ func (s *GalleryStore) ListContentsByRelease(ctx context.Context, releaseID stri
 	return out, rows.Err()
 }
 
+// ListFirstWorkIDByReleaseIDs batch-loads the first linked work_id (ordered by
+// content position ASC, content id ASC) for each release in releaseIDs.
+func (s *GalleryStore) ListFirstWorkIDByReleaseIDs(ctx context.Context, releaseIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(releaseIDs))
+	if len(releaseIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(releaseIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(releaseIDs) {
+			end = len(releaseIDs)
+		}
+		chunk := releaseIDs[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx,
+			`SELECT rc.release_id, r.work_id
+			   FROM gallery_release_contents rc
+			   JOIN gallery_recordings r ON r.id = rc.recording_id
+			  WHERE rc.release_id IN (`+strings.Join(placeholders, ",")+`)
+			  ORDER BY rc.release_id ASC, rc.position ASC, rc.id ASC`,
+			args...)
+		if err != nil {
+			return nil, fmt.Errorf("storage: batch list first work_id by release_ids: %w", err)
+		}
+		for rows.Next() {
+			var relID, workID string
+			if err := rows.Scan(&relID, &workID); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("storage: scan first work_id by release_id: %w", err)
+			}
+			if _, exists := out[relID]; !exists {
+				out[relID] = workID
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+	}
+	return out, nil
+}
+
 func (s *GalleryStore) DeleteReleaseContent(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM gallery_release_contents WHERE id = ?`, id)
 	if err != nil {

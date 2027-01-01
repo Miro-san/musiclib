@@ -218,7 +218,12 @@ func openRaw(ctx context.Context, path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: open database: %w", err)
 	}
-	db.SetMaxOpenConns(0) // unlimited; per-connection PRAGMAs come from the DSN
+	// Unlimited open connections allows concurrent WAL readers without blocking
+	// each other; per-connection PRAGMAs (foreign_keys, busy_timeout, etc.) are
+	// enforced via the DSN. Concurrent write-heavy servers should open a
+	// dedicated single-connection writer pool via OpenGalleryWriter to serialize
+	// in-process writes and avoid SQLITE_BUSY contention.
+	db.SetMaxOpenConns(0)
 
 	if err := configureDatabase(ctx, db); err != nil {
 		_ = db.Close()

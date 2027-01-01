@@ -970,22 +970,56 @@ func (s *GalleryStore) SearchGalleryFTS(
 	args := []any{entityGroup}
 	const combinedExpr = `(lower(primary_text) || ' ' || lower(alias_text) || ' ' || lower(catalog_text) || ' ' || lower(people_text) || ' ' || lower(extra_text))`
 
+	var firstNonEmptyGroup []string
 	for _, group := range likeTokenGroups {
 		if len(group) == 0 {
 			continue
 		}
 		orParts := make([]string, 0, len(group))
+		nonEmpty := make([]string, 0, len(group))
 		for _, tok := range group {
-			pat := "%" + escapeSQLiteLike(strings.ToLower(tok)) + "%"
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			nonEmpty = append(nonEmpty, t)
+			pat := "%" + escapeSQLiteLike(strings.ToLower(t)) + "%"
 			orParts = append(orParts, combinedExpr+` LIKE ? ESCAPE '\'`)
 			args = append(args, pat)
 		}
+		if len(orParts) == 0 {
+			continue
+		}
+		if len(firstNonEmptyGroup) == 0 {
+			firstNonEmptyGroup = nonEmpty
+		}
 		clauses = append(clauses, "("+strings.Join(orParts, " OR ")+")")
 	}
+	if len(firstNonEmptyGroup) == 0 {
+		return []GallerySearchRow{}, nil
+	}
 
-	// Score by first token group match priority (title > catalog > alias > people > extra).
-	firstPat := "%" + escapeSQLiteLike(strings.ToLower(likeTokenGroups[0][0])) + "%"
-	orderArgs := []any{firstPat, firstPat, firstPat, firstPat}
+	// Score by first non-empty token group match priority (title > catalog > alias > people > extra),
+	// evaluating every synonym in that group so alias/catalog expansions rank accurately.
+	buildColMatch := func(col string) (string, []any) {
+		parts := make([]string, 0, len(firstNonEmptyGroup))
+		cArgs := make([]any, 0, len(firstNonEmptyGroup))
+		for _, tok := range firstNonEmptyGroup {
+			parts = append(parts, "lower("+col+") LIKE ? ESCAPE '\\'")
+			cArgs = append(cArgs, "%"+escapeSQLiteLike(strings.ToLower(tok))+"%")
+		}
+		return "(" + strings.Join(parts, " OR ") + ")", cArgs
+	}
+	primCond, primArgs := buildColMatch("primary_text")
+	catCond, catArgs := buildColMatch("catalog_text")
+	aliasCond, aliasArgs := buildColMatch("alias_text")
+	peopleCond, peopleArgs := buildColMatch("people_text")
+
+	orderArgs := make([]any, 0, len(firstNonEmptyGroup)*4)
+	orderArgs = append(orderArgs, primArgs...)
+	orderArgs = append(orderArgs, catArgs...)
+	orderArgs = append(orderArgs, aliasArgs...)
+	orderArgs = append(orderArgs, peopleArgs...)
 	queryArgs := append(orderArgs, args...)
 	queryArgs = append(queryArgs, limit)
 
@@ -993,10 +1027,10 @@ func (s *GalleryStore) SearchGalleryFTS(
 		`SELECT doc_key, entity_group, entity_id, repertoire, title, subtitle, cover_url, nav_json,
 		        primary_text, alias_text, catalog_text, people_text, extra_text,
 		        CASE
-		            WHEN lower(primary_text) LIKE ? ESCAPE '\' THEN -10.0
-		            WHEN lower(catalog_text) LIKE ? ESCAPE '\' THEN -8.0
-		            WHEN lower(alias_text)   LIKE ? ESCAPE '\' THEN -6.0
-		            WHEN lower(people_text)  LIKE ? ESCAPE '\' THEN -5.0
+		            WHEN `+primCond+` THEN -10.0
+		            WHEN `+catCond+` THEN -8.0
+		            WHEN `+aliasCond+` THEN -6.0
+		            WHEN `+peopleCond+` THEN -5.0
 		            ELSE -2.0
 		        END AS score
 		   FROM gallery_search_fts

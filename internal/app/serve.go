@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path"
@@ -600,13 +602,18 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			}
 			return relatedCandidates[i].ID < relatedCandidates[j].ID
 		})
+		relatedIDs := make([]string, 0, len(relatedCandidates))
+		for _, rel := range relatedCandidates {
+			relatedIDs = append(relatedIDs, rel.ID)
+		}
+		ownedByRel, oerr := ledger.FindActiveItemsByReleaseIDs(ctx, relatedIDs)
+		if oerr != nil {
+			writeReadError(w, oerr)
+			return
+		}
 		related := make([]apiRelatedReleaseDTO, 0)
 		for _, rel := range relatedCandidates {
-			owned, oerr := listAllActiveItems(ctx, ledger, storage.ItemFilter{ReleaseID: rel.ID})
-			if oerr != nil {
-				writeReadError(w, oerr)
-				return
-			}
+			owned := ownedByRel[rel.ID]
 			if len(owned) == 0 {
 				continue
 			}
@@ -817,28 +824,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, code, errCode, msg, "")
 			return
 		}
-		etag := `"` + cov.SHA256 + `"`
-		w.Header().Set("ETag", etag)
-		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
-		if etagMatches(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover file not found", "")
-				return
-			}
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
-			return
-		}
-		w.Header().Set("Content-Type", cov.MimeType)
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+		serveImageFile(w, r, fullPath, cov.MimeType, "public, max-age=86400, immutable", `"`+cov.SHA256+`"`, "cover file not found")
 	})
 
 	mux.HandleFunc("/api/v1/gallery/artists/", func(w http.ResponseWriter, r *http.Request) {
@@ -879,22 +865,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, code, errCode, msg, "")
 			return
 		}
-		data, err := os.ReadFile(fullPath)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
-				return
-			}
-			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
-			return
-		}
-		w.Header().Set("Content-Type", http.DetectContentType(data))
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+		serveImageFile(w, r, fullPath, "", "public, max-age=86400", "", "artist hero image not found")
 	})
 
 	// --- Classical Hall read-only endpoints ---
@@ -1322,6 +1293,12 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 					"start server with --enable-intake")
 				return
 			}
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				if errMsg := checkSameOriginWrite(r); errMsg != "" {
+					writeHTTPError(w, http.StatusForbidden, "FORBIDDEN", errMsg, "send write requests from the same origin")
+					return
+				}
+			}
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -1333,9 +1310,98 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 					"use GET or HEAD")
 				return
 			}
+			if errMsg := checkSameOriginWrite(r); errMsg != "" {
+				writeHTTPError(w, http.StatusForbidden, "FORBIDDEN", errMsg, "send write requests from the same origin")
+				return
+			}
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackListenAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(host)
+}
+
+// checkSameOriginWrite guards browser-originated write requests against CSRF
+// using Fetch Metadata (Sec-Fetch-Site) and Origin headers. Non-browser clients
+// (CLI, curl, unit tests) that omit both headers are permitted.
+func checkSameOriginWrite(r *http.Request) string {
+	if sfs := strings.TrimSpace(strings.ToLower(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		switch sfs {
+		case "same-origin", "same-site", "none":
+		default:
+			return fmt.Sprintf("cross-site write request rejected (Sec-Fetch-Site=%s)", sfs)
+		}
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if strings.EqualFold(origin, "null") {
+			return "write request with null Origin rejected"
+		}
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return "write request with invalid Origin rejected"
+		}
+		if !strings.EqualFold(u.Host, r.Host) {
+			reqHost := r.Host
+			if h, _, splitErr := net.SplitHostPort(r.Host); splitErr == nil {
+				reqHost = h
+			}
+			// Allow local dev proxies (e.g. Vite on localhost -> Go on 127.0.0.1)
+			// only when both Origin and target Host are loopback.
+			if !isLoopbackHost(u.Hostname()) || !isLoopbackHost(reqHost) {
+				return fmt.Sprintf("cross-origin write request rejected (Origin=%s)", u.Host)
+			}
+		}
+	}
+	return ""
+}
+
+func serveImageFile(w http.ResponseWriter, r *http.Request, fullPath, mimeType, cacheControl, etag, notFoundMsg string) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	f, err := os.Open(fullPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", notFoundMsg, "")
+			return
+		}
+		writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", notFoundMsg, "")
+		return
+	}
+	if strings.TrimSpace(mimeType) != "" {
+		w.Header().Set("Content-Type", mimeType)
+	}
+	http.ServeContent(w, r, filepath.Base(fullPath), info.ModTime(), f)
 }
 
 func isIntakeRoute(urlPath string) bool {
@@ -1640,7 +1706,13 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 			},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+
+	if (galleryState || enableIntake) && !isLoopbackListenAddr(addr) {
+		fmt.Fprintf(stderr, "警告: 当前写接口已开启且监听在非回环地址 %s（无鉴权），请仅在受信任的局域网内使用\n", addr)
 	}
 
 	errCh := make(chan error, 1)

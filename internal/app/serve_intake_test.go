@@ -255,3 +255,75 @@ func TestServeIntakeEnabledPreviewCommitAndSearch(t *testing.T) {
 		t.Fatalf("unexpected batch out: %+v", batchOut)
 	}
 }
+
+func TestServeWriteCSRFAndOriginGuard(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "serve-csrf.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	handler := NewReadOnlyAPIHandler(NewLedgerService(db), NewAssetService(db), ServeOptions{
+		AppVersion:      "test",
+		GalleryWritable: true,
+		GalleryWriteDB:  db,
+		IntakeEnabled:   true,
+		IntakeWriteDB:   db,
+	})
+
+	blockedCases := []struct {
+		name         string
+		method       string
+		path         string
+		secFetchSite string
+		origin       string
+		host         string
+	}{
+		{"intake cross-site Sec-Fetch-Site", http.MethodPost, "/api/v1/intake/preview", "cross-site", "", "127.0.0.1:8080"},
+		{"intake cross-origin Origin", http.MethodPost, "/api/v1/intake/preview", "", "https://evil.example", "127.0.0.1:8080"},
+		{"intake null Origin", http.MethodPost, "/api/v1/intake/commit", "", "null", "127.0.0.1:8080"},
+		{"gallery cross-site Sec-Fetch-Site", http.MethodPost, "/api/v1/pop/views", "cross-site", "", "127.0.0.1:8080"},
+		{"gallery cross-origin Origin", http.MethodPut, "/api/v1/pop/wishlist", "", "https://evil.example", "127.0.0.1:8080"},
+	}
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"artist":"Lamp","title":"恋人へ"}`))
+			req.Host = tc.host
+			if tc.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
+			}
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("status = %d body=%s, want 403 FORBIDDEN", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// Same-origin and loopback dev proxy (localhost -> 127.0.0.1) are permitted.
+	for _, tc := range []struct {
+		name   string
+		origin string
+		host   string
+	}{
+		{"same-origin", "http://127.0.0.1:8080", "127.0.0.1:8080"},
+		{"loopback dev proxy", "http://localhost:5173", "127.0.0.1:8080"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/intake/preview", strings.NewReader(`{"artist":"Lamp","title":"恋人へ"}`))
+			req.Host = tc.host
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

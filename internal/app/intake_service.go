@@ -340,15 +340,9 @@ func (s *IntakeService) previewNormalized(ctx context.Context, clean intake.Inta
 	if err != nil {
 		return IntakePreviewResult{}, err
 	}
-	workIDByRel := make(map[string]string, len(allRelIDs))
-	for _, rid := range allRelIDs {
-		contents, cerr := s.readGallery.ListContentsByRelease(ctx, rid)
-		if cerr != nil {
-			return IntakePreviewResult{}, cerr
-		}
-		if len(contents) > 0 {
-			workIDByRel[rid] = contents[0].Work.ID
-		}
+	workIDByRel, err := s.readGallery.ListFirstWorkIDByReleaseIDs(ctx, allRelIDs)
+	if err != nil {
+		return IntakePreviewResult{}, err
 	}
 
 	buildSummary := func(rel core.Release, reasons []string) intake.ExistingReleaseSummary {
