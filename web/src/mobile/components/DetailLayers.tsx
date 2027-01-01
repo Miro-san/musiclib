@@ -15,19 +15,19 @@ import {
 import type {
   ApiPopAlbum,
   ApiPopArtist,
-  ApiPopTrackLyrics,
   ClassicalComposerWorksResponse,
   ClassicalPerformerDetailResponse,
   ClassicalRecording,
   ClassicalRecordingRelease,
   ClassicalWorkDetailResponse,
   DataSourceMode,
+  MobileTrackLyricsDTO,
   NavEntry,
   NavEntryType,
 } from "../types";
 import { mobileApi } from "../api";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
-import { formatCatalogueCode } from "../navigation";
+import { formatCatalogueCode, stripMobileLrcTimestamps } from "../navigation";
 
 interface DetailLayerProps {
   mode: DataSourceMode;
@@ -254,12 +254,23 @@ function PopAlbumDetailView({
   const [selectedRelIdx, setSelectedRelIdx] = useState(0);
   const [activeLyrics, setActiveLyrics] = useState<{
     key: string;
-    data: ApiPopTrackLyrics | null;
+    data: MobileTrackLyricsDTO | null;
     loading: boolean;
   } | null>(null);
+  const lyricsReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      lyricsReqSeqRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
+    lyricsReqSeqRef.current += 1;
     setError(null);
     setAlbum(null);
     setSelectedRelIdx(0);
@@ -286,11 +297,14 @@ function PopAlbumDetailView({
   const handleToggleLyrics = async (releaseId: string, disc: number, track: number) => {
     const key = `${releaseId}-${disc}-${track}`;
     if (activeLyrics?.key === key) {
+      lyricsReqSeqRef.current += 1;
       setActiveLyrics(null);
       return;
     }
+    const seq = ++lyricsReqSeqRef.current;
     setActiveLyrics({ key, data: null, loading: true });
     const lyr = await mobileApi.getTrackLyrics(mode, releaseId, disc, track);
+    if (!mountedRef.current || lyricsReqSeqRef.current !== seq) return;
     setActiveLyrics({ key, data: lyr, loading: false });
   };
 
@@ -444,9 +458,42 @@ function PopAlbumDetailView({
                     </div>
                     {isOpen && (
                       <div className="mt-2 p-3 rounded-[var(--r-md)] bg-[var(--glass)] text-xs whitespace-pre-line leading-relaxed opacity-85">
-                        {activeLyrics.loading
-                          ? "读取歌词中…"
-                          : activeLyrics.data?.plain_text || "暂无纯文本歌词"}
+                        {(() => {
+                          if (activeLyrics.loading) return "读取歌词中…";
+                          const body =
+                            activeLyrics.data?.plain_text?.trim() ||
+                            (activeLyrics.data?.synced_lrc
+                              ? stripMobileLrcTimestamps(activeLyrics.data.synced_lrc)
+                              : "");
+                          const translations = activeLyrics.data?.translations ?? [];
+                          if (!body && translations.length === 0) {
+                            return "暂无可用歌词";
+                          }
+                          return (
+                            <div className="space-y-3">
+                              {body && <div>{body}</div>}
+                              {translations.map((trItem, tIdx) => {
+                                const tBody =
+                                  trItem.plain_text?.trim() ||
+                                  (trItem.synced_lrc
+                                    ? stripMobileLrcTimestamps(trItem.synced_lrc)
+                                    : "");
+                                if (!tBody) return null;
+                                return (
+                                  <div
+                                    key={trItem.id ?? `${trItem.target_lang}-${tIdx}`}
+                                    className="pt-2 border-t border-[var(--glass-border)] space-y-1"
+                                  >
+                                    <div className="ml-mono text-[10px] opacity-55">
+                                      译文 · {trItem.target_lang}
+                                    </div>
+                                    <div>{tBody}</div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
@@ -516,12 +563,29 @@ function PopArtistDetailView({
   const [wishTitle, setWishTitle] = useState("");
   const [wishYear, setWishYear] = useState("");
   const [wishBusy, setWishBusy] = useState(false);
+  const artistReqSeqRef = useRef(0);
+  const artistMountedRef = useRef(true);
+
+  useEffect(() => {
+    artistMountedRef.current = true;
+    return () => {
+      artistMountedRef.current = false;
+      artistReqSeqRef.current += 1;
+    };
+  }, []);
 
   const loadArtist = () => {
+    const seq = ++artistReqSeqRef.current;
     mobileApi
       .getPopArtist(mode, artistId)
-      .then((res) => setArtist(res))
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      .then((res) => {
+        if (!artistMountedRef.current || artistReqSeqRef.current !== seq) return;
+        setArtist(res);
+      })
+      .catch((err) => {
+        if (!artistMountedRef.current || artistReqSeqRef.current !== seq) return;
+        setError(err instanceof Error ? err.message : String(err));
+      });
   };
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import type { NavEntry, NavEntryType, NavigationState } from "./types";
+import type { NavEntry, NavEntryType, NavigationState, SearchHitDTO } from "./types";
 
 export function createInitialNavState(): NavigationState {
   return { stack: [], nextNavId: 1 };
@@ -105,4 +105,124 @@ export function formatCatalogueCode(
   if (!s) return n;
   if (!n) return s;
   return `${s} ${n}`;
+}
+
+/**
+ * Resolves a live or synthetic /api/v1/search hit into the exact Mobile V5.3
+ * detail layer target, respecting repertoire ("pop" vs "classical") and group.
+ */
+export function resolveSearchHitTarget(
+  hit: SearchHitDTO
+): { type: NavEntryType; id: string } | null {
+  const nav = hit.nav ?? {};
+  const isPop =
+    hit.repertoire === "pop" ||
+    hit.repertoire === "popular" ||
+    nav.view === "pop";
+
+  if (hit.group === "works") {
+    const id = nav.work_id || hit.id;
+    return id ? { type: "classical-work", id } : null;
+  }
+
+  if (hit.group === "albums" || hit.group === "catalogs") {
+    if (isPop) {
+      const id = nav.work_id || nav.album_id || nav.release_id || hit.id;
+      return id ? { type: "pop-album", id } : null;
+    }
+    if (nav.work_id) {
+      return { type: "classical-work", id: nav.work_id };
+    }
+    if (nav.artist_id) {
+      return { type: "classical-composer", id: nav.artist_id };
+    }
+    return hit.id ? { type: "classical-work", id: hit.id } : null;
+  }
+
+  if (hit.group === "people") {
+    if (isPop) {
+      const id = nav.artist_id || hit.id;
+      return id ? { type: "pop-artist", id } : null;
+    }
+    if (nav.performer_key) {
+      return { type: "classical-performer", id: nav.performer_key };
+    }
+    if (nav.composer_id) {
+      return { type: "classical-composer", id: nav.composer_id };
+    }
+    // Live /api/v1/search sets recording_id on classical performers, while composers only have artist_id.
+    if (nav.artist_id && nav.recording_id) {
+      return { type: "classical-performer", id: nav.artist_id };
+    }
+    if (nav.artist_id) {
+      return { type: "classical-composer", id: nav.artist_id };
+    }
+    // Unbound classical performers have hit.id === "" and map to performer_key "name:<lower>".
+    if (hit.title.trim()) {
+      return { type: "classical-performer", id: `name:${hit.title.trim().toLowerCase()}` };
+    }
+    if (nav.work_id) {
+      return { type: "classical-work", id: nav.work_id };
+    }
+    return null;
+  }
+
+  if (nav.album_id) return { type: "pop-album", id: nav.album_id };
+  if (nav.work_id) return { type: isPop ? "pop-album" : "classical-work", id: nav.work_id };
+  if (nav.artist_id) return { type: isPop ? "pop-artist" : "classical-composer", id: nav.artist_id };
+  return null;
+}
+
+/**
+ * Validates and builds query params for GET /api/v1/intake/search, which
+ * strictly requires exactly one of: barcode, catno+label, or artist+title.
+ */
+export function buildIntakeSearchParams(input: {
+  barcode?: string;
+  catno?: string;
+  label?: string;
+  artist?: string;
+  title?: string;
+}): { params?: { barcode?: string; catno?: string; label?: string; artist?: string; title?: string }; error?: string } {
+  const barcode = (input.barcode ?? "").trim();
+  const catno = (input.catno ?? "").trim();
+  const label = (input.label ?? "").trim();
+  const artist = (input.artist ?? "").trim();
+  const title = (input.title ?? "").trim();
+
+  const hasBarcode = barcode !== "";
+  const hasCatLabel = catno !== "" || label !== "";
+  const hasArtistTitle = artist !== "" || title !== "";
+  const modeCount = Number(hasBarcode) + Number(hasCatLabel) + Number(hasArtistTitle);
+
+  if (modeCount === 0) {
+    return { error: "请填写以下三组检索条件之一：条码、厂牌+目录编号，或艺人+专辑标题。" };
+  }
+  if (modeCount > 1) {
+    return { error: "后端检索仅支持三选一：请仅保留「条码」、「厂牌+编号」或「艺人+标题」其中一组。" };
+  }
+  if (hasBarcode) {
+    return { params: { barcode } };
+  }
+  if (hasCatLabel) {
+    if (!catno || !label) {
+      return { error: "按编号检索需同时填写厂牌（Label）与目录编号（CatNo）。" };
+    }
+    return { params: { catno, label } };
+  }
+  if (!artist || !title) {
+    return { error: "按名称检索需同时填写艺人（Artist）与专辑标题（Title）。" };
+  }
+  return { params: { artist, title } };
+}
+
+/**
+ * Strips [mm:ss.xx] LRC timestamps for clean reading when plain_text is absent.
+ */
+export function stripMobileLrcTimestamps(lrc: string): string {
+  return lrc
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:\[\d{1,2}:\d{2}(?:[.:]\d{1,3})?\]\s*)+/, ""))
+    .join("\n")
+    .trim();
 }

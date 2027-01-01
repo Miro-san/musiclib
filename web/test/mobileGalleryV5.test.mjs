@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildIntakeSearchParams,
   createInitialNavState,
   formatCatalogueCode,
   getWindowedIndices,
@@ -9,6 +10,8 @@ import {
   navPush,
   navReplaceTop,
   navTop,
+  resolveSearchHitTarget,
+  stripMobileLrcTimestamps,
 } from "../src/mobile/navigation.ts";
 import {
   buildAdaptivePalette,
@@ -86,4 +89,111 @@ test("formatCatalogueCode formats system and number cleanly", () => {
   assert.equal(formatCatalogueCode("Op.", "125"), "Op. 125");
   assert.equal(formatCatalogueCode(null, "988"), "988");
   assert.equal(formatCatalogueCode("", ""), "");
+});
+
+test("resolveSearchHitTarget routes all live /api/v1/search hit shapes accurately", () => {
+  // Pop album hit with live work_id + release_id must route to pop-album (NOT classical-work)
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "rel-lamp-1",
+      group: "albums",
+      repertoire: "pop",
+      title: "恋人へ",
+      matched_field: "primary",
+      cover_url: null,
+      nav: { view: "pop", release_id: "rel-lamp-1", work_id: "work-lamp-1", artist_id: "art-lamp" },
+    }),
+    { type: "pop-album", id: "work-lamp-1" }
+  );
+
+  // Pop catalog hit falls back to release_id when work_id is absent
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "rel-lamp-2",
+      group: "catalogs",
+      repertoire: "pop",
+      title: "Motel Bleu MBRC-005",
+      matched_field: "catalog",
+      cover_url: null,
+      nav: { view: "pop", release_id: "rel-lamp-2" },
+    }),
+    { type: "pop-album", id: "rel-lamp-2" }
+  );
+
+  // Classical composer person hit has artist_id without recording_id
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "art-bach",
+      group: "people",
+      repertoire: "classical",
+      title: "巴赫",
+      matched_field: "primary",
+      cover_url: null,
+      nav: { view: "classical", artist_id: "art-bach" },
+    }),
+    { type: "classical-composer", id: "art-bach" }
+  );
+
+  // Bound classical performer has artist_id + recording_id
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "art-gould",
+      group: "people",
+      repertoire: "classical",
+      title: "Glenn Gould",
+      matched_field: "primary",
+      cover_url: null,
+      nav: { view: "classical", artist_id: "art-gould", work_id: "w-bwv988", recording_id: "rec-1" },
+    }),
+    { type: "classical-performer", id: "art-gould" }
+  );
+
+  // Unbound classical performer has empty id and maps to name:<lower>
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "",
+      group: "people",
+      repertoire: "classical",
+      title: "Martha Argerich",
+      matched_field: "primary",
+      cover_url: null,
+      nav: { view: "classical", work_id: "w-k448", recording_id: "rec-2" },
+    }),
+    { type: "classical-performer", id: "name:martha argerich" }
+  );
+
+  // Pop artist hit routes to pop-artist
+  assert.deepEqual(
+    resolveSearchHitTarget({
+      id: "art-lamp",
+      group: "people",
+      repertoire: "pop",
+      title: "Lamp",
+      matched_field: "primary",
+      cover_url: null,
+      nav: { view: "pop", artist_id: "art-lamp" },
+    }),
+    { type: "pop-artist", id: "art-lamp" }
+  );
+});
+
+test("buildIntakeSearchParams enforces 3-way mutually exclusive backend search contract", () => {
+  assert.deepEqual(buildIntakeSearchParams({ barcode: "4526180005124" }), {
+    params: { barcode: "4526180005124" },
+  });
+  assert.deepEqual(buildIntakeSearchParams({ label: "Motel Bleu", catno: "MBRC-005" }), {
+    params: { label: "Motel Bleu", catno: "MBRC-005" },
+  });
+  assert.deepEqual(buildIntakeSearchParams({ artist: "Lamp", title: "恋人へ" }), {
+    params: { artist: "Lamp", title: "恋人へ" },
+  });
+  assert.ok(buildIntakeSearchParams({}).error);
+  assert.ok(buildIntakeSearchParams({ catno: "MBRC-005" }).error);
+  assert.ok(buildIntakeSearchParams({ artist: "Lamp" }).error);
+  assert.ok(buildIntakeSearchParams({ barcode: "123", artist: "Lamp", title: "恋人へ" }).error);
+});
+
+test("stripMobileLrcTimestamps cleans synced LRC timestamps cleanly", () => {
+  const raw = "[00:12.34]風が冷たくなって\n[00:16.50][00:17.00]冬の匂いがする";
+  assert.equal(stripMobileLrcTimestamps(raw), "風が冷たくなって\n冬の匂いがする");
 });

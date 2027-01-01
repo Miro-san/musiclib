@@ -75,14 +75,33 @@ export default function MobileGalleryApp({
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const historyDepthRef = useRef(0);
+  const suppressPopRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimer.current !== null) {
+        window.clearTimeout(toastTimer.current);
+        toastTimer.current = null;
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
+    if (!mountedRef.current) return;
     setToastMsg(msg);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMsg(null), 2600);
+    toastTimer.current = window.setTimeout(() => {
+      if (mountedRef.current) setToastMsg(null);
+    }, 2600);
   }, []);
 
   const loadAll = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [todayRes, albumsRes, artistsRes, worksRes, compRes, perfRes] =
@@ -94,6 +113,7 @@ export default function MobileGalleryApp({
           mobileApi.listClassicalComposers(dataSource),
           mobileApi.listClassicalPerformers(dataSource),
         ]);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setPopToday(todayRes);
       setPopAlbums(albumsRes.albums);
       setPopArtists(artistsRes.artists);
@@ -102,9 +122,12 @@ export default function MobileGalleryApp({
       setClassicalRecordingsTotal(compRes.summary.recording_count);
       setClassicalPerformers(perfRes.performers);
     } catch (err) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       showToast(err instanceof Error ? `载入失败：${err.message}` : "载入馆藏失败");
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [dataSource, showToast]);
 
@@ -125,9 +148,16 @@ export default function MobileGalleryApp({
     });
   };
 
-  // Sync browser back button with unified NavigationController
+  // Sync browser back button with unified NavigationController without orphan history entries
   useEffect(() => {
     const onPopState = () => {
+      if (suppressPopRef.current > 0) {
+        suppressPopRef.current -= 1;
+        return;
+      }
+      if (historyDepthRef.current > 0) {
+        historyDepthRef.current -= 1;
+      }
       setNavState((prev) => (prev.stack.length > 0 ? navPop(prev) : prev));
     };
     window.addEventListener("popstate", onPopState);
@@ -141,8 +171,20 @@ export default function MobileGalleryApp({
         if (res.action === "pushed") {
           try {
             window.history.pushState({ mlNavId: res.top.navId }, "");
+            historyDepthRef.current += 1;
           } catch {
             // ignore in restricted environments
+          }
+        } else if (res.action === "popped-to-existing") {
+          const dropped = prev.stack.length - res.state.stack.length;
+          if (dropped > 0 && historyDepthRef.current >= dropped) {
+            historyDepthRef.current -= dropped;
+            suppressPopRef.current += 1;
+            try {
+              window.history.go(-dropped);
+            } catch {
+              suppressPopRef.current = Math.max(0, suppressPopRef.current - 1);
+            }
           }
         }
         return res.state;
@@ -152,11 +194,29 @@ export default function MobileGalleryApp({
   );
 
   const handlePopDetail = useCallback(() => {
+    if (historyDepthRef.current > 0) {
+      try {
+        window.history.back();
+        return;
+      } catch {
+        // fall back to local stack pop
+      }
+    }
     setNavState((prev) => navPop(prev));
   }, []);
 
   const handleClearDetail = useCallback(() => {
+    const depth = historyDepthRef.current;
+    historyDepthRef.current = 0;
     setNavState((prev) => navClearAll(prev));
+    if (depth > 0) {
+      suppressPopRef.current += 1;
+      try {
+        window.history.go(-depth);
+      } catch {
+        suppressPopRef.current = Math.max(0, suppressPopRef.current - 1);
+      }
+    }
   }, []);
 
   // Build Lobby Today Curation cards

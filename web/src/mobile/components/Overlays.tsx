@@ -13,13 +13,18 @@ import type {
   ApiPopAlbum,
   ClassicalWorkSummaryDTO,
   DataSourceMode,
+  IntakeSearchCandidate,
   MobileViewId,
   NavEntryType,
   SearchHitDTO,
   SearchResponseDTO,
 } from "../types";
 import { mobileApi } from "../api";
-import { formatCatalogueCode } from "../navigation";
+import {
+  buildIntakeSearchParams,
+  formatCatalogueCode,
+  resolveSearchHitTarget,
+} from "../navigation";
 
 interface BottomDockProps {
   mode: DataSourceMode;
@@ -69,6 +74,8 @@ export function BottomOverlays({
   const [artist, setArtist] = useState("");
   const [title, setTitle] = useState("");
   const [catno, setCatno] = useState("");
+  const [label, setLabel] = useState("");
+  const [matchedCandidate, setMatchedCandidate] = useState<IntakeSearchCandidate | null>(null);
   const [ndjsonText, setNdjsonText] = useState("");
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [intakeFeedback, setIntakeFeedback] = useState<string | null>(null);
@@ -135,28 +142,10 @@ export function BottomOverlays({
   const handleSelectHit = (hit: SearchHitDTO) => {
     setSearchFocused(false);
     setSearchQuery("");
-    if (hit.nav.work_id) {
-      onOpenDetail("classical-work", hit.nav.work_id);
-      return;
+    const target = resolveSearchHitTarget(hit);
+    if (target) {
+      onOpenDetail(target.type, target.id);
     }
-    if (hit.nav.album_id) {
-      onOpenDetail("pop-album", hit.nav.album_id);
-      return;
-    }
-    if (hit.nav.composer_id) {
-      onOpenDetail("classical-composer", hit.nav.composer_id);
-      return;
-    }
-    if (hit.nav.performer_key) {
-      onOpenDetail("classical-performer", hit.nav.performer_key);
-      return;
-    }
-    if (hit.nav.artist_id) {
-      onOpenDetail("pop-artist", hit.nav.artist_id);
-      return;
-    }
-    if (hit.group === "works") onOpenDetail("classical-work", hit.id);
-    else if (hit.group === "albums") onOpenDetail("pop-album", hit.id);
   };
 
   const handleIntakeLookupAndPreview = async () => {
@@ -164,23 +153,35 @@ export function BottomOverlays({
       setIntakeFeedback("当前服务器以只读模式运行，请使用 --enable-intake 启动后再提交入库。");
       return;
     }
-    if (!barcode.trim() && !catno.trim() && !artist.trim() && !title.trim()) {
-      setIntakeFeedback("请至少填写条码、编号或艺人/专辑名之一。");
+    const built = buildIntakeSearchParams({ barcode, catno, label, artist, title });
+    if (built.error || !built.params) {
+      setIntakeFeedback(built.error ?? "请填写有效的检索条件。");
       return;
     }
     setIntakeBusy(true);
     setIntakeFeedback(null);
     try {
-      const res = await mobileApi.intakeSearch({ barcode, catno, artist, title });
-      const list = res.candidates ?? res.results ?? [];
+      const res = await mobileApi.intakeSearch(built.params);
+      const list = res.candidates ?? [];
       if (list.length === 0) {
-        setIntakeFeedback("外部目录未命中候选，可直接切换至 JSON/NDJSON 或补全艺人/标题预览入库。");
+        setMatchedCandidate(null);
+        setIntakeFeedback("外部目录未命中候选，可直接切换至 JSON/NDJSON 或补全艺人/标题后入库。");
       } else {
         const top = list[0];
+        setMatchedCandidate(top);
         setArtist(top.artist || artist);
         setTitle(top.title || title);
-        setCatno(top.catalog_number || catno);
-        setIntakeFeedback(`已匹配到 ${list.length} 条候选，首选：${top.artist}《${top.title}》(${top.label ?? ""})`);
+        setCatno(top.catalog_no || catno);
+        setLabel(top.label || label);
+        if (top.barcode && !barcode.trim()) {
+          setBarcode(top.barcode);
+        }
+        const metaBits = [top.label, top.catalog_no, top.release_year ? String(top.release_year) : ""]
+          .filter(Boolean)
+          .join(" · ");
+        setIntakeFeedback(
+          `已匹配到 ${list.length} 条候选，首选：${top.artist}《${top.title}》${metaBits ? `（${metaBits}）` : ""}`
+        );
       }
     } catch (err) {
       setIntakeFeedback(`检索失败：${err instanceof Error ? err.message : String(err)}`);
@@ -194,6 +195,10 @@ export function BottomOverlays({
       setIntakeFeedback("当前服务器未开启 --enable-intake，无法写入真实账本。");
       return;
     }
+    if (intakeTab === "lookup" && (!artist.trim() || !title.trim())) {
+      setIntakeFeedback("提交入库前请至少填写艺人（Artist）与专辑标题（Title）。");
+      return;
+    }
     setIntakeBusy(true);
     setIntakeFeedback(null);
     try {
@@ -201,12 +206,20 @@ export function BottomOverlays({
         intakeTab === "ndjson"
           ? ndjsonText.trim()
           : {
+              schema: "intake_item/v1",
               idempotency_key: `mobile-v5-${Date.now()}`,
               artist: artist.trim(),
               title: title.trim(),
               barcode: barcode.trim() || undefined,
-              catalog_number: catno.trim() || undefined,
-              format: "CD",
+              catalog_no: catno.trim() || undefined,
+              label: label.trim() || undefined,
+              release_year: matchedCandidate?.release_year ?? undefined,
+              country: matchedCandidate?.country || undefined,
+              format: matchedCandidate?.format || "CD",
+              discogs_release_id: matchedCandidate?.discogs_release_id ?? undefined,
+              discogs_master_id: matchedCandidate?.discogs_master_id ?? undefined,
+              mbid: matchedCandidate?.mbid || undefined,
+              discogs_cover_url: matchedCandidate?.discogs_cover_url || undefined,
             };
       if (!payload || (typeof payload === "string" && !payload)) {
         setIntakeFeedback("请先粘贴 intake_item/v1 JSON 或 NDJSON 内容。");
@@ -214,9 +227,10 @@ export function BottomOverlays({
         return;
       }
       const res = await mobileApi.intakeCommit(payload);
+      const replayedCount = typeof res.replayed === "number" ? res.replayed : 0;
       const summary =
         res.committed !== undefined
-          ? `批量入库完成：新增 ${res.committed}，重放 ${res.replayed_count ?? 0}，阻断 ${res.blocked ?? 0}`
+          ? `批量入库完成：新增 ${res.committed}，重放 ${replayedCount}，阻断 ${res.blocked ?? 0}`
           : res.replayed
           ? "该幂等键已入库（安全重放）。"
           : "已正式写入收藏账本。";
@@ -317,9 +331,9 @@ export function BottomOverlays({
                   <div className="text-[11px] font-medium opacity-55 px-1">
                     {label} ({list.length})
                   </div>
-                  {shown.map((hit) => (
+                  {shown.map((hit, hitIdx) => (
                     <button
-                      key={`${hit.group}-${hit.id}`}
+                      key={`${hit.group}-${hit.id || hit.title}-${hitIdx}`}
                       type="button"
                       onClick={() => handleSelectHit(hit)}
                       className="w-full rounded-[var(--r-md)] px-2.5 py-2 text-left hover:bg-[var(--glass)] flex items-center justify-between gap-2"
@@ -541,36 +555,63 @@ export function BottomOverlays({
 
             {intakeTab === "lookup" ? (
               <div className="space-y-2.5">
+                <div className="text-[11px] opacity-55">
+                  检索时请三选一：条码、艺人+标题，或厂牌+目录编号。
+                </div>
                 <input
                   type="text"
                   value={barcode}
-                  onChange={(e) => setBarcode(e.target.value)}
-                  placeholder="条码 Barcode（可选）"
+                  onChange={(e) => {
+                    setBarcode(e.target.value);
+                    setMatchedCandidate(null);
+                  }}
+                  placeholder="条码 Barcode（单独检索）"
                   className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={artist}
-                    onChange={(e) => setArtist(e.target.value)}
+                    onChange={(e) => {
+                      setArtist(e.target.value);
+                      setMatchedCandidate(null);
+                    }}
                     placeholder="艺人 / 作曲家"
                     className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
                   />
                   <input
                     type="text"
                     value={title}
-                    onChange={(e) => setTitle(e.target.value)}
+                    onChange={(e) => {
+                      setTitle(e.target.value);
+                      setMatchedCandidate(null);
+                    }}
                     placeholder="专辑 / 作品标题"
                     className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
                   />
                 </div>
-                <input
-                  type="text"
-                  value={catno}
-                  onChange={(e) => setCatno(e.target.value)}
-                  placeholder="厂牌目录编号 CatNo（可选）"
-                  className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
-                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={label}
+                    onChange={(e) => {
+                      setLabel(e.target.value);
+                      setMatchedCandidate(null);
+                    }}
+                    placeholder="厂牌 Label（与编号配对）"
+                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={catno}
+                    onChange={(e) => {
+                      setCatno(e.target.value);
+                      setMatchedCandidate(null);
+                    }}
+                    placeholder="目录编号 CatNo"
+                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
+                  />
+                </div>
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"

@@ -135,7 +135,7 @@ export interface ClassicalPerformerDetailResponse {
 export interface SearchHitDTO {
   id: string;
   group: "works" | "albums" | "people" | "catalogs" | string;
-  repertoire: "classical" | "popular" | "mixed" | string;
+  repertoire: "classical" | "pop" | "popular" | "mixed" | string;
   title: string;
   subtitle?: string;
   matched_field: string;
@@ -153,26 +153,42 @@ export interface SearchResponseDTO {
   catalogs: SearchHitDTO[];
 }
 
+export interface MobileTrackLyricTranslationDTO {
+  id?: string;
+  target_lang: string;
+  source_lang?: string;
+  plain_text?: string;
+  synced_lrc?: string;
+  provider?: string;
+}
+
+export type MobileTrackLyricsDTO = ApiPopTrackLyrics & {
+  translations?: MobileTrackLyricTranslationDTO[];
+};
+
 // ── Physical Intake DTOs (/api/v1/intake/*) ─────────────────────────────────
 
 export interface IntakeSearchCandidate {
-  source: string;
-  external_id: string;
-  title: string;
+  provider: string;
   artist: string;
+  title: string;
+  release_year?: number | null;
   label?: string;
-  catalog_number?: string;
+  catalog_no?: string;
   barcode?: string;
-  year?: number | null;
   country?: string;
   format?: string;
-  cover_url?: string;
+  discogs_release_id?: number;
+  discogs_master_id?: number;
+  mbid?: string;
+  discogs_cover_url?: string;
 }
 
 export interface IntakeSearchResponse {
   candidates?: IntakeSearchCandidate[];
-  results?: IntakeSearchCandidate[];
-  total?: number;
+  page?: number;
+  pages?: number;
+  warnings?: string[];
 }
 
 export interface IntakePreviewResponse {
@@ -186,11 +202,11 @@ export interface IntakePreviewResponse {
 
 export interface IntakeCommitResponse {
   status?: string;
-  replayed?: boolean;
+  replayed?: boolean | number;
   release_id?: string;
   item_id?: string;
+  total?: number;
   committed?: number;
-  replayed_count?: number;
   blocked?: number;
   failed?: number;
 }

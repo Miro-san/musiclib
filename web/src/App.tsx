@@ -1,13 +1,25 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { collectionApi } from "./api/collectionApi";
-import { DeskPage } from "./pages/DeskPage";
-import { WallPage } from "./pages/WallPage";
-import { ExhibitPage } from "./pages/ExhibitPage";
-import { CopyDetailPage } from "./pages/CopyDetailPage";
-import { PopGalleryStage } from "./components/pop/PopGalleryStage";
 import type { ApiMeta, DatasetMode, DataSourceMode } from "./types/collection";
 
+const DeskPage = lazy(() =>
+  import("./pages/DeskPage").then((m) => ({ default: m.DeskPage }))
+);
+const WallPage = lazy(() =>
+  import("./pages/WallPage").then((m) => ({ default: m.WallPage }))
+);
+const ExhibitPage = lazy(() =>
+  import("./pages/ExhibitPage").then((m) => ({ default: m.ExhibitPage }))
+);
+const CopyDetailPage = lazy(() =>
+  import("./pages/CopyDetailPage").then((m) => ({ default: m.CopyDetailPage }))
+);
+const PopGalleryStage = lazy(() =>
+  import("./components/pop/PopGalleryStage").then((m) => ({
+    default: m.PopGalleryStage,
+  }))
+);
 const PcGalleryApp = lazy(() => import("./components/pc/PcGalleryApp"));
 const MobileGalleryApp = lazy(() => import("./mobile/MobileGalleryApp"));
 
@@ -162,7 +174,17 @@ export default function App() {
         </div>
       );
     }
-    return <PopGalleryStage mode={mode} dataSource={dataSource} />;
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-[100dvh] items-center justify-center bg-[#08090C] text-sm text-[#9CA4B6]">
+            正在载入流行馆…
+          </div>
+        }
+      >
+        <PopGalleryStage mode={mode} dataSource={dataSource} />
+      </Suspense>
+    );
   }
 
   return (
@@ -296,25 +318,33 @@ export default function App() {
             正在连接收藏账本…
           </div>
         ) : (
-          <Routes>
-            <Route path="/" element={<DeskPage mode={mode} dataSource={dataSource} />} />
-            <Route path="/wall" element={<WallPage mode={mode} dataSource={dataSource} />} />
-            <Route
-              path="/exhibit"
-              element={
-                <ExhibitPage
-                  mode={mode}
-                  dataSource={dataSource}
-                  trayIds={trayIds}
-                  setTrayIds={setTrayIds}
-                />
-              }
-            />
-            <Route
-              path="/copy/:id"
-              element={<CopyDetailPage mode={mode} dataSource={dataSource} />}
-            />
-          </Routes>
+          <Suspense
+            fallback={
+              <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+                正在载入页面…
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<DeskPage mode={mode} dataSource={dataSource} />} />
+              <Route path="/wall" element={<WallPage mode={mode} dataSource={dataSource} />} />
+              <Route
+                path="/exhibit"
+                element={
+                  <ExhibitPage
+                    mode={mode}
+                    dataSource={dataSource}
+                    trayIds={trayIds}
+                    setTrayIds={setTrayIds}
+                  />
+                }
+              />
+              <Route
+                path="/copy/:id"
+                element={<CopyDetailPage mode={mode} dataSource={dataSource} />}
+              />
+            </Routes>
+          </Suspense>
         )}
       </main>
     </div>

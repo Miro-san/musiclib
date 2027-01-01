@@ -2,7 +2,7 @@ import type {
   ApiPopAlbum,
   ApiPopArtist,
   ApiPopTodayResponse,
-  ApiPopTrackLyrics,
+  MobileTrackLyricsDTO,
   ClassicalComposerWorksResponse,
   ClassicalComposersResponse,
   ClassicalPerformerDetailResponse,
@@ -665,26 +665,31 @@ function syntheticSearch(q: string): SearchResponseDTO {
   const albums: SearchHitDTO[] = SYNTHETIC_POP_ALBUMS
     .filter((a) => `${a.title} ${a.artist_display} ${a.first_release_year ?? ""}`.toLowerCase().includes(needle))
     .map((a) => ({
-      id: a.id,
+      id: a.releases[0]?.release.id ?? a.id,
       group: "albums",
-      repertoire: "popular",
+      repertoire: "pop",
       title: a.title,
       subtitle: `${a.artist_display} · ${a.first_release_year ?? ""}`.trim(),
       matched_field: "title",
       cover_url: a.cover_url ?? null,
-      nav: { album_id: a.id },
+      nav: {
+        view: "pop",
+        work_id: a.work_id || a.id,
+        ...(a.releases[0]?.release.id ? { release_id: a.releases[0].release.id } : {}),
+        ...(a.primary_artist_id ? { artist_id: a.primary_artist_id } : {}),
+      },
     }));
 
   const people: SearchHitDTO[] = [
     ...SYNTHETIC_POP_ARTISTS.filter((p) => `${p.display_name} ${p.canonical_name}`.toLowerCase().includes(needle)).map((p) => ({
       id: p.artist_id,
       group: "people",
-      repertoire: "popular",
+      repertoire: "pop",
       title: p.display_name,
       subtitle: "流行艺人",
       matched_field: "name",
       cover_url: p.hero_image_url ?? null,
-      nav: { artist_id: p.artist_id },
+      nav: { view: "pop", artist_id: p.artist_id },
     })),
     ...SYNTHETIC_CLASSICAL_COMPOSERS.composers.filter((c) => `${c.display_name} ${c.canonical_name}`.toLowerCase().includes(needle)).map((c) => ({
       id: c.artist_id,
@@ -694,17 +699,21 @@ function syntheticSearch(q: string): SearchResponseDTO {
       subtitle: c.canonical_name,
       matched_field: "name",
       cover_url: c.hero_image_url,
-      nav: { composer_id: c.artist_id },
+      nav: { view: "classical", artist_id: c.artist_id },
     })),
     ...SYNTHETIC_CLASSICAL_PERFORMERS.performers.filter((p) => p.name.toLowerCase().includes(needle)).map((p) => ({
-      id: p.performer_key,
+      id: p.artist_id ?? "",
       group: "people",
       repertoire: "classical",
       title: p.name,
       subtitle: `${p.recording_count} 录音`,
       matched_field: "name",
       cover_url: p.hero_image_url,
-      nav: { performer_key: p.performer_key },
+      nav: {
+        view: "classical",
+        ...(p.artist_id ? { artist_id: p.artist_id } : {}),
+        recording_id: "syn-rec-1",
+      },
     })),
   ];
 
@@ -716,12 +725,17 @@ function syntheticSearch(q: string): SearchResponseDTO {
         catalogs.push({
           id: rel.release.id,
           group: "catalogs",
-          repertoire: "popular",
+          repertoire: "pop",
           title: `${rel.release.label} ${rel.release.catalog_number}`.trim(),
           subtitle: `${a.title} · ${a.artist_display}`,
           matched_field: "catalog_number",
           cover_url: rel.cover_url ?? null,
-          nav: { album_id: a.id },
+          nav: {
+            view: "pop",
+            release_id: rel.release.id,
+            work_id: a.work_id || a.id,
+            ...(a.primary_artist_id ? { artist_id: a.primary_artist_id } : {}),
+          },
         });
       }
     }
@@ -819,7 +833,7 @@ export const mobileApi = {
     return fetchJSON<ApiPopArtist>(`/api/v1/pop/artists/${encodeURIComponent(id)}`);
   },
 
-  async getTrackLyrics(mode: DataSourceMode, releaseId: string, disc: number, track: number): Promise<ApiPopTrackLyrics | null> {
+  async getTrackLyrics(mode: DataSourceMode, releaseId: string, disc: number, track: number): Promise<MobileTrackLyricsDTO | null> {
     if (mode === "synthetic") {
       if (releaseId === "syn-rel-lamp-cd" && track === 1) {
         return {
@@ -836,7 +850,7 @@ export const mobileApi = {
       return null;
     }
     try {
-      return await fetchJSON<ApiPopTrackLyrics>(
+      return await fetchJSON<MobileTrackLyricsDTO>(
         `/api/v1/pop/lyrics?release_id=${encodeURIComponent(releaseId)}&disc=${disc}&track=${track}`
       );
     } catch {
@@ -1017,12 +1031,14 @@ export const mobileApi = {
   async intakeSearch(params: {
     barcode?: string;
     catno?: string;
+    label?: string;
     artist?: string;
     title?: string;
   }): Promise<IntakeSearchResponse> {
     const qs = new URLSearchParams();
     if (params.barcode?.trim()) qs.set("barcode", params.barcode.trim());
     if (params.catno?.trim()) qs.set("catno", params.catno.trim());
+    if (params.label?.trim()) qs.set("label", params.label.trim());
     if (params.artist?.trim()) qs.set("artist", params.artist.trim());
     if (params.title?.trim()) qs.set("title", params.title.trim());
     return fetchJSON<IntakeSearchResponse>(`/api/v1/intake/search?${qs.toString()}`);
