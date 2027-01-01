@@ -1,0 +1,513 @@
+/* ==========================================================================
+   MusicLib Mobile V5.3 — Scoped Liquid Glass Design System
+   Strict Scope: .ml-mobile-root (never leaks into PC /pc/* or Desk / Wall)
+   Radii: ONLY 3 tiers (--r-cover: 6px, --r-md: 10px, --r-lg: 22px, --r-full: 999px)
+   ========================================================================== */
+
+.ml-mobile-root {
+  /* 3 Radii only */
+  --r-cover: 6px;
+  --r-md: 10px;
+  --r-lg: 22px;
+  --r-full: 999px;
+
+  /* Day Theme Default */
+  --bg-base: #DCE6F2;
+  --glass-hero: rgba(255, 255, 255, 0.84);
+  --glass: rgba(255, 255, 255, 0.56);
+  --glass-strong: rgba(255, 255, 255, 0.74);
+  --glass-dock: rgba(255, 255, 255, 0.68);
+  --glass-sheet: rgba(248, 250, 253, 0.90);
+  --glass-border: rgba(16, 19, 24, 0.085);
+  --glass-border-hi: rgba(255, 255, 255, 0.92);
+  --glass-inner: rgba(255, 255, 255, 0.72);
+  --text: #101318;
+  --text-2: rgba(16, 19, 24, 0.68);
+  --text-3: rgba(16, 19, 24, 0.44);
+  --accent: #1E4D8C;
+  --accent-bg: rgba(30, 77, 140, 0.11);
+  --accent-line: rgba(30, 77, 140, 0.24);
+  --cl-accent: #1E5D4A;
+  --gold: #9A6E26;
+  --arch-ok: #266146;
+  --danger: #B43838;
+
+  /* Adaptive ambient vars (updated dynamically via inline style) */
+  --orb-1: rgba(56, 116, 200, 0.22);
+  --orb-2: rgba(180, 148, 96, 0.14);
+  --orb-3: rgba(116, 164, 224, 0.18);
+  --hero-grad: linear-gradient(148deg, #D5E2F1 0%, #C4D6EC 100%);
+
+  /* Spring curves */
+  --spring-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --spring-flip: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring-tap: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  position: relative;
+  min-height: 100dvh;
+  width: 100%;
+  background: var(--bg-base);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  transition: background-color 480ms ease, color 280ms ease;
+}
+
+.ml-mobile-root[data-mobile-theme="night"] {
+  --bg-base: #070A12;
+  --glass-hero: rgba(10, 13, 20, 0.72);
+  --glass: rgba(255, 255, 255, 0.065);
+  --glass-strong: rgba(10, 12, 18, 0.68);
+  --glass-dock: rgba(14, 18, 30, 0.74);
+  --glass-sheet: rgba(12, 16, 26, 0.90);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-border-hi: rgba(255, 255, 255, 0.20);
+  --glass-inner: rgba(255, 255, 255, 0.08);
+  --text: #FFFFFF;
+  --text-2: rgba(255, 255, 255, 0.70);
+  --text-3: rgba(255, 255, 255, 0.44);
+  --accent: #8BB6F0;
+  --accent-bg: rgba(139, 182, 240, 0.16);
+  --accent-line: rgba(139, 182, 240, 0.34);
+  --cl-accent: #7EC0A8;
+  --gold: #DFC28C;
+  --arch-ok: #72E8B2;
+  --danger: #F07A7A;
+}
+
+/* Ambient Silk Canvas */
+.ml-ambient {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.ml-ambient-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(72px);
+  transition: background 600ms ease, transform 800ms ease;
+}
+
+.ml-ambient-orb-1 {
+  width: 340px;
+  height: 340px;
+  top: -80px;
+  left: -60px;
+  background: var(--orb-1);
+}
+
+.ml-ambient-orb-2 {
+  width: 280px;
+  height: 280px;
+  top: 28%;
+  right: -90px;
+  background: var(--orb-2);
+}
+
+.ml-ambient-orb-3 {
+  width: 320px;
+  height: 320px;
+  bottom: -90px;
+  left: 15%;
+  background: var(--orb-3);
+}
+
+/* Main viewport shell */
+.ml-shell {
+  position: relative;
+  z-index: 1;
+  max-width: 520px;
+  margin: 0 auto;
+  min-height: 100dvh;
+  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Typography helpers */
+.ml-serif {
+  font-family: "Songti SC", "Noto Serif SC", "Georgia", serif;
+}
+
+.ml-mono {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Liquid Glass surfaces */
+.ml-glass {
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-inner), 0 8px 24px rgba(0, 0, 0, 0.06);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+}
+
+.ml-glass-strong {
+  background: var(--glass-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-inner), 0 12px 32px rgba(0, 0, 0, 0.10);
+  backdrop-filter: blur(26px) saturate(175%);
+  -webkit-backdrop-filter: blur(26px) saturate(175%);
+}
+
+.ml-glass-hero {
+  background: var(--glass-hero);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-hi), 0 16px 40px rgba(0, 0, 0, 0.08);
+  backdrop-filter: blur(28px) saturate(175%);
+  -webkit-backdrop-filter: blur(28px) saturate(175%);
+}
+
+.ml-cover {
+  border-radius: var(--r-cover);
+  overflow: hidden;
+  background: var(--hero-grad);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+  position: relative;
+}
+
+.ml-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Top header bar */
+.ml-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 18px 10px;
+}
+
+.ml-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--r-full);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+  transition: transform 160ms var(--spring-tap), background-color 180ms ease;
+}
+
+.ml-pill-btn:active {
+  transform: scale(0.96);
+}
+
+/* Segmented sub-tabs (4 panes inside Pop / Classical) */
+.ml-seg-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  margin: 4px 16px 10px;
+  border-radius: var(--r-full);
+}
+
+.ml-seg-tab {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 6px;
+  border-radius: var(--r-full);
+  cursor: pointer;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.ml-seg-tab[aria-selected="true"] {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Horizontal scroll-snap stages */
+.ml-snap-row {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.ml-snap-row::-webkit-scrollbar {
+  display: none;
+}
+
+/* 3D Flip Stage Card */
+.ml-flip-scene {
+  perspective: 1200px;
+  width: 100%;
+}
+
+.ml-flip-inner {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+  transition: transform 520ms var(--spring-flip);
+}
+
+.ml-flip-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.ml-flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  border-radius: var(--r-lg);
+}
+
+.ml-flip-back {
+  position: absolute;
+  inset: 0;
+  transform: rotateY(180deg);
+  overflow-y: auto;
+}
+
+/* 3-part Bottom Liquid Glass Dock */
+.ml-bottom-dock {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(calc(100% - 28px), 492px);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ml-dock-orb {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border-radius: var(--r-full);
+  background: var(--glass-dock);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-hi), 0 10px 26px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 160ms var(--spring-tap), border-color 180ms ease;
+}
+
+.ml-dock-orb:active {
+  transform: scale(0.93);
+}
+
+.ml-dock-search {
+  flex: 1;
+  height: 48px;
+  border-radius: var(--r-full);
+  background: var(--glass-dock);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-hi), 0 10px 26px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  color: var(--text-2);
+}
+
+.ml-dock-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.ml-dock-search input::placeholder {
+  color: var(--text-3);
+}
+
+/* Elevated Detail Layer */
+.ml-detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--bg-base);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  animation: mlDetailIn 260ms var(--spring-sheet);
+}
+
+@keyframes mlDetailIn {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ml-detail-inner {
+  max-width: 520px;
+  margin: 0 auto;
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(108px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Unified Floating Detail Dock (ZERO top-left isolated back button) */
+.ml-detail-dock {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(calc(100% - 28px), 492px);
+  z-index: 70;
+  border-radius: var(--r-full);
+  background: var(--glass-dock);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-hi), 0 14px 36px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(28px) saturate(185%);
+  -webkit-backdrop-filter: blur(28px) saturate(185%);
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ml-detail-dock-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  border-radius: var(--r-full);
+  height: 38px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, transform 160ms var(--spring-tap);
+}
+
+.ml-detail-dock-btn:active {
+  transform: scale(0.95);
+}
+
+.ml-detail-dock-primary {
+  flex: 1;
+  min-width: 0;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Bottom Sheets & Popovers */
+.ml-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(6, 10, 18, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.ml-sheet-panel {
+  width: min(100%, 520px);
+  max-height: 82dvh;
+  overflow-y: auto;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  background: var(--glass-sheet);
+  border-top: 1px solid var(--glass-border-hi);
+  box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  padding: 14px 18px calc(24px + env(safe-area-inset-bottom, 0px));
+  animation: mlSheetUp 240ms var(--spring-sheet);
+}
+
+@keyframes mlSheetUp {
+  from {
+    transform: translateY(28px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+/* Search upward results sheet (above bottom dock) */
+.ml-search-sheet {
+  position: fixed;
+  left: 50%;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(calc(100% - 24px), 496px);
+  max-height: 68dvh;
+  overflow-y: auto;
+  z-index: 55;
+  border-radius: var(--r-lg);
+  background: var(--glass-sheet);
+  border: 1px solid var(--glass-border-hi);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  padding: 14px;
+}
+
+/* Toast */
+.ml-toast {
+  position: fixed;
+  top: calc(18px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  border-radius: var(--r-full);
+  padding: 8px 16px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--glass-sheet);
+  border: 1px solid var(--glass-border-hi);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  white-space: nowrap;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .ml-mobile-root,
+  .ml-ambient-orb,
+  .ml-flip-inner,
+  .ml-detail-overlay,
+  .ml-sheet-panel,
+  .ml-pill-btn,
+  .ml-dock-orb,
+  .ml-detail-dock-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+}
