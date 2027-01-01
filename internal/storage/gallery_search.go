@@ -981,7 +981,7 @@ func (s *GalleryStore) SearchGalleryFTS(
 		clauses = append(clauses, "("+strings.Join(orParts, " OR ")+")")
 	}
 
-	// Score by first token group match priority (catalog/title > alias > people > extra).
+	// Score by first token group match priority (title > catalog > alias > people > extra).
 	firstPat := "%" + escapeSQLiteLike(strings.ToLower(likeTokenGroups[0][0])) + "%"
 	orderArgs := []any{firstPat, firstPat, firstPat, firstPat}
 	queryArgs := append(orderArgs, args...)
@@ -991,8 +991,8 @@ func (s *GalleryStore) SearchGalleryFTS(
 		`SELECT doc_key, entity_group, entity_id, repertoire, title, subtitle, cover_url, nav_json,
 		        primary_text, alias_text, catalog_text, people_text, extra_text,
 		        CASE
-		            WHEN lower(catalog_text) LIKE ? ESCAPE '\' THEN -8.0
 		            WHEN lower(primary_text) LIKE ? ESCAPE '\' THEN -10.0
+		            WHEN lower(catalog_text) LIKE ? ESCAPE '\' THEN -8.0
 		            WHEN lower(alias_text)   LIKE ? ESCAPE '\' THEN -6.0
 		            WHEN lower(people_text)  LIKE ? ESCAPE '\' THEN -5.0
 		            ELSE -2.0
