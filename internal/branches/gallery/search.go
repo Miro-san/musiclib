@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // SearchQueryPlan describes how a raw user search string should be executed
@@ -34,13 +36,57 @@ var (
 	kochelKVRe      = regexp.MustCompile(`^kv([0-9]+[a-z]?)$`)
 )
 
-// NormalizeCatalogNorm lowercases and strips whitespace and punctuation,
-// keeping only unicode letters and digits (e.g. "K. 448" -> "k448",
-// "DG 447 401-2" -> "dg4474012").
-func NormalizeCatalogNorm(raw string) string {
+// FoldSearchDiacritics folds Latin diacritics and ligatures to plain ASCII
+// (e.g. "Dvořák" -> "Dvorak", "Bartók" -> "Bartok", "Saint-Saëns" -> "Saint-Saens",
+// "Lutosławski" -> "Lutoslawski") while leaving CJK, Japanese kana, and Hangul intact.
+func FoldSearchDiacritics(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+	for _, r := range raw {
+		switch r {
+		case 'ł', 'Ł':
+			b.WriteRune('l')
+			continue
+		case 'ø', 'Ø':
+			b.WriteRune('o')
+			continue
+		case 'đ', 'Đ':
+			b.WriteRune('d')
+			continue
+		case 'ß':
+			b.WriteString("ss")
+			continue
+		case 'æ', 'Æ':
+			b.WriteString("ae")
+			continue
+		case 'œ', 'Œ':
+			b.WriteString("oe")
+			continue
+		case 'þ', 'Þ':
+			b.WriteString("th")
+			continue
+		}
+		if r < 128 || !unicode.Is(unicode.Latin, r) {
+			b.WriteRune(r)
+			continue
+		}
+		for _, dr := range norm.NFD.String(string(r)) {
+			if !unicode.Is(unicode.Mn, dr) {
+				b.WriteRune(dr)
+			}
+		}
+	}
+	return b.String()
+}
+
+// NormalizeCatalogNorm folds Latin diacritics, lowercases, and strips whitespace
+// and punctuation, keeping only unicode letters and digits (e.g. "K. 448" -> "k448",
+// "DG 447 401-2" -> "dg4474012", "Dvořák" -> "dvorak").
+func NormalizeCatalogNorm(raw string) string {
+	folded := FoldSearchDiacritics(strings.TrimSpace(raw))
+	var b strings.Builder
+	b.Grow(len(folded))
+	for _, r := range strings.ToLower(folded) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}

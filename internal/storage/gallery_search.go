@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // GallerySearchRebuildStats summarizes document counts written to gallery_search_fts.
@@ -916,7 +918,7 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 			Title:       up.name,
 			Subtitle:    strings.Join(roles, " / "),
 			NavJSON:     string(navBytes),
-			PrimaryText: up.name,
+			PrimaryText: joinSearchText(up.name),
 			PeopleText:  joinSearchText(append([]string{up.name}, roles...)...),
 		}
 		if err := insertDoc(doc); err != nil {
@@ -1026,28 +1028,79 @@ func scanGallerySearchRows(rows *sql.Rows) ([]GallerySearchRow, error) {
 	return out, rows.Err()
 }
 
+func foldSearchDiacritics(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		switch r {
+		case 'ł', 'Ł':
+			b.WriteRune('l')
+			continue
+		case 'ø', 'Ø':
+			b.WriteRune('o')
+			continue
+		case 'đ', 'Đ':
+			b.WriteRune('d')
+			continue
+		case 'ß':
+			b.WriteString("ss")
+			continue
+		case 'æ', 'Æ':
+			b.WriteString("ae")
+			continue
+		case 'œ', 'Œ':
+			b.WriteString("oe")
+			continue
+		case 'þ', 'Þ':
+			b.WriteString("th")
+			continue
+		}
+		if r < 128 || !unicode.Is(unicode.Latin, r) {
+			b.WriteRune(r)
+			continue
+		}
+		for _, dr := range norm.NFD.String(string(r)) {
+			if !unicode.Is(unicode.Mn, dr) {
+				b.WriteRune(dr)
+			}
+		}
+	}
+	return b.String()
+}
+
 func joinSearchText(parts ...string) string {
-	seen := make(map[string]bool, len(parts))
-	out := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts)*2)
+	out := make([]string, 0, len(parts)*2)
+	add := func(s string) {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			return
+		}
+		key := strings.ToLower(t)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, t)
+	}
 	for _, p := range parts {
 		t := strings.TrimSpace(p)
 		if t == "" {
 			continue
 		}
-		key := strings.ToLower(t)
-		if seen[key] {
-			continue
+		add(t)
+		if folded := foldSearchDiacritics(t); folded != t {
+			add(folded)
 		}
-		seen[key] = true
-		out = append(out, t)
 	}
 	return strings.Join(out, " ")
 }
 
 func normalizeSearchCatalogNorm(raw string) string {
+	folded := foldSearchDiacritics(strings.TrimSpace(raw))
 	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
+	b.Grow(len(folded))
+	for _, r := range strings.ToLower(folded) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 		}

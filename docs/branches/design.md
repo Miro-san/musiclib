@@ -1,11 +1,11 @@
-# B3 分支设计：MusicLib 前端产品与工程总纲（唯一权威基线）
+# B3 分支设计：MusicLib 体验红线与历史总纲（归档参考）
 
-> **状态**：Mobile Pop Gallery V3.0、实时 `serve` HTTP API 与 `005_gallery_tables.sql`（schema v5）已合入 `main`（`#36` / `#40` / `#41`，详见 [gallery.md](./gallery.md)）；本文继续作为更广泛的 PC 案头 / 书脊 / 展卡统一设计参考基线。
-> **最后更新**：2026-12-29
-> **文档定位**：本文件为 B3 前端的**唯一权威设计文档**，整合了 Core/API/部署基线、V2「案头与私人痕迹」体验框架、以及 2026-12-28 代码审查给出的产品与视觉建议。
-> **文档关系说明**：
-> - 对齐基线：[CORE.md](../CORE.md)（K1–K9）、[PRODUCT.md](../PRODUCT.md)（R-01 / R-02）、[ARCHITECTURE.md](../ARCHITECTURE.md)、[archive.md](./archive.md)（B1）、[asset.md](./asset.md)（B2）。
-> - 取代关系：旧草稿 `web.md` 已精简移除；旧版 [ui-digital.md](./ui-digital.md)（Material 3 轮播与播放器底栏方案）保留作历史对照稿，不再基于其播放器架构迭代；[DECISIONS.md](../DECISIONS.md) #17 的视觉体系条目待 Owner 签核后同步更新（保留 React + TypeScript + Vite + Go `embed` 单二进制部署决策）。
+> **状态（2027-01-01 降级标注）**：本文为早期 B3 前端 P0 案头/展卡阶段的总纲草稿，**不再作为当前前端唯一权威基线**。
+> - **PC 端现役权威基线**：见 [pc-gallery-v4.0.md](./pc-gallery-v4.0.md)
+> - **移动端现役权威基线**：见 [mobile-gallery-v5.3.md](./mobile-gallery-v5.3.md)
+> - **后端展厅契约**：见 [gallery.md](./gallery.md) 与 [intake.md](./intake.md)
+>
+> 本文仅保留作 **§1 产品主张与红线、§2 Core 边界、§5 十大体验防线** 的历史依据；旧草稿 `ui-digital.md` 已删除。
 
 ## 1. 产品主张：把红线、默认原则与可实验项分开
 

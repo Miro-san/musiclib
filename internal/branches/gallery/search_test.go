@@ -129,3 +129,40 @@ func TestClassifyMatchedField(t *testing.T) {
 		t.Fatalf("第五交响曲 matched_field = %q, want title", got)
 	}
 }
+
+func TestFoldSearchDiacriticsAndQueryPlan(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Antonín Dvořák", "Antonin Dvorak"},
+		{"Béla Bartók", "Bela Bartok"},
+		{"Karl Böhm", "Karl Bohm"},
+		{"Camille Saint-Saëns", "Camille Saint-Saens"},
+		{"Witold Lutosławski", "Witold Lutoslawski"},
+		{"Søren Kierkegaard", "Soren Kierkegaard"},
+		{"Đorđe", "dorde"},
+		{"Strauß", "Strauss"},
+		{"César Franck", "Cesar Franck"},
+		// CJK, Japanese kana (including dakuten/handakuten), and Hangul must remain intact.
+		{"がぎぐげご パピプペポ", "がぎぐげご パピプペポ"},
+		{"德沃夏克 第九交响曲", "德沃夏克 第九交响曲"},
+		{"드보르자크", "드보르자크"},
+	}
+	for _, tc := range cases {
+		if got := FoldSearchDiacritics(tc.in); got != tc.want {
+			t.Errorf("FoldSearchDiacritics(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Querying with diacritics folds cleanly into ASCII FTS5 match expression.
+	p := BuildSearchQueryPlan("Dvořák")
+	if !p.UseFTSMatch || p.FTSMatchExpr != `"dvorak"` {
+		t.Fatalf("BuildSearchQueryPlan(Dvořák) = %+v, want FTSMatchExpr=\"dvorak\"", p)
+	}
+	// Japanese kana with dakuten is NOT folded to unvoiced kana.
+	jp := BuildSearchQueryPlan("がっこう")
+	if !jp.UseFTSMatch || jp.FTSMatchExpr != `"がっこう"` {
+		t.Fatalf("BuildSearchQueryPlan(がっこう) = %+v, want preserved kana", jp)
+	}
+}

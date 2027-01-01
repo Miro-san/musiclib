@@ -327,13 +327,17 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context, opts storage.PopGa
 		}
 
 		var credits []gallery.CreditEntry
-		if opts.IncludeArchiveAndLyrics && strings.TrimSpace(profile.CreditsJSON) != "" {
-			if parsed, perr := gallery.ParseCreditsJSON(profile.CreditsJSON); perr == nil {
-				credits = parsed
+		linerNotes := ""
+		if opts.IncludeArchiveAndLyrics {
+			if strings.TrimSpace(profile.CreditsJSON) != "" {
+				if parsed, perr := gallery.ParseCreditsJSON(profile.CreditsJSON); perr == nil {
+					credits = parsed
+				}
 			}
+			linerNotes = profile.LinerNotes
 		}
 		// Approved rule #1: ResolveArchiveTier downgrades pending_confirmation to minimal.
-		archiveRes := gallery.ResolveArchiveTier(credits, profile.LinerNotes, string(rel.Status))
+		archiveRes := gallery.ResolveArchiveTier(credits, linerNotes, string(rel.Status))
 
 		relCov, hasRelCov := releaseCovers[relID]
 		relAlbumDTO := PopAlbumReleaseDTO{
@@ -512,20 +516,179 @@ func resolveLinkedWork(workIDs []string, worksByID map[string]storage.GalleryWor
 	return first
 }
 
+// PopAlbumsQueryOptions configures optional Mobile V5.3 filtering, projection,
+// sorting, and pagination for GET /api/v1/pop/albums. A zero value preserves
+// exact PC V4.x full-list behavior.
+type PopAlbumsQueryOptions struct {
+	View   string // "" | "full" | "summary"
+	Decade string // "" | "1970s" | "1970" | "unknown"
+	Sort   string // "" | "year" | "recent" | "title"
+	Limit  int    // 0 = unlimited
+	Offset int
+}
+
 // ListPopAlbums returns all active non-classical albums aggregated by Work
 // (or single unlinked release when gallery_release_contents has no mapping).
 func (s *GalleryService) ListPopAlbums(ctx context.Context) (PopAlbumsResponse, error) {
+	return s.ListPopAlbumsWithOptions(ctx, PopAlbumsQueryOptions{})
+}
+
+// ListPopAlbumsWithOptions returns active non-classical albums with optional
+// summary projection, decade filter, sort mode, and limit/offset pagination.
+func (s *GalleryService) ListPopAlbumsWithOptions(ctx context.Context, opts PopAlbumsQueryOptions) (PopAlbumsResponse, error) {
+	view := strings.ToLower(strings.TrimSpace(opts.View))
+	switch view {
+	case "", "full", "summary":
+	default:
+		return PopAlbumsResponse{}, fmt.Errorf("%w: invalid view %q (use full or summary)", core.ErrInvalidInput, opts.View)
+	}
+	sortMode := strings.ToLower(strings.TrimSpace(opts.Sort))
+	switch sortMode {
+	case "", "year", "recent", "title":
+	default:
+		return PopAlbumsResponse{}, fmt.Errorf("%w: invalid sort %q (use year, recent, or title)", core.ErrInvalidInput, opts.Sort)
+	}
+	if opts.Limit < 0 {
+		return PopAlbumsResponse{}, fmt.Errorf("%w: limit must be non-negative", core.ErrInvalidInput)
+	}
+	if opts.Offset < 0 {
+		return PopAlbumsResponse{}, fmt.Errorf("%w: offset must be non-negative", core.ErrInvalidInput)
+	}
+
+	decadeStart, filterUnknownDecade, hasDecadeFilter, err := parseDecadeFilter(opts.Decade)
+	if err != nil {
+		return PopAlbumsResponse{}, err
+	}
+
 	snap, err := s.loadPopSnapshot(ctx, storage.PopGalleryBatchOptions{
-		IncludeArchiveAndLyrics: true,
+		IncludeArchiveAndLyrics: view != "summary",
 		IncludeActivity:         true,
 	})
 	if err != nil {
 		return PopAlbumsResponse{}, err
 	}
+
+	filtered := snap.albums
+	if hasDecadeFilter {
+		filtered = make([]PopAlbumDTO, 0, len(snap.albums))
+		for _, a := range snap.albums {
+			if filterUnknownDecade {
+				if a.FirstReleaseYear == nil {
+					filtered = append(filtered, a)
+				}
+				continue
+			}
+			if a.FirstReleaseYear != nil && *a.FirstReleaseYear >= decadeStart && *a.FirstReleaseYear <= decadeStart+9 {
+				filtered = append(filtered, a)
+			}
+		}
+	}
+
+	switch sortMode {
+	case "recent":
+		sort.Slice(filtered, func(i, j int) bool {
+			iHas := filtered[i].LastViewedAt != nil && strings.TrimSpace(*filtered[i].LastViewedAt) != ""
+			jHas := filtered[j].LastViewedAt != nil && strings.TrimSpace(*filtered[j].LastViewedAt) != ""
+			if iHas != jHas {
+				return iHas
+			}
+			if iHas && *filtered[i].LastViewedAt != *filtered[j].LastViewedAt {
+				return *filtered[i].LastViewedAt > *filtered[j].LastViewedAt
+			}
+			yi := intOrMin(filtered[i].FirstReleaseYear)
+			yj := intOrMin(filtered[j].FirstReleaseYear)
+			if yi != yj {
+				return yi > yj
+			}
+			if filtered[i].Title != filtered[j].Title {
+				return filtered[i].Title < filtered[j].Title
+			}
+			return filtered[i].ID < filtered[j].ID
+		})
+	case "title":
+		sort.Slice(filtered, func(i, j int) bool {
+			ti := strings.ToLower(filtered[i].Title)
+			tj := strings.ToLower(filtered[j].Title)
+			if ti != tj {
+				return ti < tj
+			}
+			if filtered[i].Title != filtered[j].Title {
+				return filtered[i].Title < filtered[j].Title
+			}
+			return filtered[i].ID < filtered[j].ID
+		})
+	}
+
+	total := len(filtered)
+	start := opts.Offset
+	if start > total {
+		start = total
+	}
+	end := total
+	if opts.Limit > 0 && start+opts.Limit < end {
+		end = start + opts.Limit
+	}
+	page := make([]PopAlbumDTO, end-start)
+	copy(page, filtered[start:end])
+
 	return PopAlbumsResponse{
-		Albums: snap.albums,
-		Total:  len(snap.albums),
+		Albums: page,
+		Total:  total,
 	}, nil
+}
+
+// GetPopAlbum returns full album detail (including tracks, credits, liner_notes)
+// for one Pop album matched by ID or WorkID.
+func (s *GalleryService) GetPopAlbum(ctx context.Context, albumID string) (PopAlbumDTO, error) {
+	albumID = strings.TrimSpace(albumID)
+	if albumID == "" {
+		return PopAlbumDTO{}, fmt.Errorf("%w: album id is required", core.ErrInvalidInput)
+	}
+	snap, err := s.loadPopSnapshot(ctx, storage.PopGalleryBatchOptions{
+		IncludeArchiveAndLyrics: true,
+		IncludeActivity:         true,
+	})
+	if err != nil {
+		return PopAlbumDTO{}, err
+	}
+	for _, a := range snap.albums {
+		if a.ID == albumID || (a.WorkID != "" && a.WorkID == albumID) {
+			return a, nil
+		}
+	}
+	return PopAlbumDTO{}, fmt.Errorf("%w: pop album %q", core.ErrNotFound, albumID)
+}
+
+func parseDecadeFilter(raw string) (decadeStart int, unknownOnly bool, active bool, err error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return 0, false, false, nil
+	}
+	if s == "unknown" {
+		return 0, true, true, nil
+	}
+	s = strings.TrimSuffix(s, "s")
+	if len(s) != 4 {
+		return 0, false, false, fmt.Errorf("%w: invalid decade %q (use e.g. 1970s or unknown)", core.ErrInvalidInput, raw)
+	}
+	val := 0
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return 0, false, false, fmt.Errorf("%w: invalid decade %q (use e.g. 1970s or unknown)", core.ErrInvalidInput, raw)
+		}
+		val = val*10 + int(r-'0')
+	}
+	if val < 1000 || val > 2100 || val%10 != 0 {
+		return 0, false, false, fmt.Errorf("%w: invalid decade %q (use e.g. 1970s or unknown)", core.ErrInvalidInput, raw)
+	}
+	return val, false, true, nil
+}
+
+func intOrMin(p *int) int {
+	if p == nil {
+		return -(1 << 30)
+	}
+	return *p
 }
 
 // GetPopToday evaluates daily curation using the lightweight Today batch path:

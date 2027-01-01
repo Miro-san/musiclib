@@ -15,7 +15,7 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2026-12-31，基线 `main` `3c44c2d`）
+## 1. 当前状态（2027-01-01，基线 `main` `4eb3853`）
 
 | 能力 | 状态 |
 | --- | --- |
@@ -24,15 +24,26 @@ flowchart LR
 | 只读体检与查库：`doctor` + `internal/hygiene`（`H-001`～`H-011`、`H-101`～`H-109`）+ `rawmeta` + `ffmpeg` + Apple → MusicBrainz 降级只读 `lookup` | ✅ 已实现（含三级垃圾标签分类、MP4 隐私原子告警、FLAC 前置 ID3v2 / 64 KiB 尾部扫描、外置封面与伴随文件 SHA-256 采样） |
 | **B1 数字归档整理**：`tidy <plan\|apply\|resume>` 写入闭环 + `#38` 多图无损改写与 H-010 流式清洗 | ✅ 已实现 FLAC / ID3v2.3&2.4 / MP4 主图定点替换、完整块回读、RFC 9639 边界验证与零重编码流式暂存（30 MB 合成样本与 `-race` CI 全绿）；真实 NAS 批量验收待执行 |
 | **B2 数字资产与备份状态**：`asset_*` 5 表、R-01 状态推导、`asset <location\|register\|backup-register\|verify\|status>` | ✅ 已完成并合入 `#40` 列表态 SQL 批量聚合下推（不再全量加载 `asset_files` 路径与哈希） |
-| **B3 Mobile Pop Gallery V3.0 与 `musiclib serve` API** | ✅ 已合入 `#40`：默认只读 + `--gallery-state` 读写双池隔离、HTTP 503 `DATABASE_BUSY` 映射、首屏 O(1) 批量查询、移动端 V3.0 全套实时联调与 `PopLyricSheet` 歌词浮层 |
-| **B4 外部候选源（只读）** | ✅ 已合入 `#37` + `#39`：MusicBrainz 实体图谱与 Discogs 版次/证据（含 `MasterID`、限流与离线缓存），严守零写入边界 |
-| **B3 展厅离线入库与在线批量补全 CLI** | ✅ 已实现 `musiclib gallery <cover-register\|lyrics-import\|enrich\|enrich-batch\|status\|sync>`（离线批量封面/主色缓存、`large_cover > folder` 优先级、`ffprobe` 含 `stream_tags` 曲目表、双路歌词优先级 `manual > local_file > embedded_tag > lrclib`、可选 `--auto-match` 保守匹配、LRCLIB 补歌词、非中文歌词 OpenAI-compatible 隔离译文），严守零内核写入 |
-| **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（如 CrateScout）接入 |
+| **B3 Mobile Pop Gallery V3.0 与 `musiclib serve` API** | ✅ 已合入 `#40`：默认只读 + `--gallery-state` 读写双池隔离、HTTP 503 `DATABASE_BUSY` 映射、首屏 O(1) 批量查询、歌词与译文只读接口 |
+| **B4 外部候选源（只读）** | ✅ 已合入 `#37` + `#39`：MusicBrainz 实体图谱与 Discogs 版次/证据（含 `MasterID`、限流、503 退避与离线缓存），严守零写入边界 |
+| **B3 展厅离线入库与在线批量补全 CLI** | ✅ 已合入 `main`：`musiclib gallery <cover-register\|lyrics-import\|enrich\|enrich-batch\|status\|sync>`（离线封面/主色、`ffprobe` 曲目与合辑艺人透传、双路歌词 + LRCLIB 脏数据校验、非中文隔离译文），严守零内核写入 |
+| **实体唱片受控入库（Intake 分支）** | ✅ 后端与 CLI 已合入 `main`（详见 [branches/intake.md](branches/intake.md)）：`--enable-intake` 独立开关、`POST /api/v1/intake/preview` & `/commit`、`GET /api/v1/intake/search`、`musiclib intake import`，契约对齐 CrateScout `intake_item/v1` |
+| **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（CrateScout）接入 |
+| **全库统一 FTS5 检索（`/api/v1/search`）** | ✅ 已合入 `main`（Schema v8）：SQLite FTS5 `trigram` + 1–2 字中文 `LIKE` 降级，返回 `works/albums/people/catalogs` 四分组与 `K./KV.` 等价展开 |
 | 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、关键三包 `-race`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
-| **B3 PC Gallery V4.0（Stage 4）与 V4.1 详情覆层** | ✅ 已收官合入 `main`（设计文档见 [branches/pc-gallery-v4.0.md](branches/pc-gallery-v4.0.md)）：完成 PR 4.1–4.5、外部审计修复 `#45`–`#53`、3 项 P1/P2 浏览器复测修复及 V4.1 详情覆层/双击/A-Z 艺人选择器/完整专辑档案 |
-| **Classical Hall（Stage 5）PR-B1 & PR-F1** | ✅ 已合入 `main`（`2c6774b`、`3c44c2d`）：迁移 `007_classical_gallery.sql`、4 个古典只读端点（`composers` / `works` / `work detail` / `search-index`）、YAML seed CLI 与古典前端首版（含 `⌘K` 古典区块） |
-| 待合并本地分支 | ⏳ `feat/physical-intake-backend`（`9e04b56`：实体唱片入库分支）与 `feat/gallery-backend-polish`（`9664c14`：歌词译文只读 API、MusicBrainz 503 退避、合辑单曲艺人透传、LRCLIB 脏数据校验）待合并 |
-| 后续优先级：全库 FTS5 检索底座与古典馆扩展 → iPhone 真机与 NAS 实机验收 | ⏳ 待推进 |
+| **B3 PC Gallery V4.0（Stage 4）与 V4.1 详情覆层** | ✅ 主体已合入 `main`（设计文档见 [branches/pc-gallery-v4.0.md](branches/pc-gallery-v4.0.md)）；PC 收口与移动端 V5.3 并行推进，互不阻塞 |
+| **Classical Hall（Stage 5）PR-B1 & PR-F1** | ✅ 已合入 `main`：迁移 `007_classical_gallery.sql`、作曲家/作品/详情/索引端点、YAML seed CLI 与古典前端首版 |
+| **B3 Mobile Gallery V5.3（双馆移动端重构）** | 🚧 设计与交互原型已于 `V5.3.4` 冻结（规范见 [branches/mobile-gallery-v5.3.md](branches/mobile-gallery-v5.3.md)），当前进入后端增量契约补齐与 `web/src/mobile/` 实仓落地 |
+
+### 1.1 跨模块 Milestone 对齐总表（2027-01-01 确认）
+
+> 各端按阶段解耦推进，**后端新接口严格向后兼容 PC，PC 未完工不阻塞 Mobile，CrateScout 保持封箱只读直至 M3 联调**。
+
+| Milestone | MusicLib 后端 | Mobile V5.3（`web/src/mobile/`） | PC V4.x（`web/src/components/pc/`） | CrateScout（独立伴侣仓） |
+| --- | --- | --- | --- | --- |
+| **M1：Mobile V5.3 实仓闭环（当前）** | 补齐 4 项纯增量只读契约：`classical/works`、`classical/performers`（含详情与合集去重盒数）、FTS5 拉丁变音符折叠、`pop/albums` 可选分页/摘要与单张详情 | 落独立 `/m` 模块：双馆大堂 + 流行 4 Tab + 古典 3 Tab（作品首屏）+ 5 详情层统一底栏 + FTS5 上滑搜索 + 窗口化渲染；**入库入口先接 `/api/v1/intake/*`（条码/目录号/手工搜索 + NDJSON 导入）** | 零改动（后端完全向后兼容），继续按需收口 | **保持封箱只读**（commit `e9e807b`），已支持读 `catalog_snapshot/v1` 与导出 `intake_item/v1` NDJSON |
+| **M2：双端收口与真机/NAS 实测** | 按千张压测补齐封面缩略图 `?w=300` 等性能长尾 | iPhone 真机手势/PWA 安全区验收 + 1,000+ 唱片压测 | PC V4.x 收口与古典馆体验对齐 | 保持只读，验证实库快照导出 |
+| **M3：CrateScout 解封联调** | 复用现有 `--enable-intake`（必要时补 CORS/局域网发现说明） | 详情/底栏「CrateScout」外链直达或同域跳转 | 按需展示入库来源证据 | 解封增加「AI 识碟 → 一键推送到局域网 MusicLib `/api/v1/intake/preview`」闭环 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 

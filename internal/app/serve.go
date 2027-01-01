@@ -649,7 +649,55 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	// --- Pop Gallery read-only endpoints ---
 
 	mux.HandleFunc("/api/v1/pop/albums", func(w http.ResponseWriter, r *http.Request) {
-		res, err := gallerySvc.ListPopAlbums(r.Context())
+		q := r.URL.Query()
+		opts := PopAlbumsQueryOptions{
+			View:   q.Get("view"),
+			Decade: q.Get("decade"),
+			Sort:   q.Get("sort"),
+		}
+		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n < 0 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "limit must be a non-negative integer", "")
+				return
+			}
+			opts.Limit = n
+		}
+		if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+			n, err := strconv.Atoi(rawOffset)
+			if err != nil || n < 0 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "offset must be a non-negative integer", "")
+				return
+			}
+			opts.Offset = n
+		}
+		res, err := gallerySvc.ListPopAlbumsWithOptions(r.Context(), opts)
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/pop/albums/", func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/pop/albums/"))
+		if id == "" || strings.Contains(id, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "album not found", "")
+			return
+		}
+		res, err := gallerySvc.GetPopAlbum(r.Context(), id)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "album not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
 		if err != nil {
 			writeReadError(w, err)
 			return
@@ -887,6 +935,41 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		writeHTTPJSON(w, http.StatusOK, res)
 	})
 
+	mux.HandleFunc("/api/v1/classical/works", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		filter := ClassicalWorksFilter{
+			Era:        q.Get("era"),
+			WorkForm:   q.Get("form"),
+			ComposerID: q.Get("composer_id"),
+		}
+		if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+			n, err := strconv.Atoi(rawLimit)
+			if err != nil || n < 0 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "limit must be a non-negative integer", "")
+				return
+			}
+			filter.Limit = n
+		}
+		if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
+			n, err := strconv.Atoi(rawOffset)
+			if err != nil || n < 0 {
+				writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "offset must be a non-negative integer", "")
+				return
+			}
+			filter.Offset = n
+		}
+		res, err := classicalSvc.ListWorks(r.Context(), filter)
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
 	mux.HandleFunc("/api/v1/classical/works/", func(w http.ResponseWriter, r *http.Request) {
 		workID := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/classical/works/"))
 		if workID == "" || strings.Contains(workID, "/") {
@@ -896,6 +979,37 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		res, err := classicalSvc.GetWorkDetail(r.Context(), workID)
 		if errors.Is(err, core.ErrNotFound) {
 			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical work not found", "")
+			return
+		}
+		if errors.Is(err, core.ErrInvalidInput) {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", err.Error(), "")
+			return
+		}
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/performers", func(w http.ResponseWriter, r *http.Request) {
+		res, err := classicalSvc.ListPerformers(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/performers/", func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/v1/classical/performers/"))
+		if key == "" || strings.Contains(key, "/") {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical performer not found", "")
+			return
+		}
+		res, err := classicalSvc.GetPerformerDetail(r.Context(), key)
+		if errors.Is(err, core.ErrNotFound) {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "classical performer not found", "")
 			return
 		}
 		if errors.Is(err, core.ErrInvalidInput) {

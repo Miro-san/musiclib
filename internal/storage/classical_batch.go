@@ -39,6 +39,7 @@ type ClassicalBatch struct {
 	Releases           map[string]ClassicalReleaseRow
 	ItemsByRelease     map[string][]core.CollectionItem
 	ReleaseCovers      map[string]string
+	WorkCovers         map[string]string
 	Contents           []GalleryReleaseContentRow
 	Recordings         map[string]GalleryRecordingRow
 	Works              map[string]GalleryWorkRow
@@ -64,6 +65,7 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 		Releases:           make(map[string]ClassicalReleaseRow),
 		ItemsByRelease:     make(map[string][]core.CollectionItem),
 		ReleaseCovers:      make(map[string]string),
+		WorkCovers:         make(map[string]string),
 		Contents:           []GalleryReleaseContentRow{},
 		Recordings:         make(map[string]GalleryRecordingRow),
 		Works:              make(map[string]GalleryWorkRow),
@@ -197,6 +199,34 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 	}
 	if err := covRows.Close(); err != nil {
 		return ClassicalBatch{}, fmt.Errorf("storage: close classical covers batch: %w", err)
+	}
+
+	// 3b. First cover per classical composition work.
+	wCovRows, err := tx.QueryContext(ctx,
+		`SELECT c.id, c.work_id
+		   FROM gallery_covers c
+		   JOIN gallery_works w ON w.id = c.work_id AND w.kind = 'composition'
+		  WHERE c.work_id IS NOT NULL
+		  ORDER BY c.created_at ASC, c.id ASC`)
+	if err != nil {
+		return ClassicalBatch{}, fmt.Errorf("storage: load classical work covers batch: %w", err)
+	}
+	for wCovRows.Next() {
+		var id, workID string
+		if err := wCovRows.Scan(&id, &workID); err != nil {
+			_ = wCovRows.Close()
+			return ClassicalBatch{}, fmt.Errorf("storage: scan classical work cover batch: %w", err)
+		}
+		if _, exists := batch.WorkCovers[workID]; !exists {
+			batch.WorkCovers[workID] = id
+		}
+	}
+	if err := wCovRows.Err(); err != nil {
+		_ = wCovRows.Close()
+		return ClassicalBatch{}, fmt.Errorf("storage: iterate classical work covers batch: %w", err)
+	}
+	if err := wCovRows.Close(); err != nil {
+		return ClassicalBatch{}, fmt.Errorf("storage: close classical work covers batch: %w", err)
 	}
 
 	// 4. Composition works.

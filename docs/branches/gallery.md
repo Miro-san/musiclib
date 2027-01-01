@@ -1,28 +1,31 @@
 # 分支 B3：展厅与唱片墙（Gallery）
 
-> 基于三层模型（`Work → Recording → Release`）提供流行/古典展厅、只读 HTTP API、移动端 Pop Gallery V3.0、封面/歌词离线缓存及可选的轻量展厅状态写入。
+> 基于三层模型（`Work → Recording → Release`）提供流行/古典双馆展厅、只读 HTTP API、全库 FTS5 检索、PC V4.x 与 Mobile V5.3 前端基线、封面/歌词离线与在线同步及可选轻量展厅状态写入。
 > 遵守 [CORE.md](../CORE.md) §5 分支契约：全部自有表带 `gallery_` 前缀；绝不修改内核表，内核表绝不引用分支表；绝不自行创建或修改 `CollectionItem`（严守 K1/K2/K9）。
+> 前端权威设计基线见 [pc-gallery-v4.0.md](./pc-gallery-v4.0.md) 与 [mobile-gallery-v5.3.md](./mobile-gallery-v5.3.md)；实体入库见 [intake.md](./intake.md)。
 
 ## 1. 目标
 
-- **三层展陈与版本聚合**：把具体发行版本（`Release`）按需要聚合到作品（`Work`）与录音（`Recording`），支持流行与古典两种阅读方式；未建立 `gallery_*` 关联时仍可诚实降级展示内核记录。
-- **严守撤销与计数边界**：默认列表、统计、详情与展厅接口均严格过滤已撤销藏品（`status = 'revoked'`），绝不把已撤销件混入在藏墙面（Issue `#27` 门禁）；不伪造未证实的档案、歌词或可播状态。
+- **双馆三层展陈与版本聚合**：把具体发行版本（`Release`）按需要聚合到作品（`Work`）与录音（`Recording`），支持流行与古典两种阅读方式；未建立 `gallery_*` 关联时仍可诚实降级展示内核记录。
+- **严守撤销与计数边界**：默认列表、统计、详情、搜索与展厅接口均严格过滤已撤销藏品（`status = 'revoked'`），绝不把已撤销件混入在藏墙面（Issue `#27` 门禁）；不伪造未证实的档案、歌词或可播状态。
 - **默认严格只读 + 写池隔离**：`musiclib serve` 默认只打开只读连接池；仅当显式传入 `--gallery-state` 时启用独立单连接写池写 4 类轻量展厅状态（遇锁返回 HTTP 503 `DATABASE_BUSY`），内核账本表始终保持只读。
-- **离线优先的资料同步**：`musiclib gallery sync` 以只读方式扫描已登记的主文件集提取封面、主色、`ffprobe` 曲目表与双路歌词（`manual > local_file > embedded_tag > lrclib`），严禁写入内核表或原始音频文件。
+- **离线优先的资料同步与全库检索**：`musiclib gallery sync` / `enrich-batch` 以只读方式同步封面、主色、`ffprobe` 曲目表与双路歌词/译文；`gallery_search_fts`（Schema v8）支撑跨双馆统一检索。
 
-## 2. 分支表（迁移 `005_gallery_tables.sql`，schema v5）
+## 2. 分支表（迁移 `005`–`008`，schema v8）
 
-| 表名 | 职责 | 边界类别 |
+| 表名 / 迁移 | 职责 | 边界类别 |
 | --- | --- | --- |
-| `gallery_works` | 作品/专辑抽象（`kind = album \| composition`、首发年/日、类型、黑胶可用性、古典目录号） | 目录与用户态（仅 UPSERT，备份保留，禁止清空） |
-| `gallery_recordings` | 具体录音（演职 JSON、录音起止年、场所、声道、现场/节选标记） | 目录与用户态（仅 UPSERT，备份保留） |
-| `gallery_release_contents` | 内核 `releases` 与 `gallery_recordings` 的顺序映射（含碟/轨起止范围） | 目录与用户态（仅 UPSERT，备份保留） |
-| `gallery_artist_profiles` | 艺人展厅资料（录音室总数覆写、头图相对路径、简介、殿堂庆祝时间戳） | 目录与用户态（仅 UPSERT，备份保留） |
-| `gallery_activity` | 展厅浏览活动（最近浏览时间、浏览次数） | 目录与用户态（仅 UPSERT，备份保留） |
-| `gallery_wishlist` | 展厅心愿单（独立于内核收藏，绝不计入拥有数量） | 目录与用户态（仅 UPSERT，备份保留） |
-| `gallery_release_profiles` | 版本展陈档案（`repertoire`、曲目表 JSON、演职 JSON、导赏、来源） | 外部编辑/演职缓存字段可重建 |
-| `gallery_covers` | 封面缓存登记（关联 `work_id` 或 `release_id`、相对路径、MIME、尺寸、`dominant_rgb`、`sha256`） | 可清理/可重建缓存 |
-| `gallery_track_lyrics` | 单曲歌词缓存（`local_file` / `embedded_tag` / `lrclib` / `manual`） | 仅 `source <> 'manual'` 可重建；`manual` 人工歌词必须保留 |
+| `005_gallery_tables.sql`（9 张核心表） | `gallery_works`、`gallery_recordings`、`gallery_release_contents`、`gallery_artist_profiles`、`gallery_activity`、`gallery_wishlist`、`gallery_release_profiles`、`gallery_covers`、`gallery_track_lyrics` | 目录与用户态仅 UPSERT；缓存与非 `manual` 歌词可重建 |
+| `006_gallery_lyric_translations.sql` | `gallery_track_lyric_translations`（非中文歌词隔离译文与 `source_hash` 过期检测） | 可重建译文缓存 |
+| `007_classical_gallery.sql` | 古典馆列扩展（`era`/`birth_year`/`death_year`、`original_title`/`nickname`/`composition_year_text`、`personal_note`/`recording_date_text`、`is_box_set`/`disc_count`） | 目录与用户态 |
+| `008_gallery_search_fts.sql` | `edition_note`/`review_badges_json` 与 `gallery_search_fts`（FTS5 `trigram` 虚拟表） | 可重建全文检索索引 |
+
+## 2.1 HTTP 只读与增量契约（Schema v8 / V5.3）
+
+- **流行馆**：`GET /api/v1/pop/albums`（支持可选 `?view=summary&decade=&sort=&limit=&offset=`，无参数保持全量兼容 PC）、`GET /api/v1/pop/albums/{id}`、`GET /api/v1/pop/today`、`GET /api/v1/pop/artists`、`GET /api/v1/pop/artists/{id}`、`GET /api/v1/pop/lyrics`（含 `translations`）。
+- **古典馆**：`GET /api/v1/classical/composers`、`GET /api/v1/classical/composers/{id}/works`、`GET /api/v1/classical/works`（全量有效作品列表）、`GET /api/v1/classical/works/{work_id}`、`GET /api/v1/classical/performers`（含按 `release_id` 去重盒数）、`GET /api/v1/classical/performers/{key}`、`GET /api/v1/classical/search-index`。
+- **统一搜索**：`GET /api/v1/search?q=&limit=`（FTS5 `trigram` + 1–2 字 `LIKE` 降级 + `K./KV.` 等价 + 拉丁变音符折叠）。
+- **轻量写接口（`--gallery-state`）**：`POST /api/v1/pop/views`、`PUT/DELETE /api/v1/pop/wishlist`、`POST /api/v1/pop/celebrations`。
 
 ## 3. 调用的内核接口与跨分支依赖
 
