@@ -81,6 +81,13 @@ func RenderTidyPlanSummaryFor(plan tidy.TidyPlan, planPath string) string {
 			flagStr = "（" + strings.Join(flags, " / ") + "）"
 		}
 		fmt.Fprintf(&b, "  目标目录: %s%s\n", CleanText(ap.TargetAlbumRelDir), flagStr)
+		if ap.RawAlbumTitle != "" && ap.RawAlbumTitle != ap.AlbumTitle {
+			fmt.Fprintf(&b, "  专辑名清洗: %q → %q\n", CleanText(ap.RawAlbumTitle), CleanText(ap.AlbumTitle))
+		}
+		if ap.CueSplit != nil {
+			fmt.Fprintf(&b, "  整轨无损分轨: %s → %d 首独立 FLAC（Scheme A 保留 Track 1 前导间隙，总采样零误差 + PCM SHA-256 逐字节对齐校验）\n",
+				CleanText(ap.CueSplit.CueRelPath), len(ap.Tracks))
+		}
 
 		for _, msg := range ap.Blockers {
 			fmt.Fprintf(&b, "  ✖ 阻断: %s\n", CleanText(msg))

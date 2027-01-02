@@ -154,7 +154,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy plan", stderr)
 	var dataDir, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
 	var year int
-	var yearUnknown, acceptLookup, doLookup, stripPrivacy, embedCover, claim, asJSON, skipQuality bool
+	var yearUnknown, acceptLookup, doLookup, stripPrivacy, embedCover, splitCUE, claim, asJSON, skipQuality bool
 	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, repertoire, reason, decidedBy string
 
 	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
@@ -174,6 +174,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&acceptLookup, "accept-lookup", false, "apply unique lookup suggestions to missing fields")
 	fs.BoolVar(&stripPrivacy, "strip-privacy", false, "remove MP4 buyer-PII atoms (apID, ownr, purd, xid ) from staged copies (H-109)")
 	fs.BoolVar(&embedCover, "embed-cover", true, "embed normalized external cover.jpg (<=800px Baseline JPEG) into tracks without embedded artwork")
+	fs.BoolVar(&splitCUE, "split-cue", false, "losslessly split whole-disc CUE image (FLAC/APE/WAV + CUE) into per-track FLACs in staging")
 	fs.StringVar(&orphanPolicy, "orphan-policy", "", "how to handle orphan .lrc/unknown files: booklet|skip")
 	fs.StringVar(&allowWarnCSV, "allow-warn", "", "comma-separated warning rule IDs explicitly exempted (e.g. H-108)")
 	fs.BoolVar(&claim, "claim", false, "explicitly create new CollectionItem on apply (K1)")
@@ -329,11 +330,21 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	sources := make([]tidy.AlbumSource, 0, len(albumInputs))
 	for i := range albumInputs {
 		rel := albumInputs[i].AlbumRef.RelPath
-		sources = append(sources, tidy.AlbumSource{
-			AbsDir: absDirByRel[rel],
+		absDir := absDirByRel[rel]
+		src := tidy.AlbumSource{
+			AbsDir: absDir,
 			Input:  albumInputs[i],
 			Report: repByRel[rel],
-		})
+		}
+		if splitCUE && albumHasRule(repByRel[rel], hygiene.RuleSingleFileImage) {
+			src.CueSplit = prepareCueSplitSource(ctx, absDir, albumInputs[i], prober, runner)
+		}
+		if orphanPolicy == "booklet" {
+			subFiles, subSyms := scanBookletSubdirs(absDir)
+			src.SubdirFiles = subFiles
+			src.SubdirSymlinks = subSyms
+		}
+		sources = append(sources, src)
 	}
 
 	if strings.TrimSpace(attachItem) != "" && len(sources) != 1 {
@@ -378,6 +389,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 			AcceptLookup: acceptLookup,
 			StripPrivacy: stripPrivacy,
 			NoEmbedCover: !embedCover,
+			SplitCUE:     splitCUE,
 			OrphanPolicy: orphanPolicy,
 			AllowWarn:    allowWarn,
 		},
@@ -692,7 +704,12 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		targetChecks = append(targetChecks, ap.TargetAlbumRelDir)
+		verifiedSrcs := map[string]bool{}
 		for _, tr := range ap.Tracks {
+			if verifiedSrcs[tr.SourceRelPath] {
+				continue
+			}
+			verifiedSrcs[tr.SourceRelPath] = true
 			p := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(tr.SourceRelPath))
 			if verr := verifyRegularFileSHA256(p, tr.SourceRelPath, tr.SourceSHA256); verr != nil {
 				code := "SOURCE_HASH_MISMATCH"
@@ -700,6 +717,22 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 					code = "SOURCE_VERIFY_FAILED"
 				}
 				return writeCLIError(stderr, asJSON, code, verr.Error(), "", ExitValidation)
+			}
+		}
+		if ap.CueSplit != nil {
+			cp := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(ap.CueSplit.CueRelPath))
+			if verr := verifyRegularFileSHA256(cp, ap.CueSplit.CueRelPath, ap.CueSplit.CueSHA256); verr != nil {
+				return writeCLIError(stderr, asJSON, "SOURCE_HASH_MISMATCH", verr.Error(), "提案生成后 CUE 文件发生变化，请重新生成提案", ExitValidation)
+			}
+			for _, sf := range ap.CueSplit.SourceFiles {
+				if verifiedSrcs[sf.RelPath] {
+					continue
+				}
+				verifiedSrcs[sf.RelPath] = true
+				sp := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(sf.RelPath))
+				if verr := verifyRegularFileSHA256(sp, sf.RelPath, sf.SHA256); verr != nil {
+					return writeCLIError(stderr, asJSON, "SOURCE_HASH_MISMATCH", verr.Error(), "提案生成后整轨音频发生变化，请重新生成提案", ExitValidation)
+				}
 			}
 		}
 		if ap.Cover.Action == "copy_best" {
@@ -1044,12 +1077,76 @@ func stageAndCleanAlbum(
 		normalizedExtCover = extJPEG
 		break
 	}
+	cueSrcByRel := map[string]tidy.CueSourceAudio{}
+	if ap.CueSplit != nil {
+		for _, sf := range ap.CueSplit.SourceFiles {
+			cueSrcByRel[sf.RelPath] = sf
+		}
+	}
 	for _, tr := range ap.Tracks {
 		srcPath := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(tr.SourceRelPath))
 		dstPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return nil, err
 		}
+
+		if ap.CueSplit != nil {
+			sf, ok := cueSrcByRel[tr.SourceRelPath]
+			if !ok {
+				return nil, fmt.Errorf("missing cue source audio metadata for %q", tr.SourceRelPath)
+			}
+			if err := runner.SplitToFLAC(ctx, srcPath, dstPath, tr.StartSample, tr.EndSample, sf.BitsPerSample); err != nil {
+				return nil, fmt.Errorf("split cue track %q: %w", tr.TargetRelPath, err)
+			}
+			patch := tagger.TagPatch{
+				Title:       tr.TagPatch.Title,
+				Artist:      tr.TagPatch.Artist,
+				AlbumArtist: tr.TagPatch.AlbumArtist,
+				Album:       tr.TagPatch.Album,
+				Date:        tr.TagPatch.Date,
+				TrackNumber: tr.TagPatch.TrackNumber,
+				TrackTotal:  tr.TagPatch.TrackTotal,
+				DiscNumber:  tr.TagPatch.DiscNumber,
+				DiscTotal:   tr.TagPatch.DiscTotal,
+				Compilation: tr.TagPatch.Compilation,
+			}
+			var normCover []byte
+			var before *rawmeta.Artwork
+			var digest [32]byte
+			if tr.EmbedExternalCover {
+				normCover = normalizedExtCover
+				var berr error
+				before, berr = rawmeta.ReadArtwork(dstPath)
+				if berr != nil {
+					return nil, berr
+				}
+				digest, berr = before.AudioDigest(dstPath)
+				if berr != nil {
+					return nil, berr
+				}
+			}
+			if err := tagger.WriteFLAC(ctx, dstPath, patch, normCover, tagger.Options{}); err != nil {
+				return nil, err
+			}
+			if before != nil {
+				after, aerr := rawmeta.ReadArtwork(dstPath)
+				if aerr != nil {
+					return nil, aerr
+				}
+				if verr := before.Verify(after, normCover); verr != nil {
+					return nil, verr
+				}
+				got, derr := after.AudioDigest(dstPath)
+				if derr != nil {
+					return nil, derr
+				}
+				if got != digest || !bytes.Equal(before.StreamInfo, after.StreamInfo) || !slices.Equal(before.Special, after.Special) {
+					return nil, fmt.Errorf("split track audio changed during tag/cover write: %s", tr.TargetRelPath)
+				}
+			}
+			continue
+		}
+
 		origPCM, err := runner.PCMHash(ctx, srcPath)
 		if err != nil {
 			return nil, fmt.Errorf("source PCM hash %q: %w", tr.SourceRelPath, err)
@@ -1219,6 +1316,188 @@ func stageAndCleanAlbum(
 		}
 	}
 	return snaps, nil
+}
+
+func albumHasRule(ar hygiene.AlbumReport, ruleID string) bool {
+	for _, f := range ar.Findings {
+		if f.RuleID == ruleID {
+			return true
+		}
+	}
+	return false
+}
+
+func prepareCueSplitSource(
+	ctx context.Context,
+	albumDir string,
+	in hygiene.AlbumInput,
+	prober *ffprobe.Prober,
+	runner *ffmpeg.Runner,
+) *tidy.CueSplitSource {
+	var cueEntry *hygiene.EntryInput
+	for i := range in.Entries {
+		e := &in.Entries[i]
+		if e.IsDir || e.IsSymlink {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(e.FileName), ".cue") {
+			cueEntry = e
+			break
+		}
+	}
+	if cueEntry == nil {
+		return &tidy.CueSplitSource{ParseError: "未找到 .cue 文件"}
+	}
+	cueRel := cueEntry.RelPath
+	if cueRel == "" {
+		cueRel = cueEntry.FileName
+	}
+	cueAbs := filepath.Join(albumDir, filepath.FromSlash(cueRel))
+	rawCue, err := os.ReadFile(cueAbs)
+	if err != nil {
+		return &tidy.CueSplitSource{CueRelPath: cueRel, ParseError: fmt.Sprintf("读取 CUE 失败: %v", err)}
+	}
+	cueSHA := fmt.Sprintf("%x", sha256.Sum256(rawCue))
+	sheet, err := tidy.ParseCUE(rawCue)
+	if err != nil {
+		return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: err.Error()}
+	}
+
+	avail := make([]string, 0, len(in.Tracks))
+	trackByRel := make(map[string]hygiene.TrackInput, len(in.Tracks))
+	for _, tr := range in.Tracks {
+		r := tr.RelPath
+		if r == "" {
+			r = tr.FileName
+		}
+		avail = append(avail, r)
+		trackByRel[r] = tr
+	}
+
+	resolvedFiles := make(map[string]tidy.CueSourceAudio, len(sheet.Files))
+	sourceFiles := make([]tidy.CueSourceAudio, 0, len(sheet.Files))
+	seenRel := map[string]bool{}
+	totalByFile := make(map[string]int64, len(sheet.Files))
+	srByFile := make(map[string]int, len(sheet.Files))
+
+	for _, cf := range sheet.Files {
+		matchedRel, rerr := tidy.ResolveCUEAudioFileName(cf.FileName, avail)
+		if rerr != nil {
+			return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: rerr.Error()}
+		}
+		tr := trackByRel[matchedRel]
+		absAudio := filepath.Join(albumDir, filepath.FromSlash(matchedRel))
+		li, lerr := os.Lstat(absAudio)
+		if lerr != nil || li.Mode()&os.ModeSymlink != 0 || !li.Mode().IsRegular() {
+			return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: fmt.Sprintf("整轨源文件不可用或为符号链接: %s", matchedRel)}
+		}
+		sInfo, serr := prober.ProbeAudioStream(ctx, absAudio)
+		if serr != nil {
+			return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: fmt.Sprintf("探测整轨流信息失败 (%s): %v", matchedRel, serr)}
+		}
+		if sInfo.SampleRate <= 0 || sInfo.Channels <= 0 || sInfo.BitsPerSample <= 0 {
+			return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: fmt.Sprintf("整轨采样率/位深/声道缺失: %s", matchedRel)}
+		}
+		totalSamples := sInfo.DurationSamples
+		if totalSamples <= 0 {
+			_, tot, _, herr := runner.RawPCMHashAndSamples(ctx, []string{absAudio}, sInfo.BitsPerSample, sInfo.Channels)
+			if herr != nil {
+				return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: fmt.Sprintf("计算整轨总采样数失败 (%s): %v", matchedRel, herr)}
+			}
+			totalSamples = tot
+		}
+		sa := tidy.CueSourceAudio{
+			RelPath:       matchedRel,
+			SizeBytes:     tr.SizeBytes,
+			SHA256:        tr.SHA256,
+			SampleRate:    sInfo.SampleRate,
+			Channels:      sInfo.Channels,
+			BitsPerSample: sInfo.BitsPerSample,
+			TotalSamples:  totalSamples,
+		}
+		resolvedFiles[cf.FileName] = sa
+		totalByFile[cf.FileName] = totalSamples
+		srByFile[cf.FileName] = sInfo.SampleRate
+		if !seenRel[matchedRel] {
+			seenRel[matchedRel] = true
+			sourceFiles = append(sourceFiles, sa)
+		}
+	}
+
+	slices, err := tidy.ComputeTrackSampleRanges(sheet, totalByFile, srByFile)
+	if err != nil {
+		return &tidy.CueSplitSource{CueRelPath: cueRel, CueSHA256: cueSHA, ParseError: err.Error()}
+	}
+	return &tidy.CueSplitSource{
+		CueRelPath:    cueRel,
+		CueSHA256:     cueSHA,
+		Sheet:         sheet,
+		SourceFiles:   sourceFiles,
+		ResolvedFiles: resolvedFiles,
+		Slices:        slices,
+	}
+}
+
+func scanBookletSubdirs(albumDir string) (files []hygiene.EntryInput, symlinks []string) {
+	entries, err := os.ReadDir(albumDir)
+	if err != nil {
+		return nil, nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if strings.EqualFold(name, "Booklet") || discSubdirPattern.MatchString(name) {
+			continue
+		}
+		full := filepath.Join(albumDir, name)
+		li, lerr := os.Lstat(full)
+		if lerr != nil || li.Mode()&os.ModeSymlink != 0 || !li.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(full, func(p string, d os.DirEntry, werr error) error {
+			if werr != nil {
+				symlinks = append(symlinks, p)
+				return nil
+			}
+			rel, rerr := filepath.Rel(albumDir, p)
+			if rerr != nil {
+				symlinks = append(symlinks, p)
+				return nil
+			}
+			relPOSIX := filepath.ToSlash(rel)
+			if d.Type()&os.ModeSymlink != 0 {
+				symlinks = append(symlinks, relPOSIX)
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			info, ierr := os.Lstat(p)
+			if ierr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				symlinks = append(symlinks, relPOSIX)
+				return nil
+			}
+			if hygiene.IsSystemJunk(d.Name()) {
+				return nil
+			}
+			sha, herr := localfs.HashFile(p)
+			if herr != nil {
+				symlinks = append(symlinks, relPOSIX)
+				return nil
+			}
+			files = append(files, hygiene.EntryInput{
+				FileName:  d.Name(),
+				RelPath:   relPOSIX,
+				IsRegular: true,
+				SizeBytes: info.Size(),
+				SHA256:    sha,
+			})
+			return nil
+		})
+	}
+	return files, symlinks
 }
 
 func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, albumIdx int, targetAlbumDir string, m tidy.TidyManifest) error {

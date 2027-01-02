@@ -6,10 +6,14 @@ package ffmpeg
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -193,6 +197,156 @@ func (r *Runner) FLACRawMD5(ctx context.Context, path string, bitsPerSample int)
 		return "", fmt.Errorf("ffmpeg flac md5 for %q: %w", path, err)
 	}
 	return md5Hex, nil
+}
+
+// SplitToFLAC slices [startSample, endSample) from src into a fresh lossless
+// FLAC file at dst without resampling or channel conversion. It writes to a
+// temporary file in dst's directory and renames atomically into place.
+func (r *Runner) SplitToFLAC(ctx context.Context, src, dst string, startSample, endSample int64, bitsPerSample int) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("ffmpeg split canceled for %q: %w", dst, err)
+	}
+	if startSample < 0 {
+		return fmt.Errorf("invalid negative startSample %d", startSample)
+	}
+	if endSample > 0 && endSample <= startSample {
+		return fmt.Errorf("invalid sample range [%d, %d)", startSample, endSample)
+	}
+
+	var filter string
+	if endSample > 0 {
+		filter = fmt.Sprintf("atrim=start_sample=%d:end_sample=%d,asetpts=PTS-STARTPTS", startSample, endSample)
+	} else {
+		filter = fmt.Sprintf("atrim=start_sample=%d,asetpts=PTS-STARTPTS", startSample)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("create split output dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".musiclib-split-*.flac")
+	if err != nil {
+		return fmt.Errorf("create temp split flac: %w", err)
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	args := []string{
+		"-v", "error",
+		"-nostdin",
+		"-y",
+		"-i", safeArg(src),
+		"-map", "0:a:0",
+		"-af", filter,
+		"-c:a", "flac",
+	}
+	switch bitsPerSample {
+	case 16:
+		args = append(args, "-sample_fmt", "s16")
+	case 24:
+		args = append(args, "-sample_fmt", "s32", "-bits_per_raw_sample", "24")
+	case 32:
+		args = append(args, "-sample_fmt", "s32")
+	}
+	args = append(args, "-map_metadata", "-1", safeArg(tmpPath))
+
+	cmd := exec.CommandContext(ctx, r.bin, args...)
+	stderr := &cappedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("ffmpeg split canceled for %q: %w", dst, ctxErr)
+		}
+		msg := truncateRunes(strings.ToValidUTF8(strings.TrimSpace(stderr.buf.String()), "\uFFFD"), 300)
+		if msg != "" {
+			return fmt.Errorf("ffmpeg split failed for %q: %w: %s", dst, err, msg)
+		}
+		return fmt.Errorf("ffmpeg split failed for %q: %w", dst, err)
+	}
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
+		return fmt.Errorf("chmod split flac: %w", err)
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("rename split flac to %q: %w", dst, err)
+	}
+	cleanup = false
+	return nil
+}
+
+// RawPCMHashAndSamples decodes each file sequentially into raw little-endian
+// PCM matching bitsPerSample and channels, hashes the concatenated PCM bytes
+// with SHA-256, and returns exact total and per-file sample counts.
+func (r *Runner) RawPCMHashAndSamples(ctx context.Context, paths []string, bitsPerSample, channels int) (sha256Hex string, totalSamples int64, perFileSamples []int64, err error) {
+	if channels <= 0 {
+		return "", 0, nil, fmt.Errorf("invalid channel count: %d", channels)
+	}
+	var codec, rawFmt string
+	var bytesPerSample int64
+	switch bitsPerSample {
+	case 8:
+		codec, rawFmt, bytesPerSample = "pcm_s8", "s8", 1
+	case 16:
+		codec, rawFmt, bytesPerSample = "pcm_s16le", "s16le", 2
+	case 24:
+		codec, rawFmt, bytesPerSample = "pcm_s24le", "s24le", 3
+	case 32:
+		codec, rawFmt, bytesPerSample = "pcm_s32le", "s32le", 4
+	default:
+		return "", 0, nil, fmt.Errorf("unsupported bits_per_sample: %d", bitsPerSample)
+	}
+	bytesPerFrame := bytesPerSample * int64(channels)
+
+	h := sha256.New()
+	perFileSamples = make([]int64, 0, len(paths))
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return "", 0, nil, fmt.Errorf("ffmpeg raw pcm hash canceled for %q: %w", p, err)
+		}
+		cmd := exec.CommandContext(ctx, r.bin,
+			"-v", "error",
+			"-nostdin",
+			"-i", safeArg(p),
+			"-map", "0:a:0",
+			"-f", rawFmt,
+			"-c:a", codec,
+			"-",
+		)
+		stdout, serr := cmd.StdoutPipe()
+		if serr != nil {
+			return "", 0, nil, serr
+		}
+		stderr := &cappedBuffer{limit: 4096}
+		cmd.Stderr = stderr
+		cmd.WaitDelay = 500 * time.Millisecond
+		if serr := cmd.Start(); serr != nil {
+			return "", 0, nil, fmt.Errorf("ffmpeg raw pcm start failed for %q: %w", p, serr)
+		}
+		n, cerr := io.Copy(h, stdout)
+		werr := cmd.Wait()
+		if cerr != nil {
+			return "", 0, nil, fmt.Errorf("ffmpeg raw pcm read failed for %q: %w", p, cerr)
+		}
+		if werr != nil {
+			msg := truncateRunes(strings.ToValidUTF8(strings.TrimSpace(stderr.buf.String()), "\uFFFD"), 300)
+			if msg != "" {
+				return "", 0, nil, fmt.Errorf("ffmpeg raw pcm decode failed for %q: %w: %s", p, werr, msg)
+			}
+			return "", 0, nil, fmt.Errorf("ffmpeg raw pcm decode failed for %q: %w", p, werr)
+		}
+		if n%bytesPerFrame != 0 {
+			return "", 0, nil, fmt.Errorf("ffmpeg raw pcm byte count %d not aligned to frame size %d for %q", n, bytesPerFrame, p)
+		}
+		samples := n / bytesPerFrame
+		perFileSamples = append(perFileSamples, samples)
+		totalSamples += samples
+	}
+	return hex.EncodeToString(h.Sum(nil)), totalSamples, perFileSamples, nil
 }
 
 // CheckFLAC runs "flac -t --silent {file}" when the flac binary is installed.
