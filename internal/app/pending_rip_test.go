@@ -333,24 +333,26 @@ func TestTidyPlanPendingRipHintsReadOnlyAndHashInvariant(t *testing.T) {
 	if hintPlan.Status != basePlan.Status {
 		t.Fatalf("hint changed plan.Status: %s vs %s", hintPlan.Status, basePlan.Status)
 	}
-	// RequestHash must be invariant (ignoring GeneratedAt).
-	hintPlan.GeneratedAt = basePlan.GeneratedAt
-	hWithHint, _ := tidy.ComputeRequestHash(hintPlan)
-	hBase, _ := tidy.ComputeRequestHash(basePlan)
+	// VerifyPlanHash must succeed on the unmutated plan (with PendingRipHints attached).
+	if err := tidy.VerifyPlanHash(hintPlan); err != nil {
+		t.Fatalf("VerifyPlanHash failed: %v", err)
+	}
+	// RequestHash must be invariant to PendingRipHints (align GeneratedAt on a copy).
+	alignedHintPlan := hintPlan
+	alignedHintPlan.GeneratedAt = basePlan.GeneratedAt
+	hWithHint, err := tidy.ComputeRequestHash(alignedHintPlan)
+	if err != nil {
+		t.Fatalf("ComputeRequestHash(alignedHintPlan): %v", err)
+	}
+	hBase, err := tidy.ComputeRequestHash(basePlan)
+	if err != nil {
+		t.Fatalf("ComputeRequestHash(basePlan): %v", err)
+	}
 	if hWithHint != hBase {
 		t.Fatalf("PendingRipHints changed RequestHash: %s != %s", hWithHint, hBase)
 	}
-	if err := tidy.VerifyPlanHash(hintPlan); err != nil {
-		// Re-assign GeneratedAt-aligned hash only for this check: actually verify the raw JSON plan too.
-		t.Fatalf("VerifyPlanHash failed: %v", err)
-	}
-	var rawHintPlan tidy.TidyPlan
-	_ = json.Unmarshal(hintJSON.Bytes(), &rawHintPlan)
-	if err := tidy.VerifyPlanHash(rawHintPlan); err != nil {
-		t.Fatalf("raw plan VerifyPlanHash failed: %v", err)
-	}
 
-	summary := RenderTidyPlanSummaryFor(rawHintPlan, "")
+	summary := RenderTidyPlanSummaryFor(hintPlan, "")
 	wantLine := "提示: 账本中存在待抓轨实体盘 [Café / CD] (item_id=" + item1.Value.Item.ID + ")，如本次为该盘抓轨，请加 --attach-item " + item1.Value.Item.ID + " 重新生成提案"
 	if !strings.Contains(summary, wantLine) {
 		t.Fatalf("summary missing hint line %q:\n%s", wantLine, summary)
