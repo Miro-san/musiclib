@@ -25,6 +25,10 @@
 - **流行馆**：`GET /api/v1/pop/albums`（支持可选 `?view=summary&decade=&sort=&limit=&offset=`，无参数保持全量兼容 PC）、`GET /api/v1/pop/albums/{id}`、`GET /api/v1/pop/today`、`GET /api/v1/pop/artists`、`GET /api/v1/pop/artists/{id}`、`GET /api/v1/pop/lyrics`（含 `translations`）。
 - **古典馆**：`GET /api/v1/classical/composers`、`GET /api/v1/classical/composers/{id}/works`、`GET /api/v1/classical/works`（全量有效作品列表）、`GET /api/v1/classical/works/{work_id}`、`GET /api/v1/classical/performers`（含按 `release_id` 去重盒数）、`GET /api/v1/classical/performers/{key}`、`GET /api/v1/classical/search-index`。
 - **统一搜索**：`GET /api/v1/search?q=&limit=`（FTS5 `trigram` + 1–2 字 `LIKE` 降级 + `K./KV.` 等价 + 拉丁变音符折叠）。
+- **封面与艺人头图缩略图**：`GET /api/v1/gallery/covers/{id}` 与 `GET /api/v1/gallery/artists/{id}/hero` 支持可选 `?w=300` / `?w=600`：
+  - 固定白名单（仅接受 `300`、`600`），非法或越界值返回 `400 INVALID_INPUT`；无 `?w=` 参数时字节流与响应头 100% 保持原样。
+  - 纯 Go 标准库区域平均降采样（`CGO_ENABLED=0`，零新增依赖），原图宽度 `<= w` 时不放大直接回源；含透明通道 PNG 保留 PNG 输出，其余统一编码为 Baseline JPEG `q=85`（不白底合成）。
+  - 严守默认只读边界：使用有界 32 MiB 内存 LRU 缓存（含并发限流与同 key in-flight 去重），绝不向 `--cover-dir` 或磁盘写入缩略图文件。
 - **轻量写接口（`--gallery-state`）**：`POST /api/v1/pop/views`、`PUT/DELETE /api/v1/pop/wishlist`、`POST /api/v1/pop/celebrations`。
 
 ## 3. 调用的内核接口与跨分支依赖

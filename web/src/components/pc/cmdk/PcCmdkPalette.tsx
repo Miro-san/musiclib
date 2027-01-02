@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Command } from "cmdk";
+import type { DataSourceMode } from "../../../types/collection";
+import { appendCoverThumbWidth } from "../../../lib/coverThumb.ts";
 import { usePcShellContainer } from "../GalleryShell.tsx";
 import { formatHoldingsSummary } from "../adapter/pcSyntheticData.ts";
 import {
@@ -15,6 +17,13 @@ import type {
 } from "../types.ts";
 import { parseCmdkScopeQuery } from "./cmdkScopeParser.ts";
 import {
+  buildUnifiedFtsSections,
+  createPcCmdkSearchController,
+  type PcCmdkSearchController,
+  type PcCmdkSearchState,
+  type PcSearchNavigationContext,
+} from "./pcCmdkSearch.ts";
+import {
   resolveCmdkSections,
   type CmdkSectionRegistry,
   type RecordCmdkContext,
@@ -24,6 +33,7 @@ import type { ClassicalCmdkContext } from "../../../classical/classicalCmdk.ts";
 export type PcCmdkPaletteProps = {
   open: boolean;
   hall: GalleryHall;
+  dataSource?: DataSourceMode;
   albums: PcRecordAlbum[];
   recentAlbumIds: string[];
   filters: PcScopeFilters;
@@ -59,7 +69,13 @@ function CmdkThumb({
   if (coverUrl) {
     return (
       <div className="pc-cmdk-thumb">
-        <img src={coverUrl} alt="" width={36} height={36} decoding="async" />
+        <img
+          src={appendCoverThumbWidth(coverUrl, 300)}
+          alt=""
+          width={36}
+          height={36}
+          decoding="async"
+        />
       </div>
     );
   }
@@ -90,6 +106,7 @@ function CmdkThumb({
 export function PcCmdkPalette({
   open,
   hall,
+  dataSource = "synthetic",
   albums,
   recentAlbumIds,
   filters,
@@ -108,25 +125,62 @@ export function PcCmdkPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
+  const searchCtrlRef = useRef<PcCmdkSearchController | null>(null);
   const [query, setQuery] = useState("");
   const [activeValue, setActiveValue] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {}
   );
+  const [searchState, setSearchState] = useState<PcCmdkSearchState>({
+    status: "idle",
+    query: "",
+  });
+
+  const isLiveSearch = dataSource === "live";
 
   // Reset transient query/expansion and focus input instantly on open.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      searchCtrlRef.current?.cancel();
+      return;
+    }
     setQuery("");
     setExpandedGroups({});
     setActiveValue("");
+    setSearchState({ status: "idle", query: "" });
     const focusNow = () => inputRef.current?.focus();
     focusNow();
     const raf = window.requestAnimationFrame(focusNow);
     return () => window.cancelAnimationFrame(raf);
   }, [open]);
 
+  // Manage debounced AbortController-backed `/api/v1/search` in live mode.
+  useEffect(() => {
+    if (!open || !isLiveSearch) {
+      searchCtrlRef.current?.cancel();
+      searchCtrlRef.current = null;
+      return;
+    }
+    const ctrl = createPcCmdkSearchController({
+      debounceMs: 180,
+      limit: 8,
+      onStateChange: setSearchState,
+    });
+    searchCtrlRef.current = ctrl;
+    return () => {
+      ctrl.cancel();
+      if (searchCtrlRef.current === ctrl) {
+        searchCtrlRef.current = null;
+      }
+    };
+  }, [open, isLiveSearch]);
+
   const trimmedQuery = query.trim();
+
+  useEffect(() => {
+    if (!open || !isLiveSearch) return;
+    searchCtrlRef.current?.schedule(trimmedQuery);
+  }, [open, isLiveSearch, trimmedQuery]);
   const hasFilters = hasActiveScopeFilters(filters);
 
   const recentAlbums = useMemo(() => {
@@ -153,38 +207,49 @@ export function PcCmdkPalette({
 
   const classicalQuickItems = useMemo(() => {
     if (!isClassical || !classical) return [];
-    const works = classical.searchIndex.works
-      .filter((w) => w.work_id === "w-bwv988" || w.work_id === "w-op125")
-      .map((w) => ({
-        id: `quick-work-${w.work_id}`,
-        title: w.nickname ? `${w.title}「${w.nickname}」` : w.title,
-        subtitle: [
-          w.composer_display_name,
-          [w.catalogue_system, w.catalogue_number].filter(Boolean).join(" "),
-        ]
-          .filter(Boolean)
-          .join(" · "),
-        actionLabel: "打开作品 ↵",
-        onSelect: () => classical.onOpenWork(w.work_id),
-      }));
-    const ml5060 = classical.searchIndex.releases.find(
-      (r) => r.catalog_number === "ML 5060"
-    );
-    if (ml5060) {
-      works.push({
-        id: `quick-rel-${ml5060.release_id}`,
-        title: `${ml5060.label ?? ""} ${ml5060.catalog_number}`.trim(),
-        subtitle: ml5060.title,
-        actionLabel: "定位发行 ↵",
-        onSelect: () =>
-          classical.onOpenWork(ml5060.work_id, {
-            expandRecordingId: ml5060.recording_id,
-            highlightReleaseId: ml5060.release_id,
-          }),
-      });
+    const targetWorks = isLiveSearch
+      ? classical.searchIndex.works.slice(0, 3)
+      : classical.searchIndex.works.filter(
+          (w) => w.work_id === "w-bwv988" || w.work_id === "w-op125"
+        );
+    const works = targetWorks.map((w) => ({
+      id: `quick-work-${w.work_id}`,
+      title: w.nickname ? `${w.title}「${w.nickname}」` : w.title,
+      subtitle: [
+        w.composer_display_name,
+        [w.catalogue_system, w.catalogue_number].filter(Boolean).join(" "),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      actionLabel: "打开作品 ↵",
+      onSelect: () => classical.onOpenWork(w.work_id),
+    }));
+    if (!isLiveSearch) {
+      const ml5060 = classical.searchIndex.releases.find(
+        (r) => r.catalog_number === "ML 5060"
+      );
+      if (ml5060) {
+        works.push({
+          id: `quick-rel-${ml5060.release_id}`,
+          title: `${ml5060.label ?? ""} ${ml5060.catalog_number}`.trim(),
+          subtitle: ml5060.title,
+          actionLabel: "定位发行 ↵",
+          onSelect: () =>
+            classical.onOpenWork(ml5060.work_id, {
+              expandRecordingId: ml5060.recording_id,
+              highlightReleaseId: ml5060.release_id,
+            }),
+        });
+      }
     }
     return works;
-  }, [isClassical, classical]);
+  }, [isClassical, isLiveSearch, classical]);
+
+  const isLiveSearchLoading =
+    isLiveSearch &&
+    trimmedQuery.length > 0 &&
+    searchState.status === "loading" &&
+    searchState.query === trimmedQuery;
 
   const sections = useMemo(() => {
     if (!trimmedQuery) return [];
@@ -196,8 +261,69 @@ export function PcCmdkPalette({
       onOpenCopy,
       onOpenArtist,
     };
+
+    if (
+      isLiveSearch &&
+      searchState.status === "ok" &&
+      searchState.query === trimmedQuery &&
+      classical
+    ) {
+      const navCtx: PcSearchNavigationContext = {
+        albums,
+        onOpenAlbum,
+        onOpenCopy,
+        onOpenArtist,
+        onOpenClassicalWork: classical.onOpenWork,
+        onOpenClassicalComposer: classical.onOpenComposer,
+      };
+      const ftsSections = buildUnifiedFtsSections(
+        searchState.response,
+        navCtx,
+        expandedGroups
+      );
+      const localSuppIds = new Set([
+        "record-rip-files",
+        "record-notes",
+        "classical-notes",
+      ]);
+      const localSupp = resolveCmdkSections(
+        registry,
+        hall,
+        trimmedQuery,
+        ctx,
+        expandedGroups
+      ).filter((s) => localSuppIds.has(s.id));
+      return [...ftsSections, ...localSupp];
+    }
+
+    if (
+      isLiveSearch &&
+      searchState.status === "fallback" &&
+      searchState.query === trimmedQuery
+    ) {
+      const primary = resolveCmdkSections(
+        registry,
+        hall,
+        trimmedQuery,
+        ctx,
+        expandedGroups
+      );
+      const otherHall: GalleryHall = hall === "record" ? "classical" : "record";
+      const secondary = resolveCmdkSections(
+        registry,
+        otherHall,
+        trimmedQuery,
+        ctx,
+        expandedGroups
+      );
+      const seen = new Set(primary.map((s) => s.id));
+      return [...primary, ...secondary.filter((s) => !seen.has(s.id))];
+    }
+
     return resolveCmdkSections(registry, hall, trimmedQuery, ctx, expandedGroups);
   }, [
+    isLiveSearch,
+    searchState,
     registry,
     hall,
     trimmedQuery,
@@ -623,7 +749,13 @@ export function PcCmdkPalette({
                   </Command.Group>
                 ))}
 
-                {orderedValues.length === 0 && (
+                {isLiveSearchLoading && (
+                  <div className="pc-cmdk-empty" aria-live="polite">
+                    全库检索中…
+                  </div>
+                )}
+
+                {!isLiveSearchLoading && orderedValues.length === 0 && (
                   <div className="pc-cmdk-empty">
                     {isClassical
                       ? `未找到与「${trimmedQuery}」匹配的古典作品、作曲家、演奏者、目录号或手记`

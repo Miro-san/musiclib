@@ -20,6 +20,8 @@ import type {
   SearchResponseDTO,
 } from "../types";
 import { mobileApi } from "../api";
+import { toCoverThumbUrl } from "../../lib/coverThumb";
+import { BottomSheet } from "./BottomSheet";
 import {
   buildIntakeSearchParams,
   formatCatalogueCode,
@@ -338,11 +340,23 @@ export function BottomOverlays({
                       onClick={() => handleSelectHit(hit)}
                       className="w-full rounded-[var(--r-md)] px-2.5 py-2 text-left hover:bg-[var(--glass)] flex items-center justify-between gap-2"
                     >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{hit.title}</div>
-                        {hit.subtitle && (
-                          <div className="text-xs opacity-60 truncate">{hit.subtitle}</div>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {hit.cover_url && (
+                          <div className="ml-cover w-9 h-9 shrink-0 rounded-[var(--r-sm)] overflow-hidden">
+                            <img
+                              src={toCoverThumbUrl(hit.cover_url, 300) ?? undefined}
+                              alt=""
+                              loading="lazy"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
                         )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">{hit.title}</div>
+                          {hit.subtitle && (
+                            <div className="text-xs opacity-60 truncate">{hit.subtitle}</div>
+                          )}
+                        </div>
                       </div>
                       <span className="ml-mono text-[10px] opacity-45 shrink-0">
                         {hit.repertoire === "classical" ? "古典" : "流行"}
@@ -424,11 +438,7 @@ export function BottomOverlays({
 
       {/* Quick Navigator Sheet (for Albums / Works immersive stages) */}
       {navSheetOpen && (
-        <div className="ml-sheet-backdrop" onClick={() => setNavSheetOpen(false)}>
-          <div
-            className="ml-sheet-panel space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <BottomSheet onClose={() => setNavSheetOpen(false)} ariaLabel="快速导览">
             <div className="flex items-center justify-between">
               <div className="ml-serif text-base font-semibold">
                 {view === "pop" ? `快速导览 · ${popAlbums.length} 张专辑` : `快速导览 · ${classicalWorks.length} 部作品`}
@@ -493,17 +503,12 @@ export function BottomOverlays({
                     </button>
                   ))}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Physical Intake Sheet (wired to real /api/v1/intake/*; honest read-only notice) */}
       {intakeSheetOpen && (
-        <div className="ml-sheet-backdrop" onClick={() => setIntakeSheetOpen(false)}>
-          <div
-            className="ml-sheet-panel space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <BottomSheet onClose={() => setIntakeSheetOpen(false)} ariaLabel="实体唱片入库">
             <div className="flex items-center justify-between">
               <div>
                 <div className="ml-serif text-base font-semibold">实体唱片入库</div>
@@ -666,8 +671,7 @@ export function BottomOverlays({
                 {intakeFeedback}
               </div>
             )}
-          </div>
-        </div>
+        </BottomSheet>
       )}
     </>
   );

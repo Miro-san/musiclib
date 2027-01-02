@@ -10,6 +10,11 @@ import {
 } from "../../classical/classicalCmdk.ts";
 import { createMockClassicalDataSource } from "../../classical/classicalDataSource.ts";
 import {
+  EMPTY_CLASSICAL_SEARCH_INDEX,
+  fetchClassicalSearchIndex,
+} from "../../classical/classicalLiveApi.ts";
+import type { ClassicalSearchIndexResponse } from "../../classical/api-types.ts";
+import {
   resolveClassicalVisual,
   type ClassicalDatasetMode,
   type ClassicalGoldbergScale,
@@ -175,9 +180,15 @@ export default function PcGalleryApp({
     [classicalDataset, classicalScale]
   );
 
+  const [liveClassicalSearchIndex, setLiveClassicalSearchIndex] =
+    useState<ClassicalSearchIndexResponse | null>(null);
+
   const classicalSearchIndex = useMemo(
-    () => classicalDataSource.getSearchIndex(),
-    [classicalDataSource]
+    () =>
+      dataSource === "live"
+        ? liveClassicalSearchIndex ?? EMPTY_CLASSICAL_SEARCH_INDEX
+        : classicalDataSource.getSearchIndex(),
+    [dataSource, liveClassicalSearchIndex, classicalDataSource]
   );
 
   useEffect(() => {
@@ -287,11 +298,15 @@ export default function PcGalleryApp({
       const defaultLabel =
         stateRef.current.hall === "classical"
           ? route.type === "classical-composer"
-            ? classicalDataSource.getComposerWorks(route.artistId)?.composer
-                .display_name ?? "作曲家"
+            ? dataSource === "live"
+              ? "作曲家"
+              : classicalDataSource.getComposerWorks(route.artistId)?.composer
+                  .display_name ?? "作曲家"
             : route.type === "classical-work"
-              ? classicalDataSource.getWorkDetail(route.workId)?.work.title ??
-                "作品"
+              ? dataSource === "live"
+                ? "作品"
+                : classicalDataSource.getWorkDetail(route.workId)?.work.title ??
+                  "作品"
               : "古典馆"
           : route.type === "wall"
             ? "唱片墙"
@@ -320,6 +335,21 @@ export default function PcGalleryApp({
   const stateRef = useRef({ hall: history.hall, route: history.route });
   stateRef.current.hall = history.hall;
   stateRef.current.route = history.route;
+
+  // Lazily fetch live classical search index when ⌘K opens or Classical Hall is entered.
+  useEffect(() => {
+    if (dataSource !== "live" || liveClassicalSearchIndex !== null) return;
+    if (!cmdkOpen && history.hall !== "classical") return;
+    const controller = new AbortController();
+    fetchClassicalSearchIndex(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setLiveClassicalSearchIndex(res);
+      })
+      .catch(() => {
+        // leave EMPTY_CLASSICAL_SEARCH_INDEX cleanly; /api/v1/search still works
+      });
+    return () => controller.abort();
+  }, [dataSource, liveClassicalSearchIndex, cmdkOpen, history.hall]);
 
   // Deterministic post-commit scroll & focus restoration after popstate / back.
   useEffect(() => {
@@ -543,13 +573,15 @@ export default function PcGalleryApp({
     const r = history.route;
     if (history.hall === "classical") {
       if (r.type === "classical-composer") {
-        return (
-          classicalDataSource.getComposerWorks(r.artistId)?.composer
-            .display_name ?? "作曲家"
-        );
+        return dataSource === "live"
+          ? "作曲家"
+          : classicalDataSource.getComposerWorks(r.artistId)?.composer
+              .display_name ?? "作曲家";
       }
       if (r.type === "classical-work") {
-        return classicalDataSource.getWorkDetail(r.workId)?.work.title ?? "作品";
+        return dataSource === "live"
+          ? "作品"
+          : classicalDataSource.getWorkDetail(r.workId)?.work.title ?? "作品";
       }
       return "古典馆";
     }
@@ -1143,6 +1175,7 @@ export default function PcGalleryApp({
         <ClassicalHallApp
           route={history.route}
           dataSource={classicalDataSource}
+          mode={dataSource}
           onOpenComposer={handleClassicalOpenComposer}
           onOpenWork={handleClassicalOpenWork}
         />
@@ -1151,6 +1184,7 @@ export default function PcGalleryApp({
         <PcCmdkPalette
           open={ready && cmdkOpen}
           hall={history.hall}
+          dataSource={dataSource}
           albums={albums}
           recentAlbumIds={recentAlbumIds}
           filters={filters}

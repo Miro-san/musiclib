@@ -1,8 +1,14 @@
 import type { PcRecordAlbum } from "../types.ts";
+import {
+  appendCoverThumbWidth,
+  type CoverThumbWidth,
+} from "../../../lib/coverThumb.ts";
 
 export type CoverVisualProps = {
   album: PcRecordAlbum;
   priority?: boolean;
+  /** Optional thumbnail width for grid/list views; omit for full-res booths/details. */
+  thumbWidth?: CoverThumbWidth;
 };
 
 /**
@@ -10,13 +16,20 @@ export type CoverVisualProps = {
  * or a desaturated paper-grain typographic placeholder (zero "占位" wording).
  * Uses React 18-compatible lowercase `fetchpriority` attribute when prioritized.
  */
-export function CoverVisual({ album, priority = false }: CoverVisualProps) {
+export function CoverVisual({
+  album,
+  priority = false,
+  thumbWidth,
+}: CoverVisualProps) {
   if (album.coverUrl) {
+    const src = thumbWidth
+      ? appendCoverThumbWidth(album.coverUrl, thumbWidth)
+      : album.coverUrl;
     return (
       <div className="pc-cover-box">
         <img
           className="pc-cover-img"
-          src={album.coverUrl}
+          src={src}
           alt={`${album.title} — ${album.artist}`}
           width={600}
           height={600}

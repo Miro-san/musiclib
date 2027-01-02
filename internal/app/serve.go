@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -404,6 +406,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	}
 	classicalSvc := NewClassicalService(ledger.db, ledger, assets)
 	searchSvc := NewSearchService(storage.NewGalleryStore(ledger.db))
+	thumbCache := newThumbCache(defaultThumbCacheBytes)
 
 	var intakeSvc *IntakeService
 	if opts.IntakeEnabled {
@@ -801,6 +804,11 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover not found", "")
 			return
 		}
+		thumbW, hasW, err := parseOptionalThumbWidth(r)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "w must be one of: 300, 600", "pass ?w=300 or ?w=600")
+			return
+		}
 		coverDir := strings.TrimSpace(opts.CoverDir)
 		if coverDir == "" {
 			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover directory is not configured", "")
@@ -824,7 +832,44 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, code, errCode, msg, "")
 			return
 		}
-		serveImageFile(w, r, fullPath, cov.MimeType, "public, max-age=86400, immutable", `"`+cov.SHA256+`"`, "cover file not found")
+		if !hasW {
+			serveImageFile(w, r, fullPath, cov.MimeType, "public, max-age=86400, immutable", `"`+cov.SHA256+`"`, "cover file not found")
+			return
+		}
+		etag := fmt.Sprintf(`"%s-w%d"`, cov.SHA256, thumbW)
+		cacheControl := "public, max-age=86400, immutable"
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", cacheControl)
+		w.Header().Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		cacheKey := "cover:" + cov.SHA256 + ":w" + strconv.Itoa(thumbW)
+		entry, err := thumbCache.getOrCompute(r.Context(), cacheKey, func() ([]byte, string, string, error) {
+			raw, rerr := readThumbSourceFile(fullPath, gallery.MaxThumbSourceBytes)
+			if rerr != nil {
+				return nil, "", "", rerr
+			}
+			out, mime, _, gerr := gallery.GenerateThumbnail(raw, cov.MimeType, thumbW)
+			if gerr != nil {
+				return nil, "", "", gerr
+			}
+			return out, mime, etag, nil
+		})
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover file not found", "")
+				return
+			}
+			if errors.Is(err, gallery.ErrUnsupportedThumbFormat) || errors.Is(err, gallery.ErrThumbSourceTooLarge) {
+				serveImageFile(w, r, fullPath, cov.MimeType, cacheControl, `"`+cov.SHA256+`"`, "cover file not found")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		writeThumbBytes(w, r, entry.data, entry.contentType, cacheControl, entry.etag)
 	})
 
 	mux.HandleFunc("/api/v1/gallery/artists/", func(w http.ResponseWriter, r *http.Request) {
@@ -836,6 +881,11 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		artistID := strings.TrimSpace(strings.TrimSuffix(rest, "/hero"))
 		if artistID == "" || strings.Contains(artistID, "/") {
 			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist asset not found", "")
+			return
+		}
+		thumbW, hasW, err := parseOptionalThumbWidth(r)
+		if err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "INVALID_INPUT", "w must be one of: 300, 600", "pass ?w=300 or ?w=600")
 			return
 		}
 		coverDir := strings.TrimSpace(opts.CoverDir)
@@ -865,7 +915,49 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			writeHTTPError(w, code, errCode, msg, "")
 			return
 		}
-		serveImageFile(w, r, fullPath, "", "public, max-age=86400", "", "artist hero image not found")
+		if !hasW {
+			serveImageFile(w, r, fullPath, "", "public, max-age=86400", "", "artist hero image not found")
+			return
+		}
+		info, err := os.Stat(fullPath)
+		if err != nil || !info.Mode().IsRegular() {
+			writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+			return
+		}
+		cacheKey := fmt.Sprintf("hero:%s:%d:%d:w%d", prof.HeroImageRelPath, info.Size(), info.ModTime().UnixNano(), thumbW)
+		cacheControl := "public, max-age=86400"
+		entry, err := thumbCache.getOrCompute(r.Context(), cacheKey, func() ([]byte, string, string, error) {
+			raw, rerr := readThumbSourceFile(fullPath, gallery.MaxThumbSourceBytes)
+			if rerr != nil {
+				return nil, "", "", rerr
+			}
+			out, mime, _, gerr := gallery.GenerateThumbnail(raw, "", thumbW)
+			if gerr != nil {
+				return nil, "", "", gerr
+			}
+			sum := sha256.Sum256(out)
+			return out, mime, `"` + hex.EncodeToString(sum[:]) + `"`, nil
+		})
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
+				return
+			}
+			if errors.Is(err, gallery.ErrUnsupportedThumbFormat) || errors.Is(err, gallery.ErrThumbSourceTooLarge) {
+				serveImageFile(w, r, fullPath, "", cacheControl, "", "artist hero image not found")
+				return
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error(), "")
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", cacheControl)
+		w.Header().Set("ETag", entry.etag)
+		if etagMatches(r.Header.Get("If-None-Match"), entry.etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		writeThumbBytes(w, r, entry.data, entry.contentType, cacheControl, entry.etag)
 	})
 
 	// --- Classical Hall read-only endpoints ---
@@ -1402,6 +1494,61 @@ func serveImageFile(w http.ResponseWriter, r *http.Request, fullPath, mimeType, 
 		w.Header().Set("Content-Type", mimeType)
 	}
 	http.ServeContent(w, r, filepath.Base(fullPath), info.ModTime(), f)
+}
+
+func parseOptionalThumbWidth(r *http.Request) (width int, hasW bool, err error) {
+	if !r.URL.Query().Has("w") {
+		return 0, false, nil
+	}
+	w, err := gallery.ParseThumbWidth(strings.TrimSpace(r.URL.Query().Get("w")))
+	if err != nil {
+		return 0, true, err
+	}
+	return w, true, nil
+}
+
+func readThumbSourceFile(fullPath string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	if info.Size() > maxBytes {
+		return nil, gallery.ErrThumbSourceTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, gallery.ErrThumbSourceTooLarge
+	}
+	return data, nil
+}
+
+func writeThumbBytes(w http.ResponseWriter, r *http.Request, data []byte, contentType, cacheControl, etag string) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if cacheControl != "" {
+		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+	}
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
 }
 
 func isIntakeRoute(urlPath string) bool {

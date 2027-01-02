@@ -10,6 +10,13 @@ import type {
 } from "../types";
 import { DECADE_DATA } from "../palettes";
 import { getWindowedIndices } from "../navigation";
+import {
+  expandDecadeLimit,
+  getDecadeVisibleCount,
+  groupAlbumsByDecade,
+  resolveActiveDecadeFromIntersections,
+} from "../decadeWindow";
+import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { mobileApi } from "../api";
 
 interface PopHallScreenProps {
@@ -44,6 +51,7 @@ export function PopHallScreen({
   const [loadingFlipId, setLoadingFlipId] = useState<string | null>(null);
   const [activeDecade, setActiveDecade] = useState<string>(DECADE_DATA[0].decade);
   const [artistRenderLimit, setArtistRenderLimit] = useState(40);
+  const [decadeLimits, setDecadeLimits] = useState<Record<string, number>>({});
 
   const touchStartX = useRef<number | null>(null);
   const decadeLockUntil = useRef<number>(0);
@@ -81,40 +89,28 @@ export function PopHallScreen({
   };
 
   // Group albums by decade for Pane 2
-  const albumsByDecade = useMemo(() => {
-    const map = new Map<string, ApiPopAlbum[]>();
-    for (const d of DECADE_DATA) {
-      map.set(d.decade, []);
-    }
-    const older: ApiPopAlbum[] = [];
-    for (const album of albums) {
-      const y = album.first_release_year;
-      if (y === null) {
-        older.push(album);
-        continue;
-      }
-      const match = DECADE_DATA.find((d) => y >= d.startYear && y <= d.endYear);
-      if (match) {
-        map.get(match.decade)!.push(album);
-      } else {
-        older.push(album);
-      }
-    }
-    return { map, older };
-  }, [albums]);
+  const albumsByDecade = useMemo(
+    () => groupAlbumsByDecade(albums, DECADE_DATA),
+    [albums]
+  );
 
   // IntersectionObserver with 450ms programmatic scroll lock for Decades pane
   useEffect(() => {
     if (activeTab !== 2) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (Date.now() < decadeLockUntil.current) return;
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
-        if (visible.length > 0) {
-          const dec = visible[0].target.getAttribute("data-decade");
-          if (dec) setActiveDecade(dec);
+        const next = resolveActiveDecadeFromIntersections(
+          entries.map((e) => ({
+            isIntersecting: e.isIntersecting,
+            top: e.boundingClientRect.top,
+            decade: e.target.getAttribute("data-decade"),
+          })),
+          Date.now(),
+          decadeLockUntil.current,
+          activeDecade
+        );
+        if (next !== activeDecade) {
+          setActiveDecade(next);
         }
       },
       { rootMargin: "-20% 0px -65% 0px", threshold: 0.05 }
@@ -124,7 +120,7 @@ export function PopHallScreen({
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [activeTab, albums]);
+  }, [activeTab, albums, activeDecade]);
 
   const jumpToDecade = (decade: string) => {
     decadeLockUntil.current = Date.now() + 450;
@@ -410,7 +406,11 @@ export function PopHallScreen({
                   >
                     <div className="ml-cover aspect-square w-full flex items-center justify-center">
                       {art.hero_image_url ? (
-                        <img src={art.hero_image_url} alt={art.display_name} loading="lazy" />
+                        <img
+                          src={toCoverThumbUrl(art.hero_image_url, 300) ?? undefined}
+                          alt={art.display_name}
+                          loading="lazy"
+                        />
                       ) : (
                         <span className="ml-serif text-xl opacity-50">
                           {art.display_name.slice(0, 2)}
@@ -470,6 +470,8 @@ export function PopHallScreen({
             {DECADE_DATA.map((d) => {
               const list = albumsByDecade.map.get(d.decade) ?? [];
               if (list.length === 0) return null;
+              const visibleCount = getDecadeVisibleCount(d.decade, list.length, decadeLimits);
+              const visibleList = list.slice(0, visibleCount);
               return (
                 <div
                   key={d.decade}
@@ -484,7 +486,7 @@ export function PopHallScreen({
                     <div className="text-xs opacity-60">{d.tagline}</div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
-                    {list.map((album) => (
+                    {visibleList.map((album) => (
                       <button
                         key={album.id}
                         type="button"
@@ -493,7 +495,11 @@ export function PopHallScreen({
                       >
                         <div className="ml-cover aspect-square w-full flex items-center justify-center">
                           {album.cover_url ? (
-                            <img src={album.cover_url} alt={album.title} loading="lazy" />
+                            <img
+                              src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
+                              alt={album.title}
+                              loading="lazy"
+                            />
                           ) : (
                             <span className="ml-serif text-xs opacity-50 px-2 text-center line-clamp-2">
                               {album.title}
@@ -509,27 +515,53 @@ export function PopHallScreen({
                       </button>
                     ))}
                   </div>
+                  {list.length > visibleCount && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDecadeLimits((prev) => expandDecadeLimit(prev, d.decade))
+                      }
+                      className="ml-glass w-full py-2 rounded-full text-xs font-medium"
+                    >
+                      展开本年代更多（剩余 {list.length - visibleCount} 张）
+                    </button>
+                  )}
                 </div>
               );
             })}
-            {albumsByDecade.older.length > 0 && (
-              <div className="space-y-2.5">
-                <div className="ml-serif text-base font-semibold px-1">更早 / 年份未注</div>
-                <div className="grid grid-cols-2 gap-3">
-                  {albumsByDecade.older.map((album) => (
+            {albumsByDecade.older.length > 0 && (() => {
+              const olderList = albumsByDecade.older;
+              const olderVisible = getDecadeVisibleCount("older", olderList.length, decadeLimits);
+              return (
+                <div className="space-y-2.5">
+                  <div className="ml-serif text-base font-semibold px-1">更早 / 年份未注</div>
+                  <div className="grid grid-cols-2 gap-3">
+                    {olderList.slice(0, olderVisible).map((album) => (
+                      <button
+                        key={album.id}
+                        type="button"
+                        onClick={() => onOpenDetail("pop-album", album.id)}
+                        className="ml-glass rounded-[var(--r-lg)] p-2.5 text-left space-y-2"
+                      >
+                        <div className="text-xs font-semibold truncate">{album.title}</div>
+                        <div className="text-[11px] opacity-60 truncate">{album.artist_display}</div>
+                      </button>
+                    ))}
+                  </div>
+                  {olderList.length > olderVisible && (
                     <button
-                      key={album.id}
                       type="button"
-                      onClick={() => onOpenDetail("pop-album", album.id)}
-                      className="ml-glass rounded-[var(--r-lg)] p-2.5 text-left space-y-2"
+                      onClick={() =>
+                        setDecadeLimits((prev) => expandDecadeLimit(prev, "older"))
+                      }
+                      className="ml-glass w-full py-2 rounded-full text-xs font-medium"
                     >
-                      <div className="text-xs font-semibold truncate">{album.title}</div>
-                      <div className="text-[11px] opacity-60 truncate">{album.artist_display}</div>
+                      展开更多（剩余 {olderList.length - olderVisible} 张）
                     </button>
-                  ))}
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </section>
       )}
@@ -546,7 +578,11 @@ export function PopHallScreen({
             >
               <div className="ml-cover w-14 h-14 shrink-0 flex items-center justify-center">
                 {album.cover_url ? (
-                  <img src={album.cover_url} alt={album.title} loading="lazy" />
+                  <img
+                    src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
+                    alt={album.title}
+                    loading="lazy"
+                  />
                 ) : (
                   <Disc3 size={18} className="opacity-45" />
                 )}

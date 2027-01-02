@@ -123,7 +123,7 @@
   max-width: 520px;
   margin: 0 auto;
   min-height: 100dvh;
-  padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Typography helpers */
@@ -345,6 +345,7 @@
   z-index: 60;
   background: var(--bg-base);
   overflow-y: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   animation: mlDetailIn 260ms var(--spring-sheet);
 }
@@ -363,7 +364,7 @@
 .ml-detail-inner {
   max-width: 520px;
   margin: 0 auto;
-  padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(108px + env(safe-area-inset-bottom, 0px));
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 16px calc(112px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Unified Floating Detail Dock (ZERO top-left isolated back button) */
@@ -433,16 +434,35 @@
 
 .ml-sheet-panel {
   width: min(100%, 520px);
-  max-height: 82dvh;
+  max-height: calc(100dvh - 56px - env(safe-area-inset-top, 0px));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   border-radius: var(--r-lg) var(--r-lg) 0 0;
   background: var(--glass-sheet);
   border-top: 1px solid var(--glass-border-hi);
   box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.22);
   backdrop-filter: blur(30px) saturate(185%);
   -webkit-backdrop-filter: blur(30px) saturate(185%);
-  padding: 14px 18px calc(24px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 18px calc(24px + env(safe-area-inset-bottom, 0px));
   animation: mlSheetUp 240ms var(--spring-sheet);
+}
+
+.ml-sheet-handle-zone {
+  padding: 2px 0 8px;
+  display: flex;
+  justify-content: center;
+  touch-action: none;
+  cursor: grab;
+}
+
+.ml-sheet-handle {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.28;
 }
 
 @keyframes mlSheetUp {
@@ -463,8 +483,10 @@
   bottom: calc(74px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   width: min(calc(100% - 24px), 496px);
-  max-height: 68dvh;
+  max-height: calc(100dvh - 120px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   z-index: 55;
   border-radius: var(--r-lg);
   background: var(--glass-sheet);

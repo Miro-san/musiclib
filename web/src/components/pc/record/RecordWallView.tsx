@@ -114,7 +114,7 @@ const WallAlbumCard = memo(function WallAlbumCard({
           }
         }}
       >
-        <CoverVisual album={album} priority={priority} />
+        <CoverVisual album={album} priority={priority} thumbWidth={300} />
         <div className="pc-card-row-top">
           <span className="pc-card-title" title={album.title}>
             {album.title}

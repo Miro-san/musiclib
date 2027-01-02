@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { BottomSheet } from "./BottomSheet";
 import type {
   ApiPopAlbum,
   ApiPopArtist,
@@ -965,8 +966,7 @@ function ClassicalWorkDetailView({
 
       {/* Compare Sheet */}
       {compareOpen && data && (
-        <div className="ml-sheet-backdrop" onClick={() => setCompareOpen(false)}>
-          <div className="ml-sheet-panel space-y-3" onClick={(e) => e.stopPropagation()}>
+        <BottomSheet onClose={() => setCompareOpen(false)} ariaLabel="录音版本横向对比">
             <div className="flex items-center justify-between">
               <div className="ml-serif text-base font-semibold">录音版本横向对比</div>
               <button type="button" onClick={() => setCompareOpen(false)} aria-label="关闭对比">
@@ -988,14 +988,12 @@ function ClassicalWorkDetailView({
                 </div>
               ))}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       {/* Release Detail Sheet */}
       {activeRelease && (
-        <div className="ml-sheet-backdrop" onClick={() => setActiveRelease(null)}>
-          <div className="ml-sheet-panel space-y-3" onClick={(e) => e.stopPropagation()}>
+        <BottomSheet onClose={() => setActiveRelease(null)} ariaLabel="发行版与藏品详情">
             <div className="flex items-center justify-between">
               <div className="ml-serif text-base font-semibold">发行版与藏品详情</div>
               <button type="button" onClick={() => setActiveRelease(null)} aria-label="关闭发行版详情">
@@ -1035,8 +1033,7 @@ function ClassicalWorkDetailView({
                 </div>
               ))}
             </div>
-          </div>
-        </div>
+        </BottomSheet>
       )}
 
       <DetailFloatingDock

@@ -101,7 +101,7 @@ export function EntityRowView({
                     className={`pc-entity-cover-slot${isFlightTarget ? " is-flight-hidden" : ""}`}
                     data-entity-cover-id={album.id}
                   >
-                    <CoverVisual album={album} priority={data.isFew} />
+                    <CoverVisual album={album} priority={data.isFew} thumbWidth={300} />
                   </div>
                   <div className="pc-card-row-top">
                     <span className="pc-card-title" title={album.title}>

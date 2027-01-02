@@ -8,6 +8,7 @@ import type {
   TodayCurationCard,
 } from "../types";
 import { formatCatalogueCode } from "../navigation";
+import { toCoverThumbUrl } from "../../lib/coverThumb";
 
 interface LobbyScreenProps {
   theme: MobileTheme;
@@ -213,7 +214,7 @@ export function LobbyScreen({
               >
                 <div className="ml-cover w-28 h-28 flex items-center justify-center">
                   {album.cover_url ? (
-                    <img src={album.cover_url} alt={album.title} loading="lazy" />
+                    <img src={toCoverThumbUrl(album.cover_url, 300) ?? undefined} alt={album.title} loading="lazy" />
                   ) : (
                     <span className="ml-serif text-xs opacity-50 px-2 text-center line-clamp-2">
                       {album.title}
@@ -234,7 +235,7 @@ export function LobbyScreen({
               >
                 <div className="ml-cover w-28 h-28 flex items-center justify-center">
                   {work.cover_url ? (
-                    <img src={work.cover_url} alt={work.title} loading="lazy" />
+                    <img src={toCoverThumbUrl(work.cover_url, 300) ?? undefined} alt={work.title} loading="lazy" />
                   ) : (
                     <div className="px-2 text-center">
                       <div className="ml-mono text-[10px] opacity-60">
