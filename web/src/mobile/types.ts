@@ -24,12 +24,13 @@ export type ClassicalTabIndex = 0 | 1 | 2 | 3; // 0: 作品, 1: 作曲家, 2: �
 
 export interface MobilePalette {
   bg: string;
-  orb1: string;
-  orb2: string;
-  orb3: string;
+  shellBg: string;
+  silk1: string;
+  silk2: string;
+  scrimBottom: string;
   accent: string;
-  accentBg: string;
-  accentLine: string;
+  accentSoft: string;
+  accentGlow: string;
   heroGrad: string;
 }
 
@@ -242,6 +243,12 @@ export interface TodayCurationCard {
   title: string;
   subtitle: string;
   meta: string;
+  year?: string;
+  label?: string;
+  formatSummary?: string;
+  acquiredText?: string;
+  digitalStatus?: "verified" | "unverified" | "none";
+  blurb?: string;
   coverUrl: string | null;
   dominantRgb: string | null;
   targetType: NavEntryType;

@@ -120,7 +120,7 @@ test("bottom sheet gesture arbitration protects internal scroll and horizontal s
   assert.equal(shouldDismissSheet({ dy: 45, velocityPxPerMs: 0.1 }), false);
 });
 
-test("iOS PWA safe-area viewport and overscroll containment rules are present", () => {
+test("iOS PWA safe-area viewport, Silk canvas, linear() springs, and passive:false sheet rules are present", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /viewport-fit=cover/);
 
@@ -132,4 +132,13 @@ test("iOS PWA safe-area viewport and overscroll containment rules are present", 
   assert.match(css, /env\(safe-area-inset-bottom/);
   assert.match(css, /overscroll-behavior:\s*contain/);
   assert.match(css, /\.ml-sheet-handle/);
+  assert.match(css, /linear\(/);
+  assert.match(css, /\.ml-silk-1/);
+  assert.match(css, /\.ml-silk-2/);
+
+  const sheetSrc = readFileSync(
+    new URL("../src/mobile/components/BottomSheet.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(sheetSrc, /addEventListener\("touchmove",\s*handleTouchMove,\s*\{\s*passive:\s*false\s*\}\)/);
 });

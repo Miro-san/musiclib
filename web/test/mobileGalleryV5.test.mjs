@@ -15,7 +15,11 @@ import {
 } from "../src/mobile/navigation.ts";
 import {
   buildAdaptivePalette,
+  CLASSICAL_PALETTE,
+  DECADE_DATA,
   DEFAULT_POP_PALETTE,
+  getDecadePalette,
+  POP_NEUTRAL_PALETTE,
 } from "../src/mobile/palettes.ts";
 
 test("NavigationController enforces Pop-to-Existing cycle prevention and preserves scrollY", () => {
@@ -72,7 +76,7 @@ test("getWindowedIndices bounds mounted slides to at most 3 even for 1500+ items
   assert.deepEqual(getWindowedIndices(9999, 1500), [1498, 1499]);
 });
 
-test("buildAdaptivePalette generates valid day/night tokens and falls back gracefully", () => {
+test("buildAdaptivePalette generates valid day/night Silk tokens and falls back gracefully", () => {
   assert.deepEqual(buildAdaptivePalette(null), DEFAULT_POP_PALETTE);
   assert.deepEqual(buildAdaptivePalette("not-a-hex"), DEFAULT_POP_PALETTE);
 
@@ -82,6 +86,18 @@ test("buildAdaptivePalette generates valid day/night tokens and falls back grace
   assert.notEqual(pal.day.bg, pal.night.bg);
   assert.match(pal.day.accent, /^#[0-9a-f]{6}$/i);
   assert.match(pal.night.accent, /^#[0-9a-f]{6}$/i);
+  assert.match(pal.day.silk1, /radial-gradient/);
+  assert.match(pal.day.silk2, /radial-gradient/);
+  assert.match(pal.night.silk1, /radial-gradient/);
+  assert.match(pal.night.silk2, /radial-gradient/);
+  assert.match(pal.day.shellBg, /linear-gradient/);
+  assert.match(pal.day.accentGlow, /^rgba\(/);
+  assert.match(CLASSICAL_PALETTE.day.silk1, /radial-gradient/);
+  assert.match(POP_NEUTRAL_PALETTE.night.silk1, /radial-gradient/);
+  assert.equal(DECADE_DATA.length, 8);
+  assert.ok(DECADE_DATA.some((d) => d.decade === "1950s" && d.verdict.length > 0));
+  assert.equal(getDecadePalette("unknown"), POP_NEUTRAL_PALETTE);
+  assert.match(getDecadePalette("1970s").day.accent, /^#[0-9a-f]{6}$/i);
 });
 
 test("formatCatalogueCode formats system and number cleanly", () => {

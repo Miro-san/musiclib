@@ -1,17 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ChevronLeft,
-  Home,
-  ArrowUpRight,
-  ChevronDown,
-  ChevronUp,
-  Scale,
-  Disc3,
-  Music2,
-  Plus,
-  Trash2,
-  X,
-} from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BottomSheet } from "./BottomSheet";
 import type {
   ApiPopAlbum,
@@ -23,12 +10,22 @@ import type {
   ClassicalWorkDetailResponse,
   DataSourceMode,
   MobileTrackLyricsDTO,
+  MobileViewId,
   NavEntry,
   NavEntryType,
 } from "../types";
 import { mobileApi } from "../api";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
 import { formatCatalogueCode, stripMobileLrcTimestamps } from "../navigation";
+import { toCoverThumbUrl } from "../../lib/coverThumb";
+import {
+  AudioStatusDot,
+  formatAcquiredYM,
+  formatTrackDurationTotal,
+  getAlbumDigitalStatus,
+  getAlbumFormatSummary,
+  getAlbumPrimaryLabel,
+} from "./shared";
 
 interface DetailLayerProps {
   mode: DataSourceMode;
@@ -38,6 +35,7 @@ interface DetailLayerProps {
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string, currentScrollY?: number) => void;
+  onSelectHall: (view: MobileViewId) => void;
   onToast: (msg: string) => void;
 }
 
@@ -46,78 +44,73 @@ interface DockJump {
   onClick: () => void;
 }
 
+/**
+ * Unified centered single-hand floating pill dock (V5.3.2 invariant):
+ * ALL 5 detail layers have ZERO top-left back buttons.
+ */
 function DetailFloatingDock({
-  stackDepth,
   onPop,
   onClearAll,
   jump,
 }: {
-  stackDepth: number;
   onPop: () => void;
   onClearAll: () => void;
   jump?: DockJump | null;
 }) {
   return (
-    <div className="ml-detail-dock" role="navigation" aria-label="详情底栏">
-      <button
-        type="button"
-        onClick={onPop}
-        className="ml-detail-dock-btn"
-        aria-label="返回上一层"
-      >
-        <ChevronLeft size={17} />
-        <span>返回{stackDepth > 1 ? ` (${stackDepth - 1})` : ""}</span>
-      </button>
-
-      <button
-        type="button"
-        onClick={onClearAll}
-        className="ml-detail-dock-btn"
-        aria-label="退出详情回到主馆"
-        title="回到主馆"
-      >
-        <Home size={16} />
-      </button>
-
-      {jump ? (
+    <>
+      <div className="ml-detail-bottom-scrim" aria-hidden="true" />
+      <div className="ml-detail-floating-dock" role="navigation" aria-label="详情导航栏">
         <button
           type="button"
-          onClick={jump.onClick}
-          className="ml-detail-dock-btn ml-detail-dock-primary"
+          className="ml-dock-back-orb"
+          onClick={onPop}
+          aria-label="返回上一页"
         >
-          <span className="truncate">{jump.label}</span>
-          <ArrowUpRight size={14} className="shrink-0" />
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
         </button>
-      ) : (
-        <div className="flex-1 text-right pr-3 text-[11px] opacity-45 ml-mono">
-          层 {stackDepth}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function B2StatusDot({
-  verified,
-  hasFiles,
-}: {
-  verified: boolean;
-  hasFiles: boolean;
-}) {
-  const color = verified
-    ? "var(--arch-ok)"
-    : hasFiles
-    ? "var(--gold)"
-    : "var(--text-3)";
-  const label = verified ? "数字已核验" : hasFiles ? "已抓轨未核验" : "仅实体记录";
-  return (
-    <span className="inline-flex items-center gap-1.5 text-[11px] opacity-75">
-      <span
-        className="inline-block w-2 h-2 rounded-full shrink-0"
-        style={{ background: color }}
-      />
-      <span>{label}</span>
-    </span>
+        <button
+          type="button"
+          className="ml-dock-home-orb"
+          onClick={onClearAll}
+          aria-label="一键回到顶层"
+          title="回到顶层"
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.95"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5" />
+          </svg>
+        </button>
+        {jump && (
+          <>
+            <span className="ml-dock-divider" aria-hidden="true" />
+            <button type="button" className="ml-dock-ctx-link" onClick={jump.onClick}>
+              {jump.label} ›
+            </button>
+          </>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -125,130 +118,219 @@ export function DetailLayer({
   mode,
   galleryWritable,
   entry,
-  stackDepth,
   onPop,
   onClearAll,
   onPush,
+  onSelectHall,
   onToast,
 }: DetailLayerProps) {
+  const layerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const edgeTouchRef = useRef<{ x: number; y: number } | null>(null);
+  const onPopRef = useRef(onPop);
 
-  // Restore scroll position when returning via Pop-to-Existing
   useEffect(() => {
+    onPopRef.current = onPop;
+  }, [onPop]);
+
+  // Restore scroll position immediately before paint when entering/popping
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (el) {
       el.scrollTop = entry.scrollY ?? 0;
     }
   }, [entry.navId, entry.scrollY]);
 
-  const handleEdgeTouchStart = (e: React.TouchEvent) => {
-    const t = e.touches[0];
-    if (t && t.clientX <= 26) {
-      edgeTouchRef.current = { x: t.clientX, y: t.clientY };
-    } else {
-      edgeTouchRef.current = null;
-    }
-  };
+  // 48px left-edge interactive swipe-right-to-go-back with live drag & pointercancel safety
+  useEffect(() => {
+    const el = layerRef.current;
+    if (!el) return;
 
-  const handleEdgeTouchEnd = (e: React.TouchEvent) => {
-    const start = edgeTouchRef.current;
-    edgeTouchRef.current = null;
-    if (!start) return;
-    const t = e.changedTouches[0];
-    if (!t) return;
-    const dx = t.clientX - start.x;
-    const dy = Math.abs(t.clientY - start.y);
-    if (dx > 64 && dy < 80) {
-      onPop();
-    }
-  };
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let curDx = 0;
+    let tracking = false;
+    let locked = false;
+    let activePointerId: number | null = null;
+    let popTimer: number | null = null;
+
+    const resetTransform = () => {
+      tracking = false;
+      locked = false;
+      curDx = 0;
+      activePointerId = null;
+      el.classList.remove("swiping");
+      el.style.transform = "";
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      const rect = el.getBoundingClientRect();
+      const localX = e.clientX - rect.left;
+      if (localX > 48) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, select, textarea")) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      startTime = Date.now();
+      curDx = 0;
+      tracking = true;
+      locked = false;
+      activePointerId = e.pointerId;
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!tracking || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!locked) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (dx > 0 && dx > Math.abs(dy) * 1.2) {
+          locked = true;
+          el.classList.add("swiping");
+        } else {
+          tracking = false;
+          return;
+        }
+      }
+      if (locked) {
+        curDx = Math.max(0, dx);
+        el.style.transform = `translateX(${curDx}px)`;
+      }
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (!tracking || e.pointerId !== activePointerId) return;
+      tracking = false;
+      if (!locked) {
+        activePointerId = null;
+        return;
+      }
+      locked = false;
+      const dt = Math.max(1, Date.now() - startTime);
+      const velocity = curDx / dt;
+      const w = el.offsetWidth || 360;
+      const shouldPop =
+        curDx > Math.min(110, w * 0.28) || (curDx > 48 && velocity > 0.45);
+      el.classList.remove("swiping");
+      if (shouldPop) {
+        el.style.transform = `translateX(${w}px)`;
+        popTimer = window.setTimeout(() => {
+          el.style.transform = "";
+          onPopRef.current();
+        }, 140);
+      } else {
+        el.style.transform = "";
+      }
+      activePointerId = null;
+    };
+
+    const handleCancel = (e: PointerEvent) => {
+      if (!tracking || e.pointerId !== activePointerId) return;
+      resetTransform();
+    };
+
+    el.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handleCancel);
+
+    return () => {
+      if (popTimer !== null) window.clearTimeout(popTimer);
+      el.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      resetTransform();
+    };
+  }, []);
 
   const pushWithScroll = (type: NavEntryType, id: string) => {
     onPush(type, id, scrollRef.current?.scrollTop ?? 0);
   };
 
   return (
-    <div
-      ref={scrollRef}
-      className="ml-detail-overlay"
-      onTouchStart={handleEdgeTouchStart}
-      onTouchEnd={handleEdgeTouchEnd}
-    >
-      <div className="ml-detail-inner">
-        {entry.type === "pop-album" && (
-          <PopAlbumDetailView
-            mode={mode}
-            albumId={entry.id}
-            stackDepth={stackDepth}
-            onPop={onPop}
-            onClearAll={onClearAll}
-            onPush={pushWithScroll}
-          />
-        )}
-        {entry.type === "pop-artist" && (
-          <PopArtistDetailView
-            mode={mode}
-            galleryWritable={galleryWritable}
-            artistId={entry.id}
-            stackDepth={stackDepth}
-            onPop={onPop}
-            onClearAll={onClearAll}
-            onPush={pushWithScroll}
-            onToast={onToast}
-          />
-        )}
-        {entry.type === "classical-work" && (
-          <ClassicalWorkDetailView
-            mode={mode}
-            workId={entry.id}
-            stackDepth={stackDepth}
-            onPop={onPop}
-            onClearAll={onClearAll}
-            onPush={pushWithScroll}
-          />
-        )}
-        {entry.type === "classical-composer" && (
-          <ClassicalComposerDetailView
-            mode={mode}
-            composerId={entry.id}
-            stackDepth={stackDepth}
-            onPop={onPop}
-            onClearAll={onClearAll}
-            onPush={pushWithScroll}
-          />
-        )}
-        {entry.type === "classical-performer" && (
-          <ClassicalPerformerDetailView
-            mode={mode}
-            performerKey={entry.id}
-            stackDepth={stackDepth}
-            onPop={onPop}
-            onClearAll={onClearAll}
-            onPush={pushWithScroll}
-          />
-        )}
-      </div>
+    <div ref={layerRef} className="ml-detail-overlay">
+      {entry.type === "pop-album" && (
+        <PopAlbumDetailView
+          mode={mode}
+          albumId={entry.id}
+          scrollRef={scrollRef}
+          onPop={onPop}
+          onClearAll={onClearAll}
+          onPush={pushWithScroll}
+          onToast={onToast}
+        />
+      )}
+      {entry.type === "pop-artist" && (
+        <PopArtistDetailView
+          mode={mode}
+          galleryWritable={galleryWritable}
+          artistId={entry.id}
+          scrollRef={scrollRef}
+          onPop={onPop}
+          onClearAll={onClearAll}
+          onPush={pushWithScroll}
+          onSelectHall={onSelectHall}
+          onToast={onToast}
+        />
+      )}
+      {entry.type === "classical-work" && (
+        <ClassicalWorkDetailView
+          mode={mode}
+          workId={entry.id}
+          scrollRef={scrollRef}
+          onPop={onPop}
+          onClearAll={onClearAll}
+          onPush={pushWithScroll}
+          onToast={onToast}
+        />
+      )}
+      {entry.type === "classical-composer" && (
+        <ClassicalComposerDetailView
+          mode={mode}
+          composerId={entry.id}
+          scrollRef={scrollRef}
+          onPop={onPop}
+          onClearAll={onClearAll}
+          onPush={pushWithScroll}
+          onSelectHall={onSelectHall}
+        />
+      )}
+      {entry.type === "classical-performer" && (
+        <ClassicalPerformerDetailView
+          mode={mode}
+          performerKey={entry.id}
+          scrollRef={scrollRef}
+          onPop={onPop}
+          onClearAll={onClearAll}
+          onPush={pushWithScroll}
+          onSelectHall={onSelectHall}
+          onToast={onToast}
+        />
+      )}
     </div>
   );
 }
 
-// ── 1) Pop Album Detail ─────────────────────────────────────────────────────
+// ── 1) Pop Album Detail (Frozen Head + Calm Neutral Reading Body) ───────────
 
 function PopAlbumDetailView({
   mode,
   albumId,
-  stackDepth,
+  scrollRef,
   onPop,
   onClearAll,
   onPush,
+  onToast,
 }: {
   mode: DataSourceMode;
   albumId: string;
-  stackDepth: number;
+  scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string) => void;
+  onToast: (msg: string) => void;
 }) {
   const [album, setAlbum] = useState<ApiPopAlbum | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -309,226 +391,345 @@ function PopAlbumDetailView({
     setActiveLyrics({ key, data: lyr, loading: false });
   };
 
+  const digStatus = album ? getAlbumDigitalStatus(album) : "none";
+  const formatSummary = album ? getAlbumFormatSummary(album) : "";
+  const primaryLabel = album ? getAlbumPrimaryLabel(album) : "";
+  const primaryCopy = activeRel?.copies[0]?.item ?? null;
+  const acquiredYM = formatAcquiredYM(primaryCopy?.acquired_on ?? primaryCopy?.created_at);
+
   return (
     <>
-      {error && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-6 text-center text-sm opacity-75">
-          加载失败：{error}
-        </div>
-      )}
-      {!error && !album && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-65">
-          正在读取专辑档案…
-        </div>
-      )}
       {album && (
-        <div className="space-y-5">
-          <div className="ml-glass-hero rounded-[var(--r-lg)] p-5 space-y-4">
-            <div className="ml-cover aspect-square w-56 mx-auto flex items-center justify-center">
+        <div className="ml-detail-frozen-head">
+          <div className="ml-detail-frozen-row">
+            <div className="ml-detail-frozen-cover">
               {album.cover_url ? (
-                <img src={album.cover_url} alt={album.title} />
+                <img src={toCoverThumbUrl(album.cover_url, 600) ?? undefined} alt={album.title} />
               ) : (
-                <Disc3 size={42} className="opacity-45" />
+                <div className="ml-pop-cover-empty" style={{ padding: 10 }}>
+                  <div className="ml-serif" style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.25 }}>
+                    {album.title}
+                  </div>
+                </div>
               )}
             </div>
-            <div className="text-center space-y-1">
-              <h1 className="ml-serif text-2xl font-semibold">{album.title}</h1>
-              <div className="text-sm font-medium" style={{ color: "var(--accent)" }}>
-                {album.artist_display}
-              </div>
-              <div className="ml-mono text-xs opacity-60">
-                {album.first_release_year ?? "年份未注"} · {album.release_count} 发行版 ·{" "}
-                {album.copy_count} 藏品
+            <div className="ml-detail-frozen-meta">
+              <div className="ml-detail-frozen-title">{album.title}</div>
+              <button
+                type="button"
+                className="ml-detail-frozen-artist"
+                onClick={() => {
+                  if (album.primary_artist_id) onPush("pop-artist", album.primary_artist_id);
+                }}
+              >
+                {album.artist_display} ›
+              </button>
+              <div className="ml-detail-frozen-id">
+                {[album.first_release_year ? String(album.first_release_year) : "", primaryLabel]
+                  .filter(Boolean)
+                  .join(" · ")}
               </div>
             </div>
           </div>
 
-          {/* Edition switcher if multiple releases */}
-          {album.releases.length > 1 && (
-            <div className="ml-snap-row -mx-4 px-4 gap-2">
-              {album.releases.map((r, idx) => (
-                <button
-                  key={r.release.id}
-                  type="button"
-                  onClick={() => setSelectedRelIdx(idx)}
-                  className="shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium"
-                  style={{
-                    background: idx === selectedRelIdx ? "var(--accent-bg)" : "var(--glass)",
-                    color: idx === selectedRelIdx ? "var(--accent)" : "var(--text-2)",
-                    border: `1px solid ${idx === selectedRelIdx ? "var(--accent-line)" : "var(--glass-border)"}`,
-                  }}
-                >
-                  {r.release.format || "版本"} · {r.release.label || r.release.release_year || idx + 1}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Edition Metadata & Copies */}
-          {activeRel && (
-            <div className="ml-glass rounded-[var(--r-lg)] p-4 space-y-3">
-              <div className="text-xs font-semibold opacity-65">版本与实体馆藏</div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div>
-                  <span className="opacity-50">厂牌：</span>
-                  <span>{activeRel.release.label || "—"}</span>
-                </div>
-                <div>
-                  <span className="opacity-50">编号：</span>
-                  <span className="ml-mono">{activeRel.release.catalog_number || "—"}</span>
-                </div>
-                <div>
-                  <span className="opacity-50">介质：</span>
-                  <span>{activeRel.release.format || "—"}</span>
-                </div>
-                <div>
-                  <span className="opacity-50">国家/年份：</span>
-                  <span>
-                    {activeRel.release.country || "—"} · {activeRel.release.release_year ?? "—"}
-                  </span>
-                </div>
-              </div>
-
-              {activeRel.copies.length > 0 && (
-                <div className="pt-2 border-t border-[var(--glass-border)] space-y-2">
-                  {activeRel.copies.map((c) => {
-                    const st = c.asset_status;
-                    return (
-                      <div
-                        key={c.item.id}
-                        className="rounded-[var(--r-md)] p-2.5 bg-[var(--glass)] flex items-center justify-between gap-2 text-xs"
-                      >
-                        <div className="space-y-0.5 min-w-0">
-                          <div className="font-medium">
-                            {c.item.kind === "physical" ? "实体" : "数字"}
-                            {c.item.shelf_location ? ` · 柜位 ${c.item.shelf_location}` : ""}
-                            {c.item.condition ? ` · ${c.item.condition}` : ""}
-                          </div>
-                          {c.item.notes && (
-                            <div className="text-[11px] opacity-65 truncate">{c.item.notes}</div>
-                          )}
-                        </div>
-                        <B2StatusDot
-                          verified={st.consistency_verified}
-                          hasFiles={st.file_set_count > 0}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Tracklist + Lyrics */}
-          {activeRel && activeRel.tracks.length > 0 && (
-            <div className="ml-glass rounded-[var(--r-lg)] p-4 space-y-2">
-              <div className="text-xs font-semibold opacity-65 mb-2">曲目表</div>
-              {activeRel.tracks.map((tr) => {
-                const lyrKey = `${activeRel.release.id}-${tr.disc_number}-${tr.track_number}`;
-                const isOpen = activeLyrics?.key === lyrKey;
-                return (
-                  <div
-                    key={lyrKey}
-                    className="border-b border-[var(--glass-border)] last:border-b-0 py-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-sm">
-                      <div className="flex items-baseline gap-2.5 min-w-0">
-                        <span className="ml-mono text-xs opacity-45 w-5 shrink-0">
-                          {String(tr.track_number).padStart(2, "0")}
-                        </span>
-                        <span className="truncate">{tr.title}</span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {tr.has_lyrics && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleToggleLyrics(activeRel.release.id, tr.disc_number, tr.track_number)
-                            }
-                            className="text-[11px] px-2 py-0.5 rounded-full"
-                            style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
-                          >
-                            {isOpen ? "收起词" : "歌词"}
-                          </button>
-                        )}
-                        {tr.duration && (
-                          <span className="ml-mono text-xs opacity-50">{tr.duration}</span>
-                        )}
-                      </div>
-                    </div>
-                    {isOpen && (
-                      <div className="mt-2 p-3 rounded-[var(--r-md)] bg-[var(--glass)] text-xs whitespace-pre-line leading-relaxed opacity-85">
-                        {(() => {
-                          if (activeLyrics.loading) return "读取歌词中…";
-                          const body =
-                            activeLyrics.data?.plain_text?.trim() ||
-                            (activeLyrics.data?.synced_lrc
-                              ? stripMobileLrcTimestamps(activeLyrics.data.synced_lrc)
-                              : "");
-                          const translations = activeLyrics.data?.translations ?? [];
-                          if (!body && translations.length === 0) {
-                            return "暂无可用歌词";
-                          }
-                          return (
-                            <div className="space-y-3">
-                              {body && <div>{body}</div>}
-                              {translations.map((trItem, tIdx) => {
-                                const tBody =
-                                  trItem.plain_text?.trim() ||
-                                  (trItem.synced_lrc
-                                    ? stripMobileLrcTimestamps(trItem.synced_lrc)
-                                    : "");
-                                if (!tBody) return null;
-                                return (
-                                  <div
-                                    key={trItem.id ?? `${trItem.target_lang}-${tIdx}`}
-                                    className="pt-2 border-t border-[var(--glass-border)] space-y-1"
-                                  >
-                                    <div className="ml-mono text-[10px] opacity-55">
-                                      译文 · {trItem.target_lang}
-                                    </div>
-                                    <div>{tBody}</div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          );
-                        })()}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Liner notes & credits */}
-          {(album.archive.liner_notes || album.archive.credits.length > 0) && (
-            <div className="ml-glass rounded-[var(--r-lg)] p-4 space-y-2.5 text-xs leading-relaxed">
-              <div className="font-semibold opacity-65">唱片内页与演职员</div>
-              {album.archive.liner_notes && (
-                <p className="opacity-85">{album.archive.liner_notes}</p>
-              )}
-              {album.archive.credits.map((cr, idx) => (
-                <div key={idx} className="flex justify-between gap-3">
-                  <span className="opacity-55 shrink-0">{cr.role}</span>
-                  <span className="text-right">{cr.value}</span>
-                </div>
-              ))}
-            </div>
-          )}
+          <div className="ml-detail-frozen-digital">
+            <span>{formatSummary || `${album.copy_count} 藏品`}</span>
+            <span className="ml-today-ownership-right">
+              <span>
+                {digStatus === "verified"
+                  ? "数字已核验"
+                  : digStatus === "unverified"
+                  ? "数字待核验"
+                  : "仅实体"}
+              </span>
+              <AudioStatusDot status={digStatus} onToast={onToast} />
+            </span>
+          </div>
         </div>
       )}
 
+      <div ref={scrollRef} className="ml-detail-scroll">
+        {error && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-title">加载失败</div>
+            <div className="ml-empty-sub">{error}</div>
+          </div>
+        )}
+        {!error && !album && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在读取专辑档案…</div>
+          </div>
+        )}
+
+        {album && (
+          <>
+            {/* Section 1: 馆藏版本 (3-group KV, switching keeps scroll position) */}
+            {activeRel && (
+              <div className="ml-detail-sec is-first">
+                <div className="ml-detail-sec-head">
+                  <span className="ml-detail-sec-title">馆藏版本</span>
+                  <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                    {album.releases.length} 版 · {album.copy_count} 份
+                  </span>
+                </div>
+
+                {album.releases.length > 1 && (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+                    {album.releases.map((r, idx) => (
+                      <button
+                        key={r.release.id}
+                        type="button"
+                        className={`ml-md-btn ${idx === selectedRelIdx ? "is-active" : "is-quiet"}`}
+                        onClick={() => setSelectedRelIdx(idx)}
+                      >
+                        {r.release.format || "版本"} · #{idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="ml-detail-meta-group is-first">
+                  <div className="ml-detail-group-label">版本身份</div>
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">版本</span>
+                    <span className="ml-kv-v">{activeRel.release.title}</span>
+                  </div>
+                  {activeRel.release.format && (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">介质规格</span>
+                      <span className="ml-kv-v ml-mono">{activeRel.release.format}</span>
+                    </div>
+                  )}
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">厂牌</span>
+                    <span className="ml-kv-v">{activeRel.release.label || "—"}</span>
+                  </div>
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">目录号</span>
+                    <span className="ml-kv-v ml-mono">{activeRel.release.catalog_number || "—"}</span>
+                  </div>
+                </div>
+
+                <div className="ml-detail-meta-group">
+                  <div className="ml-detail-group-label">发行信息</div>
+                  {album.first_release_year && (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">首版年份</span>
+                      <span className="ml-kv-v ml-mono">{album.first_release_year}</span>
+                    </div>
+                  )}
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">本版年份</span>
+                    <span className="ml-kv-v ml-mono">
+                      {activeRel.release.release_year ?? album.first_release_year ?? "—"}
+                    </span>
+                  </div>
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">发行地区</span>
+                    <span className="ml-kv-v ml-mono">{activeRel.release.country || "—"}</span>
+                  </div>
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">条码</span>
+                    <span className="ml-kv-v ml-mono">{activeRel.release.barcode || "—"}</span>
+                  </div>
+                </div>
+
+                <div className="ml-detail-meta-group">
+                  <div className="ml-detail-group-label">收藏状态</div>
+                  {activeRel.copies.length === 0 ? (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">馆藏记录</span>
+                      <span className="ml-kv-v">{album.copy_count} 份</span>
+                    </div>
+                  ) : (
+                    activeRel.copies.map((c, idx) => {
+                      const st = c.asset_status;
+                      const dotStatus: "verified" | "unverified" | "none" = st?.consistency_verified
+                        ? "verified"
+                        : (st?.file_set_count ?? 0) > 0 || c.item.kind === "digital"
+                        ? "unverified"
+                        : "none";
+                      return (
+                        <div key={c.item.id} style={{ paddingTop: idx > 0 ? 8 : 0, borderTop: idx > 0 ? "1px solid var(--hairline)" : "none" }}>
+                          <div className="ml-kv-row">
+                            <span className="ml-kv-k">品相</span>
+                            <span className="ml-kv-v ml-mono">{c.item.condition || "—"}</span>
+                          </div>
+                          {c.item.shelf_location && (
+                            <div className="ml-kv-row">
+                              <span className="ml-kv-k">柜位</span>
+                              <span className="ml-kv-v ml-mono">{c.item.shelf_location}</span>
+                            </div>
+                          )}
+                          {(acquiredYM || c.item.acquired_on) && (
+                            <div className="ml-kv-row">
+                              <span className="ml-kv-k">入藏时间</span>
+                              <span className="ml-kv-v ml-mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                <span>{formatAcquiredYM(c.item.acquired_on) || acquiredYM}</span>
+                                <AudioStatusDot status={dotStatus} onToast={onToast} />
+                              </span>
+                            </div>
+                          )}
+                          {c.item.notes && (
+                            <div className="ml-kv-row">
+                              <span className="ml-kv-k">备注</span>
+                              <span className="ml-kv-v">{c.item.notes}</span>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Section 2: Tracklist Window (max 5 visible rows + fade + inline lyrics) */}
+            {activeRel && activeRel.tracks.length > 0 && (
+              <div className="ml-detail-sec">
+                <div className="ml-detail-sec-head">
+                  <span className="ml-detail-sec-title">曲目</span>
+                  <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                    {formatTrackDurationTotal(activeRel.tracks)}
+                  </span>
+                </div>
+                <div className="ml-detail-track-wrap">
+                  <div className="ml-detail-track-window">
+                    <ul className="ml-back-tracks">
+                      {activeRel.tracks.map((tr) => {
+                        const lyrKey = `${activeRel.release.id}-${tr.disc_number}-${tr.track_number}`;
+                        const isOpen = activeLyrics?.key === lyrKey;
+                        return (
+                          <li key={lyrKey} style={{ flexDirection: "column", alignItems: "stretch", padding: "7px 0" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <span className="ml-no">
+                                  {String(tr.track_number).padStart(2, "0")}
+                                </span>
+                                {tr.title}
+                              </span>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                                {tr.has_lyrics && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleLyrics(activeRel.release.id, tr.disc_number, tr.track_number)
+                                    }
+                                    style={{
+                                      border: "none",
+                                      background: "var(--accent-soft)",
+                                      color: "var(--accent)",
+                                      fontSize: 10.5,
+                                      fontWeight: 600,
+                                      padding: "2px 8px",
+                                      borderRadius: 6,
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    {isOpen ? "收起" : "歌词"}
+                                  </button>
+                                )}
+                                {tr.duration && <span className="ml-dur">{tr.duration}</span>}
+                              </span>
+                            </div>
+                            {isOpen && (
+                              <div
+                                style={{
+                                  marginTop: 8,
+                                  padding: "10px 12px",
+                                  borderRadius: 10,
+                                  background: "var(--glass-soft)",
+                                  fontSize: 12,
+                                  lineHeight: 1.7,
+                                  whiteSpace: "pre-line",
+                                  color: "var(--text-2)",
+                                }}
+                              >
+                                {(() => {
+                                  if (activeLyrics.loading) return "读取歌词中…";
+                                  const body =
+                                    activeLyrics.data?.plain_text?.trim() ||
+                                    (activeLyrics.data?.synced_lrc
+                                      ? stripMobileLrcTimestamps(activeLyrics.data.synced_lrc)
+                                      : "");
+                                  const translations = activeLyrics.data?.translations ?? [];
+                                  if (!body && translations.length === 0) return "暂无可用歌词";
+                                  return (
+                                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                                      {body && <div>{body}</div>}
+                                      {translations.map((trItem, tIdx) => {
+                                        const tBody =
+                                          trItem.plain_text?.trim() ||
+                                          (trItem.synced_lrc
+                                            ? stripMobileLrcTimestamps(trItem.synced_lrc)
+                                            : "");
+                                        if (!tBody) return null;
+                                        return (
+                                          <div
+                                            key={trItem.id ?? `${trItem.target_lang}-${tIdx}`}
+                                            style={{ paddingTop: 8, borderTop: "1px solid var(--hairline)" }}
+                                          >
+                                            <div className="ml-mono" style={{ fontSize: 10, color: "var(--text-3)", marginBottom: 4 }}>
+                                              译文 · {trItem.target_lang}
+                                            </div>
+                                            <div>{tBody}</div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  );
+                                })()}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                  {activeRel.tracks.length > 5 && !activeLyrics && (
+                    <div className="ml-detail-track-fade" aria-hidden="true" />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Section 3: Liner Notes */}
+            {album.archive.liner_notes && (
+              <div className="ml-detail-sec">
+                <div className="ml-detail-sec-head">
+                  <span className="ml-detail-sec-title">唱片故事</span>
+                </div>
+                <div className="ml-detail-prose">{album.archive.liner_notes}</div>
+              </div>
+            )}
+
+            {/* Section 4: Credits */}
+            {album.archive.credits.length > 0 && (
+              <div className="ml-detail-sec">
+                <div className="ml-detail-sec-head">
+                  <span className="ml-detail-sec-title">制作与演职员</span>
+                </div>
+                {album.archive.credits.map((cr, idx) => (
+                  <div key={idx} className="ml-kv-row">
+                    <span className="ml-kv-k">{cr.role}</span>
+                    <span className="ml-kv-v">{cr.value}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
       <DetailFloatingDock
-        stackDepth={stackDepth}
         onPop={onPop}
         onClearAll={onClearAll}
         jump={
           album?.primary_artist_id
             ? {
-                label: `艺人 · ${album.artist_display}`,
+                label: "艺人作品集",
                 onClick: () => onPush("pop-artist", album.primary_artist_id!),
               }
             : null
@@ -538,25 +739,27 @@ function PopAlbumDetailView({
   );
 }
 
-// ── 2) Pop Artist Detail ────────────────────────────────────────────────────
+// ── 2) Pop Artist Detail (Frameless Header + 2-Col Works + Hairline Wishlist) ─
 
 function PopArtistDetailView({
   mode,
   galleryWritable,
   artistId,
-  stackDepth,
+  scrollRef,
   onPop,
   onClearAll,
   onPush,
+  onSelectHall,
   onToast,
 }: {
   mode: DataSourceMode;
   galleryWritable: boolean;
   artistId: string;
-  stackDepth: number;
+  scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string) => void;
+  onSelectHall: (view: MobileViewId) => void;
   onToast: (msg: string) => void;
 }) {
   const [artist, setArtist] = useState<ApiPopArtist | null>(null);
@@ -612,7 +815,7 @@ function PopArtistDetailView({
       });
       setWishTitle("");
       setWishYear("");
-      onToast("已加入愿望单");
+      onToast("已加入想收清单");
       loadArtist();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "写入失败");
@@ -628,7 +831,7 @@ function PopArtistDetailView({
     }
     try {
       await mobileApi.deleteWishlist(mode, id);
-      onToast("已移出愿望单");
+      onToast("已移出想收清单");
       loadArtist();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "删除失败");
@@ -637,179 +840,261 @@ function PopArtistDetailView({
 
   return (
     <>
-      {error && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-6 text-center text-sm opacity-75">
-          加载失败：{error}
-        </div>
-      )}
-      {!error && !artist && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-65">
-          正在读取艺人档案…
-        </div>
-      )}
-      {artist && (
-        <div className="space-y-5">
-          <div className="ml-glass-hero rounded-[var(--r-lg)] p-5 space-y-3">
-            <h1 className="ml-serif text-2xl font-semibold">{artist.display_name}</h1>
-            {artist.canonical_name !== artist.display_name && (
-              <div className="text-xs opacity-55">{artist.canonical_name}</div>
-            )}
-            {artist.bio_short && (
-              <p className="text-xs leading-relaxed opacity-80">{artist.bio_short}</p>
-            )}
-            <div className="flex flex-wrap gap-2 pt-1">
-              <span
-                className="ml-mono text-[11px] px-2.5 py-1 rounded-full"
-                style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
-              >
-                录音室 {artist.badges.studio_owned}/{artist.badges.studio_total || artist.badges.studio_owned}
-              </span>
-              <span className="ml-glass ml-mono text-[11px] px-2.5 py-1 rounded-full">
-                黑胶 {artist.badges.vinyl_owned}/{artist.badges.vinyl_total}
-              </span>
-              {artist.badges.lossless_verified && (
-                <span
-                  className="ml-mono text-[11px] px-2.5 py-1 rounded-full"
-                  style={{ background: "rgba(38,97,70,0.16)", color: "var(--arch-ok)" }}
-                >
-                  无损已核验
-                </span>
-              )}
-            </div>
+      <div
+        ref={scrollRef}
+        className="ml-detail-scroll"
+        style={{
+          background: "transparent",
+          paddingTop: "calc(var(--safe-top) + 18px)",
+        }}
+      >
+        {error && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-title">加载失败</div>
+            <div className="ml-empty-sub">{error}</div>
           </div>
-
-          <div className="ml-glass rounded-[var(--r-lg)] p-4 space-y-2.5">
-            <div className="text-xs font-semibold opacity-65">馆藏作品 ({artist.works.length})</div>
-            {artist.works.map((w) => (
-              <button
-                key={w.work_id}
-                type="button"
-                onClick={() => onPush("pop-album", w.work_id)}
-                className="w-full rounded-[var(--r-md)] p-2.5 bg-[var(--glass)] flex items-center justify-between gap-2 text-left"
-              >
-                <div className="min-w-0">
-                  <div className="text-sm font-medium truncate">{w.title}</div>
-                  <div className="ml-mono text-[11px] opacity-55">
-                    {w.first_release_year ?? "年份未注"}
-                    {w.has_vinyl_copy ? " · LP" : ""}
-                    {w.lossless_verified ? " · 无损" : ""}
-                  </div>
-                </div>
-                <ArrowUpRight size={15} className="opacity-50 shrink-0" />
-              </button>
-            ))}
+        )}
+        {!error && !artist && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在读取艺人档案…</div>
           </div>
+        )}
 
-          {/* Wishlist */}
-          <div className="ml-glass rounded-[var(--r-lg)] p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold opacity-65">
-                待收愿望单 ({artist.wishlist.length})
-              </span>
-              {!galleryWritable && (
-                <span className="text-[10px] opacity-45">只读模式</span>
-              )}
-            </div>
-
-            {artist.wishlist.map((w) => (
+        {artist && (
+          <>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 14,
+                paddingBottom: 18,
+                borderBottom: "1px solid var(--hairline)",
+              }}
+            >
               <div
-                key={w.id}
-                className="rounded-[var(--r-md)] p-2.5 bg-[var(--glass)] flex items-center justify-between gap-2 text-xs"
+                style={{
+                  width: 68,
+                  height: 68,
+                  borderRadius: "var(--r-cover)",
+                  overflow: "hidden",
+                  flexShrink: 0,
+                  boxShadow: "var(--shadow-glass)",
+                  background: "var(--hero-grad)",
+                }}
               >
-                <div className="min-w-0">
-                  <div className="font-medium truncate">
-                    {w.work_title} {w.release_year ? `(${w.release_year})` : ""}
+                {artist.hero_image_url ? (
+                  <img
+                    src={toCoverThumbUrl(artist.hero_image_url, 300) ?? undefined}
+                    alt={artist.display_name}
+                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                  />
+                ) : (
+                  <div className="ml-pop-cover-empty" style={{ padding: 6 }}>
+                    <span className="ml-serif" style={{ fontSize: 18, fontWeight: 700, opacity: 0.78 }}>
+                      {artist.display_name.slice(0, 2)}
+                    </span>
                   </div>
-                  {w.note && <div className="opacity-60 truncate">{w.note}</div>}
-                </div>
-                {galleryWritable && (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteWishlist(w.id)}
-                    aria-label="移出愿望单"
-                    className="p-1 opacity-60 hover:opacity-100"
-                  >
-                    <Trash2 size={14} />
-                  </button>
                 )}
               </div>
-            ))}
-
-            {galleryWritable && (
-              <div className="flex gap-2 pt-1">
-                <input
-                  type="text"
-                  value={wishTitle}
-                  onChange={(e) => setWishTitle(e.target.value)}
-                  placeholder="想收的专辑名"
-                  className="ml-glass flex-1 rounded-full px-3 py-1.5 text-xs bg-transparent outline-none"
-                />
-                <input
-                  type="text"
-                  value={wishYear}
-                  onChange={(e) => setWishYear(e.target.value)}
-                  placeholder="年份"
-                  className="ml-glass w-16 rounded-full px-2.5 py-1.5 text-xs bg-transparent outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={wishBusy || !wishTitle.trim()}
-                  onClick={handleAddWishlist}
-                  className="px-3 rounded-full text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40"
-                  style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
+              <div style={{ minWidth: 0 }}>
+                <div
+                  className="ml-today-title-2"
+                  style={{
+                    fontSize: 21,
+                    color: artist.badges.studio_complete ? "var(--gold)" : undefined,
+                  }}
                 >
-                  <Plus size={13} />
-                </button>
+                  {artist.display_name}
+                </div>
+                <div className="ml-mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 4 }}>
+                  已收 {artist.badges.studio_owned} /{" "}
+                  {artist.badges.studio_total || artist.badges.studio_owned} 张录音室专辑
+                  {artist.badges.studio_complete ? " · ◎ 全集已齐" : ""}
+                </div>
+              </div>
+            </div>
+
+            {artist.bio_short && (
+              <div className="ml-detail-prose" style={{ marginTop: 14 }}>
+                {artist.bio_short}
               </div>
             )}
-          </div>
-        </div>
-      )}
+
+            <div className="ml-pop-sec-head is-first" style={{ marginTop: 18 }}>
+              <span className="ml-pop-sec-title" style={{ fontFamily: "var(--font)" }}>
+                馆藏专辑
+              </span>
+              <span className="ml-pop-sec-count">{artist.works.length} 张</span>
+            </div>
+
+            <div className="ml-pop-grid-2">
+              {artist.works.map((w) => (
+                <button
+                  key={w.work_id}
+                  type="button"
+                  className="ml-pop-tile"
+                  onClick={() => onPush("pop-album", w.work_id)}
+                >
+                  <div className="ml-pop-tile-cover">
+                    {w.cover_url ? (
+                      <img
+                        src={toCoverThumbUrl(w.cover_url, 300) ?? undefined}
+                        alt={w.title}
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
+                        <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
+                          {w.title}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="ml-pop-tile-title">{w.title}</div>
+                  <div className="ml-pop-tile-meta">
+                    <span>
+                      {[w.first_release_year ? String(w.first_release_year) : "", w.has_vinyl_copy ? "Vinyl" : ""]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <AudioStatusDot
+                      status={w.lossless_verified ? "verified" : "none"}
+                      onToast={onToast}
+                    />
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {(artist.wishlist.length > 0 || galleryWritable) && (
+              <>
+                <div className="ml-pop-sec-head">
+                  <span className="ml-pop-sec-title" style={{ fontFamily: "var(--font)" }}>
+                    待补齐 / 想收清单
+                  </span>
+                  <span className="ml-pop-sec-count">{artist.wishlist.length} 张</span>
+                </div>
+
+                <div>
+                  {artist.wishlist.map((w) => (
+                    <div key={w.id} className="ml-editorial-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 14, color: "var(--text)" }}>{w.work_title}</div>
+                        <div className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+                          {[w.release_year ? String(w.release_year) : "", w.note || "未收"]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                      {galleryWritable && (
+                        <button
+                          type="button"
+                          className="ml-md-btn is-quiet"
+                          onClick={() => handleDeleteWishlist(w.id)}
+                        >
+                          移出
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {galleryWritable && (
+                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                    <input
+                      type="text"
+                      className="ml-input"
+                      value={wishTitle}
+                      onChange={(e) => setWishTitle(e.target.value)}
+                      placeholder="想收的专辑名"
+                      style={{ flex: 1 }}
+                    />
+                    <input
+                      type="text"
+                      className="ml-input"
+                      value={wishYear}
+                      onChange={(e) => setWishYear(e.target.value)}
+                      placeholder="年份"
+                      style={{ width: 72 }}
+                    />
+                    <button
+                      type="button"
+                      className="ml-md-btn is-active"
+                      disabled={wishBusy || !wishTitle.trim()}
+                      onClick={handleAddWishlist}
+                    >
+                      + 想收
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
 
       <DetailFloatingDock
-        stackDepth={stackDepth}
         onPop={onPop}
         onClearAll={onClearAll}
+        jump={{ label: "流行馆", onClick: () => onSelectHall("pop") }}
       />
     </>
   );
 }
 
-// ── 3) Classical Work Detail (Accordion + Compare Sheet + Release Sheet) ────
+// ── 3) Classical Work Detail (Frozen Head + Accordion + Compare Matrix + Release Sheet) ──
 
 function ClassicalWorkDetailView({
   mode,
   workId,
-  stackDepth,
+  scrollRef,
   onPop,
   onClearAll,
   onPush,
+  onToast,
 }: {
   mode: DataSourceMode;
   workId: string;
-  stackDepth: number;
+  scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string) => void;
+  onToast: (msg: string) => void;
 }) {
   const [data, setData] = useState<ClassicalWorkDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [expandedRecId, setExpandedRecId] = useState<string | null>(null);
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [compareOpen, setCompareOpen] = useState(false);
-  const [activeRelease, setActiveRelease] = useState<ClassicalRecordingRelease | null>(null);
+  const [cmpIdA, setCmpIdA] = useState<string>("");
+  const [cmpIdB, setCmpIdB] = useState<string>("");
+  const [activeReleaseCtx, setActiveReleaseCtx] = useState<{
+    rec: ClassicalRecording;
+    rel: ClassicalRecordingRelease;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setData(null);
     setError(null);
-    setExpandedRecId(null);
+    setExpandedMap({});
+    setCompareOpen(false);
+    setActiveReleaseCtx(null);
     mobileApi
       .getClassicalWork(mode, workId)
       .then((res) => {
         if (!cancelled) {
           setData(res);
-          if (res.recordings.length > 0) {
-            setExpandedRecId(res.recordings[0].recording_id);
+          const defaultExp = res.recordings.length <= 3;
+          const nextMap: Record<string, boolean> = {};
+          res.recordings.forEach((r, idx) => {
+            nextMap[r.recording_id] = defaultExp || idx === 0;
+          });
+          setExpandedMap(nextMap);
+          if (res.recordings.length >= 2) {
+            setCmpIdA(res.recordings[0].recording_id);
+            setCmpIdB(res.recordings[1].recording_id);
           }
         }
       })
@@ -825,225 +1110,431 @@ function ClassicalWorkDetailView({
     ? formatCatalogueCode(data.work.catalogue_system, data.work.catalogue_number)
     : "";
 
-  const recordingDigitalStatus = (rec: ClassicalRecording) => {
-    const allCopies = rec.releases.flatMap((rel) =>
-      rel.items.flatMap((it) => it.digital_copies)
-    );
-    const verified = allCopies.some((dc) => dc.verify_status === "verified");
-    return { verified, hasFiles: allCopies.length > 0 };
+  const totalReleaseCount = useMemo(() => {
+    if (!data) return 0;
+    const ids = new Set<string>();
+    for (const rec of data.recordings) {
+      for (const rel of rec.releases) {
+        ids.add(rel.release_id);
+      }
+    }
+    return ids.size;
+  }, [data]);
+
+  const firstCover = useMemo(() => {
+    if (!data) return null;
+    for (const rec of data.recordings) {
+      for (const rel of rec.releases) {
+        if (rel.cover_url) return rel.cover_url;
+      }
+    }
+    return null;
+  }, [data]);
+
+  const recDigitalInfo = (rec: ClassicalRecording): { status: "verified" | "unverified" | "none"; spec: string } => {
+    const allCopies = rec.releases.flatMap((rel) => rel.items.flatMap((it) => it.digital_copies));
+    const verified = allCopies.find((dc) => dc.verify_status === "verified");
+    if (verified) return { status: "verified", spec: verified.format_summary || "FLAC" };
+    if (allCopies.length > 0) return { status: "unverified", spec: allCopies[0].format_summary || "数字待核验" };
+    return { status: "none", spec: "仅实体" };
   };
+
+  const bestDigitalInfo = useMemo(() => {
+    if (!data) return { status: "none" as const, spec: "仅实体" };
+    for (const rec of data.recordings) {
+      const info = recDigitalInfo(rec);
+      if (info.status === "verified") return info;
+    }
+    for (const rec of data.recordings) {
+      const info = recDigitalInfo(rec);
+      if (info.status === "unverified") return info;
+    }
+    return { status: "none" as const, spec: "仅实体" };
+  }, [data]);
+
+  const cmpRecA = data?.recordings.find((r) => r.recording_id === cmpIdA) ?? data?.recordings[0];
+  const cmpRecB = data?.recordings.find((r) => r.recording_id === cmpIdB) ?? data?.recordings[1];
 
   return (
     <>
-      {error && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-6 text-center text-sm opacity-75">
-          加载失败：{error}
-        </div>
-      )}
-      {!error && !data && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-65">
-          正在读取古典作品与录音版本…
-        </div>
-      )}
       {data && (
-        <div className="space-y-4">
-          <div className="ml-glass-hero rounded-[var(--r-lg)] p-5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className="ml-mono text-[11px] px-2.5 py-0.5 rounded-full"
-                style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
-              >
-                {cat || "古典作品"}
-              </span>
-              {data.recordings.length >= 2 && (
-                <button
-                  type="button"
-                  onClick={() => setCompareOpen(true)}
-                  className="ml-glass ml-pill-btn text-xs"
-                >
-                  <Scale size={13} />
-                  <span>版本对比</span>
-                </button>
+        <div className="ml-detail-frozen-head">
+          <div className="ml-detail-frozen-row">
+            <div className="ml-detail-frozen-cover">
+              {firstCover ? (
+                <img src={toCoverThumbUrl(firstCover, 600) ?? undefined} alt={data.work.title} />
+              ) : (
+                <div className="ml-vinyl-empty" style={{ padding: 10 }}>
+                  {cat && (
+                    <div className="ml-vinyl-empty-label" style={{ padding: "3px 6px" }}>
+                      <div className="ml-mono" style={{ fontSize: 10, color: "var(--cl-accent)" }}>
+                        {cat}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-            <h1 className="ml-serif text-2xl font-semibold leading-snug">{data.work.title}</h1>
-            {data.work.original_title && (
-              <div className="text-xs italic opacity-60">{data.work.original_title}</div>
-            )}
-            <div className="text-xs opacity-70 flex flex-wrap gap-2 pt-1">
-              <span>{data.work.composer_display_name}</span>
-              {data.work.key_signature && <span>· {data.work.key_signature}</span>}
-              {data.work.composition_year_text && <span>· {data.work.composition_year_text}</span>}
-              <span className="ml-mono">· {data.recordings.length} 录音</span>
+            <div className="ml-detail-frozen-meta">
+              <div className="ml-detail-frozen-title ml-serif">{data.work.title}</div>
+              {data.work.original_title && (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: "var(--text-3)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {data.work.original_title}
+                </div>
+              )}
+              <button
+                type="button"
+                className="ml-detail-frozen-artist"
+                onClick={() => onPush("classical-composer", data.work.composer_artist_id)}
+              >
+                {data.work.composer_display_name} ›
+              </button>
+              <div className="ml-detail-frozen-id">
+                {[cat, data.work.composition_year_text, data.work.key_signature]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
             </div>
           </div>
 
-          {/* Recordings Accordion */}
-          <div className="space-y-2.5">
-            {data.recordings.map((rec) => {
-              const isOpen = expandedRecId === rec.recording_id;
-              const b2 = recordingDigitalStatus(rec);
-              return (
-                <div key={rec.recording_id} className="ml-glass rounded-[var(--r-lg)] overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedRecId(isOpen ? null : rec.recording_id)
-                    }
-                    className="w-full p-4 text-left flex items-start justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="text-sm font-semibold leading-snug">
-                        {rec.performers.map((p) => p.name).join(" · ") || "未署名演奏"}
-                      </div>
-                      <div className="ml-mono text-[11px] opacity-60 flex flex-wrap gap-2">
-                        <span>{rec.recording_year_start ?? rec.recording_date_text ?? "年份未注"}</span>
-                        <span>· {rec.audio_channel.toUpperCase()}</span>
-                        {rec.is_live && <span>· 现场</span>}
-                        {rec.is_excerpt && <span>· 节选</span>}
-                      </div>
-                      <B2StatusDot verified={b2.verified} hasFiles={b2.hasFiles} />
-                    </div>
-                    {isOpen ? <ChevronUp size={16} className="opacity-50 mt-1" /> : <ChevronDown size={16} className="opacity-50 mt-1" />}
-                  </button>
+          <div className="ml-detail-frozen-digital">
+            <span>
+              {data.recordings.length} 录音 · {totalReleaseCount} 实体
+            </span>
+            <span className="ml-today-ownership-right">
+              <span>{bestDigitalInfo.spec}</span>
+              <AudioStatusDot status={bestDigitalInfo.status} onToast={onToast} />
+            </span>
+          </div>
+        </div>
+      )}
 
-                  {isOpen && (
-                    <div className="px-4 pb-4 pt-1 border-t border-[var(--glass-border)] space-y-3 text-xs">
-                      {rec.recording_venue && (
-                        <div className="opacity-70">录音地点：{rec.recording_venue}</div>
-                      )}
-                      {rec.personal_note && (
-                        <p className="opacity-85 leading-relaxed">{rec.personal_note}</p>
-                      )}
+      <div ref={scrollRef} className="ml-detail-scroll">
+        {error && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-title">加载失败</div>
+            <div className="ml-empty-sub">{error}</div>
+          </div>
+        )}
+        {!error && !data && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在读取古典作品与录音版本…</div>
+          </div>
+        )}
 
-                      {/* Clickable performer chips */}
-                      <div className="flex flex-wrap gap-1.5">
-                        {rec.performers.map((p, idx) => {
-                          const key = p.artist_id ?? `name:${p.name.toLowerCase()}`;
-                          return (
-                            <button
-                              key={`${key}-${idx}`}
-                              type="button"
-                              onClick={() => onPush("classical-performer", key)}
-                              className="px-2.5 py-1 rounded-full text-[11px] font-medium"
-                              style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
-                            >
-                              {ROLE_LABELS[p.role] ?? p.role} · {p.name}
-                            </button>
-                          );
-                        })}
+        {data && (
+          <div className="ml-detail-sec is-first">
+            <div className="ml-detail-sec-head">
+              <span className="ml-detail-sec-title">我的录音收藏</span>
+              {data.recordings.length >= 2 ? (
+                <button
+                  type="button"
+                  className="ml-md-btn is-quiet"
+                  style={{ padding: "4px 10px", fontSize: 11.5 }}
+                  onClick={() => setCompareOpen(true)}
+                >
+                  听音指引
+                </button>
+              ) : (
+                <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                  {data.recordings.length} 录音
+                </span>
+              )}
+            </div>
+
+            <div>
+              {data.recordings.map((rec) => {
+                const isExp = Boolean(expandedMap[rec.recording_id]);
+                const dig = recDigitalInfo(rec);
+                const rCover = rec.releases.find((rel) => rel.cover_url)?.cover_url ?? null;
+                const primaryLabel = rec.releases[0]?.label ?? "";
+                return (
+                  <div key={rec.recording_id} className="ml-rec-item">
+                    <button
+                      type="button"
+                      className="ml-rec-header"
+                      onClick={() =>
+                        setExpandedMap((prev) => ({
+                          ...prev,
+                          [rec.recording_id]: !prev[rec.recording_id],
+                        }))
+                      }
+                    >
+                      <div className="ml-rec-cover">
+                        {rCover ? (
+                          <img src={toCoverThumbUrl(rCover, 300) ?? undefined} alt="" loading="lazy" />
+                        ) : (
+                          <div className="ml-vinyl-empty" style={{ padding: 4 }} />
+                        )}
                       </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                          <span className="ml-rec-year">
+                            {rec.recording_year_start ?? rec.recording_date_text ?? "年份未注"}
+                            {rec.is_live && (
+                              <span style={{ color: "var(--live)" }}> · Live</span>
+                            )}
+                            {rec.is_excerpt && (
+                              <span style={{ color: "var(--amber)" }}> · 节选</span>
+                            )}
+                          </span>
+                          <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                            {primaryLabel}
+                          </span>
+                        </div>
+                        <div className="ml-rec-perf">
+                          {rec.performers.map((p) => p.name).join(" · ") || "未署名演绎"}
+                        </div>
+                        {rec.recording_venue && (
+                          <div className="ml-rec-orch">{rec.recording_venue}</div>
+                        )}
+                        <div className="ml-cl-credit-chips">
+                          {rec.performers.map((p, pIdx) => {
+                            const key = p.artist_id ?? `name:${p.name.toLowerCase()}`;
+                            return (
+                              <span
+                                key={`${key}-${pIdx}`}
+                                role="button"
+                                tabIndex={0}
+                                className="ml-cl-credit-chip"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onPush("classical-performer", key);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    onPush("classical-performer", key);
+                                  }
+                                }}
+                              >
+                                <span className="ml-r-lbl">{ROLE_LABELS[p.role] ?? p.role}</span>
+                                <span>{p.name}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                        <div className="ml-rec-meta-row">
+                          <span>{rec.releases.length} 份馆藏版本</span>
+                          <span className="ml-today-ownership-right">
+                            <span>{dig.spec}</span>
+                            <AudioStatusDot status={dig.status} onToast={onToast} />
+                          </span>
+                        </div>
+                      </div>
+                    </button>
 
-                      {/* Releases carrying this recording */}
-                      <div className="space-y-1.5">
-                        <div className="opacity-55 font-medium">载体发行版 ({rec.releases.length})</div>
+                    {isExp && (
+                      <div className="ml-rec-body">
+                        {rec.personal_note && (
+                          <div style={{ fontSize: 12.5, lineHeight: 1.65, color: "var(--text-2)", marginBottom: 10 }}>
+                            {rec.personal_note}
+                          </div>
+                        )}
                         {rec.releases.map((rel) => (
                           <button
                             key={rel.release_id}
                             type="button"
-                            onClick={() => setActiveRelease(rel)}
-                            className="w-full rounded-[var(--r-md)] p-2.5 bg-[var(--glass)] flex items-center justify-between gap-2 text-left"
+                            className="ml-rel-tap-row"
+                            onClick={() => setActiveReleaseCtx({ rec, rel })}
                           >
-                            <div className="min-w-0">
-                              <div className="font-medium truncate">{rel.title}</div>
-                              <div className="ml-mono text-[11px] opacity-60 truncate">
-                                {rel.label ?? "—"} {rel.catalog_number ?? ""} · {rel.format ?? ""}
-                                {rel.is_box_set ? " · 盒装" : ""}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 620, color: "var(--text)" }}>{rel.title}</div>
+                              <div className="ml-mono" style={{ fontSize: 10.5, color: "var(--text-3)", marginTop: 2 }}>
+                                {[rel.format, rel.catalog_number, rel.is_box_set ? "盒装" : ""]
+                                  .filter(Boolean)
+                                  .join(" · ")}
                               </div>
                             </div>
-                            <ArrowUpRight size={14} className="opacity-50 shrink-0" />
+                            <span style={{ color: "var(--text-3)", flexShrink: 0 }}>›</span>
                           </button>
                         ))}
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* Compare Sheet */}
-      {compareOpen && data && (
-        <BottomSheet onClose={() => setCompareOpen(false)} ariaLabel="录音版本横向对比">
-            <div className="flex items-center justify-between">
-              <div className="ml-serif text-base font-semibold">录音版本横向对比</div>
-              <button type="button" onClick={() => setCompareOpen(false)} aria-label="关闭对比">
-                <X size={18} />
-              </button>
+      {/* Dual-Select 4-Row Listening Guide Comparison Sheet */}
+      {compareOpen && data && data.recordings.length >= 2 && cmpRecA && cmpRecB && (
+        <BottomSheet onClose={() => setCompareOpen(false)} ariaLabel="听音指引对比">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <div className="ml-serif" style={{ fontSize: 18, fontWeight: 680 }}>
+              {data.work.composer_display_name} · {data.work.title}
             </div>
-            <div className="space-y-2.5">
-              {data.recordings.map((rec) => (
-                <div key={rec.recording_id} className="ml-glass rounded-[var(--r-md)] p-3 space-y-1 text-xs">
-                  <div className="font-semibold">
-                    {rec.performers.map((p) => p.name).join(" · ")}
-                  </div>
-                  <div className="ml-mono opacity-65">
-                    {rec.recording_date_text ?? rec.recording_year_start ?? "—"} ·{" "}
-                    {rec.audio_channel.toUpperCase()} {rec.is_live ? "· LIVE" : ""}
-                  </div>
-                  {rec.recording_venue && <div className="opacity-65">{rec.recording_venue}</div>}
-                  {rec.personal_note && <div className="opacity-85 pt-1">{rec.personal_note}</div>}
-                </div>
+            <button type="button" className="ml-md-btn is-quiet" onClick={() => setCompareOpen(false)}>
+              ✕
+            </button>
+          </div>
+          <div className="ml-cmp-select-row">
+            <select
+              className="ml-cmp-select"
+              value={cmpRecA.recording_id}
+              onChange={(e) => setCmpIdA(e.target.value)}
+            >
+              {data.recordings.map((r) => (
+                <option key={r.recording_id} value={r.recording_id} disabled={r.recording_id === cmpRecB.recording_id}>
+                  {r.recording_year_start ?? "—"} · {r.performers[0]?.name ?? "演绎"}
+                </option>
               ))}
+            </select>
+            <select
+              className="ml-cmp-select"
+              value={cmpRecB.recording_id}
+              onChange={(e) => setCmpIdB(e.target.value)}
+            >
+              {data.recordings.map((r) => (
+                <option key={r.recording_id} value={r.recording_id} disabled={r.recording_id === cmpRecA.recording_id}>
+                  {r.recording_year_start ?? "—"} · {r.performers[0]?.name ?? "演绎"}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="ml-cmp-grid">
+            <div className="ml-cmp-row-label">听感定位</div>
+            <div className="ml-cmp-cell">{cmpRecA.personal_note || "—"}</div>
+            <div className="ml-cmp-cell">{cmpRecB.personal_note || "—"}</div>
+
+            <div className="ml-cmp-row-label">演绎与地点</div>
+            <div className="ml-cmp-cell">
+              {cmpRecA.performers.map((p) => p.name).join(" · ") || "—"}
+              {cmpRecA.recording_venue && (
+                <div style={{ color: "var(--text-3)", fontSize: 11, marginTop: 4 }}>{cmpRecA.recording_venue}</div>
+              )}
             </div>
+            <div className="ml-cmp-cell">
+              {cmpRecB.performers.map((p) => p.name).join(" · ") || "—"}
+              {cmpRecB.recording_venue && (
+                <div style={{ color: "var(--text-3)", fontSize: 11, marginTop: 4 }}>{cmpRecB.recording_venue}</div>
+              )}
+            </div>
+
+            <div className="ml-cmp-row-label">馆藏版本</div>
+            <div className="ml-cmp-cell ml-mono" style={{ fontSize: 11 }}>
+              {cmpRecA.releases.map((x) => `${x.format ?? ""} ${x.catalog_number ?? x.title}`).join(" / ")}
+            </div>
+            <div className="ml-cmp-cell ml-mono" style={{ fontSize: 11 }}>
+              {cmpRecB.releases.map((x) => `${x.format ?? ""} ${x.catalog_number ?? x.title}`).join(" / ")}
+            </div>
+
+            <div className="ml-cmp-row-label">数字音源</div>
+            <div className="ml-cmp-cell ml-mono" style={{ fontSize: 11 }}>
+              {recDigitalInfo(cmpRecA).spec}
+            </div>
+            <div className="ml-cmp-cell ml-mono" style={{ fontSize: 11 }}>
+              {recDigitalInfo(cmpRecB).spec}
+            </div>
+          </div>
         </BottomSheet>
       )}
 
-      {/* Release Detail Sheet */}
-      {activeRelease && (
-        <BottomSheet onClose={() => setActiveRelease(null)} ariaLabel="发行版与藏品详情">
-            <div className="flex items-center justify-between">
-              <div className="ml-serif text-base font-semibold">发行版与藏品详情</div>
-              <button type="button" onClick={() => setActiveRelease(null)} aria-label="关闭发行版详情">
-                <X size={18} />
-              </button>
+      {/* Classical Release Detail Sheet (3-Group KV Parity) */}
+      {activeReleaseCtx && data && (
+        <BottomSheet onClose={() => setActiveReleaseCtx(null)} ariaLabel="馆藏版本详情">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+            <div>
+              <div className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)" }}>
+                {[data.work.composer_display_name, cat, activeReleaseCtx.rec.recording_year_start]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </div>
+              <div className="ml-serif" style={{ fontSize: 19, fontWeight: 720, marginTop: 3 }}>
+                {activeReleaseCtx.rel.title}
+              </div>
             </div>
-            <div className="text-sm font-semibold">{activeRelease.title}</div>
-            <div className="grid grid-cols-2 gap-2 text-xs opacity-80">
-              <div>厂牌：{activeRelease.label ?? "—"}</div>
-              <div className="ml-mono">编号：{activeRelease.catalog_number ?? "—"}</div>
-              <div>年份：{activeRelease.release_year ?? "—"}</div>
-              <div>介质：{activeRelease.format ?? "—"}</div>
-              {activeRelease.is_box_set && (
-                <div>盒装：{activeRelease.disc_count ?? "?"} 碟</div>
-              )}
-              {activeRelease.disc_start && (
-                <div className="ml-mono">
-                  位置：Disc {activeRelease.disc_start}
-                  {activeRelease.track_start ? ` Tr.${activeRelease.track_start}` : ""}
+            <button type="button" className="ml-md-btn is-quiet" onClick={() => setActiveReleaseCtx(null)}>
+              ✕
+            </button>
+          </div>
+
+          <div className="ml-detail-meta-group is-first">
+            <div className="ml-detail-group-label">版本身份</div>
+            <div className="ml-kv-row">
+              <span className="ml-kv-k">介质规格</span>
+              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.format || "—"}</span>
+            </div>
+            <div className="ml-kv-row">
+              <span className="ml-kv-k">厂牌</span>
+              <span className="ml-kv-v">{activeReleaseCtx.rel.label || "—"}</span>
+            </div>
+            <div className="ml-kv-row">
+              <span className="ml-kv-k">目录号</span>
+              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.catalog_number || "—"}</span>
+            </div>
+            {activeReleaseCtx.rel.is_box_set && (
+              <div className="ml-kv-row">
+                <span className="ml-kv-k">盒装规模</span>
+                <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.disc_count ?? "?"} 碟</span>
+              </div>
+            )}
+          </div>
+
+          <div className="ml-detail-meta-group">
+            <div className="ml-detail-group-label">发行信息</div>
+            <div className="ml-kv-row">
+              <span className="ml-kv-k">本版年份</span>
+              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.release_year ?? "—"}</span>
+            </div>
+            <div className="ml-kv-row">
+              <span className="ml-kv-k">发行地区</span>
+              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.country || "—"}</span>
+            </div>
+          </div>
+
+          <div className="ml-detail-meta-group">
+            <div className="ml-detail-group-label">收藏状态</div>
+            {activeReleaseCtx.rel.items.map((it) => (
+              <div key={it.id}>
+                <div className="ml-kv-row">
+                  <span className="ml-kv-k">{it.kind === "physical" ? "实体品相" : "数字状态"}</span>
+                  <span className="ml-kv-v ml-mono">{it.condition || it.status}</span>
                 </div>
-              )}
-            </div>
-            <div className="space-y-2 pt-2 border-t border-[var(--glass-border)]">
-              {activeRelease.items.map((it) => (
-                <div key={it.id} className="ml-glass rounded-[var(--r-md)] p-2.5 text-xs space-y-1">
-                  <div className="font-medium">
-                    {it.kind === "physical" ? "实体" : "数字"}
-                    {it.shelf_location ? ` · 柜位 ${it.shelf_location}` : ""}
-                    {it.condition ? ` · ${it.condition}` : ""}
+                {it.shelf_location && (
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">柜位</span>
+                    <span className="ml-kv-v ml-mono">{it.shelf_location}</span>
                   </div>
-                  {it.notes && <div className="opacity-70">{it.notes}</div>}
-                  {it.digital_copies.length > 0 && (
-                    <div className="ml-mono text-[11px] opacity-75">
-                      数字副本：{it.digital_copies.map((d) => `${d.format_summary ?? d.provenance} (${d.verify_status})`).join(" / ")}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+                )}
+                {it.acquired_on && (
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">入藏时间</span>
+                    <span className="ml-kv-v ml-mono">{formatAcquiredYM(it.acquired_on) || it.acquired_on}</span>
+                  </div>
+                )}
+                {it.notes && (
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">备注</span>
+                    <span className="ml-kv-v">{it.notes}</span>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </BottomSheet>
       )}
 
       <DetailFloatingDock
-        stackDepth={stackDepth}
         onPop={onPop}
         onClearAll={onClearAll}
         jump={
           data
             ? {
-                label: `作曲家 · ${data.work.composer_display_name}`,
+                label: "作曲家作品集",
                 onClick: () => onPush("classical-composer", data.work.composer_artist_id),
               }
             : null
@@ -1053,22 +1544,24 @@ function ClassicalWorkDetailView({
   );
 }
 
-// ── 4) Classical Composer Detail ────────────────────────────────────────────
+// ── 4) Classical Composer Detail (Frameless Serif Archive + 2-Col Works) ────
 
 function ClassicalComposerDetailView({
   mode,
   composerId,
-  stackDepth,
+  scrollRef,
   onPop,
   onClearAll,
   onPush,
+  onSelectHall,
 }: {
   mode: DataSourceMode;
   composerId: string;
-  stackDepth: number;
+  scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string) => void;
+  onSelectHall: (view: MobileViewId) => void;
 }) {
   const [data, setData] = useState<ClassicalComposerWorksResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1092,84 +1585,115 @@ function ClassicalComposerDetailView({
 
   return (
     <>
-      {error && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-6 text-center text-sm opacity-75">
-          加载失败：{error}
-        </div>
-      )}
-      {!error && !data && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-65">
-          正在读取作曲家作品目录…
-        </div>
-      )}
-      {data && (
-        <div className="space-y-4">
-          <div className="ml-glass-hero rounded-[var(--r-lg)] p-5 space-y-1.5">
-            <div className="text-xs opacity-60">
-              {data.composer.era ? ERA_LABELS[data.composer.era] ?? data.composer.era : "古典作曲家"}
-              {data.composer.birth_year
-                ? ` · ${data.composer.birth_year}–${data.composer.death_year ?? ""}`
-                : ""}
+      <div
+        ref={scrollRef}
+        className="ml-detail-scroll"
+        style={{
+          background: "transparent",
+          paddingTop: "calc(var(--safe-top) + 18px)",
+        }}
+      >
+        {error && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-title">加载失败</div>
+            <div className="ml-empty-sub">{error}</div>
+          </div>
+        )}
+        {!error && !data && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在读取作曲家作品目录…</div>
+          </div>
+        )}
+
+        {data && (
+          <>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+              <span className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)", letterSpacing: "0.04em" }}>
+                作曲家档案
+              </span>
+              <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                {data.composer.era ? ERA_LABELS[data.composer.era] ?? data.composer.era : "古典"}
+                {data.composer.birth_year
+                  ? ` · ${data.composer.birth_year}–${data.composer.death_year ?? ""}`
+                  : ""}
+              </span>
             </div>
-            <h1 className="ml-serif text-2xl font-semibold">{data.composer.display_name}</h1>
-            <div className="text-xs opacity-55">{data.composer.canonical_name}</div>
-          </div>
+            <div className="ml-serif" style={{ fontSize: 24, fontWeight: 700, color: "var(--text)" }}>
+              {data.composer.display_name}
+            </div>
+            <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 4 }}>
+              {data.composer.canonical_name} · {data.works.length} 作品
+            </div>
 
-          <div className="space-y-2">
-            {data.works.map((w) => {
-              const cat = formatCatalogueCode(w.catalogue_system, w.catalogue_number);
-              return (
-                <button
-                  key={w.work_id}
-                  type="button"
-                  onClick={() => onPush("classical-work", w.work_id)}
-                  className="ml-glass w-full rounded-[var(--r-lg)] p-3.5 text-left flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="ml-serif text-sm font-semibold truncate">{w.title}</div>
-                    {w.original_title && (
-                      <div className="text-[11px] italic opacity-55 truncate">
-                        {w.original_title}
-                      </div>
-                    )}
-                    <div className="ml-mono text-[11px] opacity-60">
-                      {cat || "作品"} {w.key_signature ? `· ${w.key_signature}` : ""}
-                    </div>
-                  </div>
-                  <span
-                    className="ml-mono text-xs px-2.5 py-1 rounded-full shrink-0"
-                    style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
+            <div className="ml-pop-grid-2" style={{ marginTop: 20 }}>
+              {data.works.map((w) => {
+                const cat = formatCatalogueCode(w.catalogue_system, w.catalogue_number);
+                return (
+                  <button
+                    key={w.work_id}
+                    type="button"
+                    className="ml-pop-tile"
+                    onClick={() => onPush("classical-work", w.work_id)}
                   >
-                    {w.recording_count} 版
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                    <div className="ml-pop-tile-cover">
+                      <div className="ml-vinyl-empty" style={{ padding: 12 }}>
+                        <div className="ml-vinyl-empty-label">
+                          {cat && (
+                            <div className="ml-mono" style={{ fontSize: 10, color: "var(--cl-accent)" }}>
+                              {cat}
+                            </div>
+                          )}
+                          <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
+                            {w.title}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="ml-pop-tile-title ml-serif">{w.title}</div>
+                    <div className="ml-pop-tile-sub">{cat || w.original_title || "作品"}</div>
+                    <div className="ml-pop-tile-meta">
+                      <span>{w.recording_count} 录音</span>
+                      {w.composition_year_text && <span>· {w.composition_year_text}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
 
-      <DetailFloatingDock stackDepth={stackDepth} onPop={onPop} onClearAll={onClearAll} />
+      <DetailFloatingDock
+        onPop={onPop}
+        onClearAll={onClearAll}
+        jump={{ label: "古典馆", onClick: () => onSelectHall("classical") }}
+      />
     </>
   );
 }
 
-// ── 5) Classical Performer Detail ───────────────────────────────────────────
+// ── 5) Classical Performer Detail (Frameless Serif Archive + Hairline List) ─
 
 function ClassicalPerformerDetailView({
   mode,
   performerKey,
-  stackDepth,
+  scrollRef,
   onPop,
   onClearAll,
   onPush,
+  onSelectHall,
+  onToast,
 }: {
   mode: DataSourceMode;
   performerKey: string;
-  stackDepth: number;
+  scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string) => void;
+  onSelectHall: (view: MobileViewId) => void;
+  onToast: (msg: string) => void;
 }) {
   const [data, setData] = useState<ClassicalPerformerDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1193,75 +1717,100 @@ function ClassicalPerformerDetailView({
 
   return (
     <>
-      {error && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-6 text-center text-sm opacity-75">
-          加载失败：{error}
-        </div>
-      )}
-      {!error && !data && (
-        <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-65">
-          正在读取演奏家录音档案…
-        </div>
-      )}
-      {data && (
-        <div className="space-y-4">
-          <div className="ml-glass-hero rounded-[var(--r-lg)] p-5 space-y-2.5">
-            <div className="flex items-center gap-2 flex-wrap">
-              <Music2 size={16} style={{ color: "var(--accent)" }} />
-              {data.performer.roles.map((r) => (
-                <span
-                  key={r}
-                  className="text-[11px] px-2.5 py-0.5 rounded-full"
-                  style={{ background: "var(--accent-bg)", color: "var(--accent)" }}
-                >
-                  {ROLE_LABELS[r] ?? r}
-                </span>
-              ))}
-            </div>
-            <h1 className="ml-serif text-2xl font-semibold">{data.performer.name}</h1>
-            <div className="ml-mono text-xs opacity-65 flex flex-wrap gap-3">
-              <span>{data.performer.recording_count} 录音</span>
-              <span>{data.performer.work_count} 作品</span>
-              <span>{data.performer.release_count} 发行版（已去重）</span>
-              {data.performer.box_set_count > 0 && (
-                <span>含 {data.performer.box_set_count} 套盒装</span>
-              )}
-            </div>
+      <div
+        ref={scrollRef}
+        className="ml-detail-scroll"
+        style={{
+          background: "transparent",
+          paddingTop: "calc(var(--safe-top) + 18px)",
+        }}
+      >
+        {error && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-title">加载失败</div>
+            <div className="ml-empty-sub">{error}</div>
           </div>
+        )}
+        {!error && !data && (
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在读取演绎者档案…</div>
+          </div>
+        )}
 
-          <div className="space-y-2.5">
-            {data.recordings.map((rec) => {
-              const cat = formatCatalogueCode(rec.catalogue_system, rec.catalogue_number);
-              return (
-                <button
-                  key={rec.recording_id}
-                  type="button"
-                  onClick={() => onPush("classical-work", rec.work_id)}
-                  className="ml-glass w-full rounded-[var(--r-lg)] p-3.5 text-left space-y-1.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="ml-serif text-sm font-semibold">{rec.work_title}</div>
-                    <span className="ml-mono text-[11px] opacity-55 shrink-0">
-                      {rec.recording_year_start ?? ""}
-                    </span>
-                  </div>
-                  <div className="text-xs opacity-65">
-                    {rec.composer_display_name}
-                    {cat ? ` · ${cat}` : ""}
-                  </div>
-                  {rec.releases.length > 0 && (
-                    <div className="ml-mono text-[11px] opacity-50 truncate">
-                      {rec.releases.map((rel) => `${rel.label ?? ""} ${rel.catalog_number ?? rel.title}`).join(" / ")}
+        {data && (
+          <>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+              <span className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)", letterSpacing: "0.04em" }}>
+                演绎者档案
+              </span>
+              <span className="ml-cl-role-tag">
+                {data.performer.roles.map((r) => ROLE_LABELS[r] ?? r).join(" · ")}
+              </span>
+            </div>
+            <div className="ml-serif" style={{ fontSize: 24, fontWeight: 700, color: "var(--text)" }}>
+              {data.performer.name}
+            </div>
+            <div
+              className="ml-mono"
+              style={{
+                fontSize: 12,
+                color: "var(--cl-accent)",
+                marginTop: 8,
+                paddingBottom: 14,
+                borderBottom: "1px solid var(--hairline)",
+              }}
+            >
+              馆藏 {data.performer.recording_count} 录音 · {data.performer.release_count} 实体
+              {data.performer.box_set_count > 0 ? ` · 含 ${data.performer.box_set_count} 套盒装` : ""}
+            </div>
+
+            <div style={{ marginTop: 4 }}>
+              {data.recordings.map((rec) => {
+                const cat = formatCatalogueCode(rec.catalogue_system, rec.catalogue_number);
+                const relSummary = rec.releases
+                  .map((r) => `${r.format ?? ""}${r.is_box_set ? " (盒装)" : ""}`.trim())
+                  .filter(Boolean)
+                  .join(" / ");
+                return (
+                  <button
+                    key={rec.recording_id}
+                    type="button"
+                    className="ml-cl-rec-row-card"
+                    onClick={() => onPush("classical-work", rec.work_id)}
+                  >
+                    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+                      <div className="ml-serif" style={{ fontSize: 15.5, fontWeight: 700, color: "var(--text)" }}>
+                        {rec.composer_display_name} · {rec.work_title}
+                      </div>
+                      <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
+                        {rec.recording_year_start ?? ""}
+                        {rec.is_live ? " · Live" : ""}
+                      </span>
                     </div>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+                    <div style={{ fontSize: 12.5, color: "var(--text-2)", marginTop: 3 }}>
+                      {[cat, rec.recording_venue].filter(Boolean).join(" · ")}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 6 }}>
+                      <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+                        {relSummary || `${rec.releases.length} 发行版`}
+                      </span>
+                      <AudioStatusDot status="none" onToast={onToast} />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+      </div>
 
-      <DetailFloatingDock stackDepth={stackDepth} onPop={onPop} onClearAll={onClearAll} />
+      <DetailFloatingDock
+        onPop={onPop}
+        onClearAll={onClearAll}
+        jump={{ label: "古典馆", onClick: () => onSelectHall("classical") }}
+      />
     </>
   );
 }
