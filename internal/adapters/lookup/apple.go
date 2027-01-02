@@ -21,6 +21,10 @@ const (
 
 var defaultCountries = []string{"cn", "tw", "us"}
 
+// DefaultCoverStorefronts defines the ordered iTunes storefront fallback chain
+// used when calibrating missing or low-priority album covers.
+var DefaultCoverStorefronts = []string{"us", "de", "jp", "gb"}
+
 // Options configures a lookup client. Zero values select safe production defaults.
 type Options struct {
 	BaseURL     string
@@ -111,6 +115,9 @@ func NewAppleClient(opts Options) (*AppleClient, error) {
 // wrapping ErrOfflineOrUnavailable so callers fail closed (DECISIONS #20).
 func (c *AppleClient) LookupAlbum(ctx context.Context, q Query) (Result, error) {
 	countries := q.Countries
+	if len(countries) == 0 && strings.TrimSpace(q.Country) != "" {
+		countries = []string{strings.ToLower(strings.TrimSpace(q.Country))}
+	}
 	if len(countries) == 0 {
 		countries = defaultCountries
 	}
@@ -173,6 +180,82 @@ func (c *AppleClient) LookupAlbum(ctx context.Context, q Query) (Result, error) 
 				cp := res
 				lastAmbiguous = &cp
 			}
+		}
+	}
+	if lastAmbiguous != nil {
+		return *lastAmbiguous, nil
+	}
+	return Result{Provider: ProviderApple, Status: StatusNotFound, FetchedAt: c.now().UTC()}, nil
+}
+
+// SearchAlbumStorefront searches a single iTunes storefront for album candidates
+// using the shared file cache, rate limiter, and retry/backoff policy.
+func (c *AppleClient) SearchAlbumStorefront(ctx context.Context, album, artist, country string) ([]AlbumCandidate, bool, error) {
+	a := strings.TrimSpace(album)
+	ar := strings.TrimSpace(artist)
+	ct := strings.ToLower(strings.TrimSpace(country))
+	if a == "" || ct == "" {
+		return []AlbumCandidate{}, false, nil
+	}
+	term := a
+	if ar != "" {
+		term = a + " " + ar
+	}
+	u := c.baseURL + "/search?term=" + url.QueryEscape(term) + "&media=music&entity=album&limit=10&country=" + url.QueryEscape(ct)
+	raw, _, _, fromCache, err := c.fetchCached(ctx, u)
+	if err != nil {
+		return nil, false, err
+	}
+	cands, err := parseAppleResponse(raw, ct)
+	if err != nil {
+		return nil, false, fmt.Errorf("lookup: parse apple response: %w", err)
+	}
+	return cands, fromCache, nil
+}
+
+// LookupAlbumAcrossStorefronts queries storefronts sequentially (defaulting to
+// DefaultCoverStorefronts: us -> de -> jp -> gb) and returns on the first
+// storefront yielding a StatusUnique match with non-empty ArtworkURL.
+func (c *AppleClient) LookupAlbumAcrossStorefronts(ctx context.Context, q Query, storefronts ...string) (Result, error) {
+	rawList := storefronts
+	if len(rawList) == 0 {
+		rawList = q.Countries
+	}
+	if len(rawList) == 0 && strings.TrimSpace(q.Country) != "" {
+		rawList = []string{q.Country}
+	}
+	if len(rawList) == 0 {
+		rawList = DefaultCoverStorefronts
+	}
+	seen := make(map[string]struct{}, len(rawList))
+	ordered := make([]string, 0, len(rawList))
+	for _, s := range rawList {
+		ct := strings.ToLower(strings.TrimSpace(s))
+		if ct == "" {
+			continue
+		}
+		if _, dup := seen[ct]; dup {
+			continue
+		}
+		seen[ct] = struct{}{}
+		ordered = append(ordered, ct)
+	}
+	var lastAmbiguous *Result
+	for _, ct := range ordered {
+		cands, fromCache, err := c.SearchAlbumStorefront(ctx, q.Album, q.Artist, ct)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		res := buildResult(cands, q, c.now().UTC(), fromCache, "")
+		if res.Status == StatusUnique && res.Best != nil && strings.TrimSpace(res.Best.ArtworkURL) != "" {
+			return res, nil
+		}
+		if res.Status == StatusAmbiguous && lastAmbiguous == nil {
+			cp := res
+			lastAmbiguous = &cp
 		}
 	}
 	if lastAmbiguous != nil {

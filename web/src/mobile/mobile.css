@@ -933,7 +933,7 @@
 .ml-mobile-root .ml-flip-stage {
   perspective: 1100px;
   width: 100%;
-  max-width: 348px;
+  max-width: min(348px, 46vh);
   max-height: 46vh;
   aspect-ratio: 1 / 1;
   margin: 0 auto;
@@ -967,6 +967,14 @@
   background: var(--hero-grad);
 }
 
+.ml-mobile-root .ml-cover-front:has(> img) {
+  background: rgba(18, 20, 26, 0.88);
+}
+
+.ml-mobile-root[data-mobile-theme="night"] .ml-cover-front:has(> img) {
+  background: rgba(10, 12, 16, 0.92);
+}
+
 .ml-mobile-root .ml-cover-front.gold-aura {
   box-shadow: var(--shadow-cover), 0 0 0 2px var(--gold);
 }
@@ -974,7 +982,7 @@
 .ml-mobile-root .ml-cover-front img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
@@ -1079,6 +1087,9 @@
 
 /* Frameless stage metadata */
 .ml-mobile-root .ml-slide-info-frameless {
+  width: 100%;
+  max-width: min(348px, 46vh);
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
   position: relative;

@@ -1838,6 +1838,88 @@ func (s *GalleryStore) UpsertCoverByTargetAndSHA256(ctx context.Context, row Gal
 	}, true, nil
 }
 
+// ReplaceReleaseCover atomically replaces all release-scoped cover rows for
+// row.ReleaseID (where work_id IS NULL) with a newly generated cover ID so the
+// replacement immediately becomes primary and busts SHA/ID-keyed caches.
+func (s *GalleryStore) ReplaceReleaseCover(ctx context.Context, row GalleryCoverRow) (GalleryCoverRow, error) {
+	relID := strings.TrimSpace(row.ReleaseID)
+	workID := strings.TrimSpace(row.WorkID)
+	if relID == "" || workID != "" {
+		return GalleryCoverRow{}, fmt.Errorf("%w: release_id is required and work_id must be empty", core.ErrInvalidInput)
+	}
+	relPath := strings.TrimSpace(row.RelPath)
+	mimeType := strings.TrimSpace(row.MimeType)
+	sha := strings.TrimSpace(row.SHA256)
+	if relPath == "" || mimeType == "" || sha == "" {
+		return GalleryCoverRow{}, fmt.Errorf("%w: rel_path, mime_type, and sha256 are required", core.ErrInvalidInput)
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return GalleryCoverRow{}, fmt.Errorf("storage: acquire connection for cover replace: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return GalleryCoverRow{}, fmt.Errorf("storage: begin cover replace tx: %w", err)
+	}
+	inTx := true
+	defer func() {
+		if inTx {
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+			}
+		}
+	}()
+	rollback := func(cause error) (GalleryCoverRow, error) {
+		if inTx {
+			inTx = false
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+				return GalleryCoverRow{}, errors.Join(cause, fmt.Errorf("storage: rollback cover replace tx: %w", rbErr))
+			}
+		}
+		return GalleryCoverRow{}, cause
+	}
+
+	if _, err := conn.ExecContext(ctx,
+		`DELETE FROM gallery_covers WHERE release_id = ? AND work_id IS NULL`, relID); err != nil {
+		return rollback(fmt.Errorf("storage: delete old release covers for %q: %w", relID, err))
+	}
+
+	id := strings.TrimSpace(row.ID)
+	if id == "" {
+		id, err = core.NewUUIDv4()
+		if err != nil {
+			return rollback(fmt.Errorf("storage: generate gallery_cover id: %w", err))
+		}
+	}
+	createdAt := s.nowRFC3339()
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO gallery_covers
+		    (id, work_id, release_id, rel_path, mime_type, width, height, dominant_rgb, sha256, created_at)
+		 VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, relID, relPath, mimeType, nullInt(row.Width), nullInt(row.Height),
+		nullString(row.DominantRGB), sha, createdAt); err != nil {
+		return rollback(fmt.Errorf("storage: insert replacement gallery_cover %q: %w", id, err))
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit cover replace tx: %w", err))
+	}
+	inTx = false
+	return GalleryCoverRow{
+		ID:          id,
+		ReleaseID:   relID,
+		RelPath:     relPath,
+		MimeType:    mimeType,
+		Width:       row.Width,
+		Height:      row.Height,
+		DominantRGB: strings.TrimSpace(row.DominantRGB),
+		SHA256:      sha,
+		CreatedAt:   createdAt,
+	}, nil
+}
+
 // GalleryIngestStatus summarizes gallery readiness across all active releases.
 type GalleryIngestStatus struct {
 	ActiveReleases          int `json:"active_releases"`

@@ -27,6 +27,8 @@ type PostIntakeJob struct {
 	Repertoire       string
 	DiscogsReleaseID int64
 	MBID             string
+	CoverDir         string
+	CoverSource      string
 	AlreadyEnriched  bool
 }
 
@@ -41,9 +43,12 @@ type PostIntakeWorkerOptions struct {
 	Offline          bool
 	DiscogsToken     string
 	CacheDir         string
+	CoverDir         string
 	DiscogsBaseURL   string
 	MBBaseURL        string
+	AppleBaseURL     string
 	HTTPClient       *http.Client
+	CoverFetcher     *lookup.CoverFetcher
 	MinInterval      time.Duration
 	RetryBase        time.Duration
 	Now              func() time.Time
@@ -357,6 +362,38 @@ func (w *PostIntakeWorker) processJob(ctx context.Context, job PostIntakeJob) {
 			} else {
 				dbChanged = true
 			}
+		}
+	}
+
+	// Step 1.5 (Hook-2): iTunes 1200x1200 cover calibration.
+	effectiveCoverDir := strings.TrimSpace(job.CoverDir)
+	if effectiveCoverDir == "" {
+		effectiveCoverDir = strings.TrimSpace(w.opts.CoverDir)
+	}
+	if effectiveCoverDir != "" && ctx.Err() == nil {
+		calCtx, calCancel := context.WithTimeout(ctx, defaultCoverCalibrateTimeout)
+		calRes, calErr := CalibrateReleaseCover(calCtx, w.readLedger, w.readGallery, w.writeGallery, CoverCalibrateOptions{
+			ReleaseID:       job.ReleaseID,
+			CoverDir:        effectiveCoverDir,
+			CoverSourceHint: job.CoverSource,
+			Offline:         w.opts.Offline,
+			CacheDir:        w.opts.CacheDir,
+			AppleBaseURL:    w.opts.AppleBaseURL,
+			HTTPClient:      w.opts.HTTPClient,
+			CoverFetcher:    w.opts.CoverFetcher,
+			MinInterval:     w.opts.MinInterval,
+			RetryBase:       w.opts.RetryBase,
+			Now:             w.opts.Now,
+		})
+		calCancel()
+		if calErr != nil {
+			code := "COVER_CALIBRATE_FAILED"
+			if errors.Is(calErr, lookup.ErrOfflineOrUnavailable) {
+				code = "LOOKUP_OFFLINE"
+			}
+			w.opts.Logger.LogBackgroundEvent("warn", "post_intake_cover_calibrate", job.ReleaseID, job.ArtistID, code, calErr.Error(), w.elapsed(start))
+		} else if calRes.Status == "calibrated" {
+			dbChanged = true
 		}
 	}
 

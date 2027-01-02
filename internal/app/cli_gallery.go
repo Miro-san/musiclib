@@ -32,6 +32,7 @@ const (
 type galleryCLIDeps struct {
 	mbBaseURL        string
 	discogsBaseURL   string
+	appleBaseURL     string
 	lrclibBaseURL    string
 	translateBaseURL string
 	translateAPIKey  string
@@ -39,11 +40,12 @@ type galleryCLIDeps struct {
 	minInterval      time.Duration
 	retryBase        time.Duration
 	httpClient       *http.Client
+	coverFetcher     *lookup.CoverFetcher
 	prober           core.TagProber
 	now              func() time.Time
 }
 
-// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile>`.
+// RunGallery dispatches `musiclib gallery <cover-register|cover-calibrate|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile>`.
 func RunGallery(args []string, stdout, stderr io.Writer) int {
 	return runGalleryWithDeps(args, stdout, stderr, galleryCLIDeps{})
 }
@@ -52,11 +54,13 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
 		return writeCLIError(stderr, false, "USAGE_ERROR", "missing gallery subcommand",
-			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile> ...", ExitUsage)
+			"用法: musiclib gallery <cover-register|cover-calibrate|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile> ...", ExitUsage)
 	}
 	switch args[0] {
 	case "cover-register":
 		return runGalleryCoverRegister(args[1:], stdout, stderr, deps)
+	case "cover-calibrate":
+		return runGalleryCoverCalibrate(args[1:], stdout, stderr, deps)
 	case "lyrics-import":
 		return runGalleryLyricsImport(args[1:], stdout, stderr, deps)
 	case "enrich":
@@ -73,7 +77,7 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 		return runGalleryArtistProfile(args[1:], stdout, stderr, deps)
 	default:
 		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown gallery subcommand %q", args[0]),
-			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status, search-reindex, artist-profile", ExitUsage)
+			"可用子命令: cover-register, cover-calibrate, lyrics-import, enrich, enrich-batch, sync, status, search-reindex, artist-profile", ExitUsage)
 	}
 }
 
@@ -262,6 +266,129 @@ func runGalleryCoverRegister(args []string, stdout, stderr io.Writer, deps galle
 	}
 	fmt.Fprintf(stdout, "%s封面: %s（path=%s，%dx%d，dominant_rgb=%s，sha256=%s）\n",
 		action, saved.ID, saved.RelPath, meta.Width, meta.Height, saved.DominantRGB, saved.SHA256)
+	return ExitOK
+}
+
+func runGalleryCoverCalibrate(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
+	fsFlags := newFlagSet("gallery cover-calibrate", stderr)
+	var dataDir, dbPath, coverDir, cacheDir, releaseID, releaseAlias, country string
+	var force, dryRun, offline, asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fsFlags.StringVar(&coverDir, "cover-dir", "", "root directory containing gallery cover images")
+	fsFlags.StringVar(&cacheDir, "cache-dir", "", "optional B4 lookup cache directory override")
+	fsFlags.StringVar(&releaseID, "release-id", "", "target release ID")
+	fsFlags.StringVar(&releaseAlias, "release", "", "alias for --release-id")
+	fsFlags.StringVar(&country, "country", "", "optional iTunes storefront(s), comma-separated (default: us,de,jp,gb)")
+	fsFlags.BoolVar(&force, "force", false, "re-calibrate even when current cover already passes quality checks")
+	fsFlags.BoolVar(&dryRun, "dry-run", false, "lookup and verify match without downloading or writing DB/files")
+	fsFlags.BoolVar(&offline, "offline", false, "only use cached lookup responses (skip external network calls)")
+	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
+	const usage = "用法: musiclib gallery cover-calibrate [--data-dir <dir>] [--db <db>] [--cover-dir <dir>] [--cache-dir <dir>] --release-id <id> [--country <de|us,de>] [--force] [--dry-run] [--offline] [--json]"
+	if isHelp, err := parseFlags(fsFlags, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
+	}
+
+	resolvedDB, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCover, _, _, _, err := resolveCoverDir(coverDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCache, err := resolveLookupCacheDir(cacheDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
+	coverDir = resolvedCover
+	cacheDir = resolvedCache
+	targetID := strings.TrimSpace(releaseID)
+	if targetID == "" {
+		targetID = strings.TrimSpace(releaseAlias)
+	}
+	if dbPath == "" || targetID == "" {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db (or --data-dir) and --release-id are required", usage, ExitUsage)
+	}
+	if !dryRun && coverDir == "" {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--cover-dir (or --data-dir) is required unless --dry-run is set", usage, ExitUsage)
+	}
+
+	ctx := context.Background()
+	var (
+		readDB  *sql.DB
+		writeDB *sql.DB
+		gWrite  *storage.GalleryStore
+	)
+	if dryRun {
+		readDB, err = storage.OpenQueryOnly(ctx, dbPath)
+		if err != nil {
+			return mapLedgerError(stderr, asJSON, err)
+		}
+		defer readDB.Close()
+	} else {
+		writeDB, err = storage.OpenGalleryWriter(ctx, dbPath)
+		if err != nil {
+			return mapLedgerError(stderr, asJSON, err)
+		}
+		defer writeDB.Close()
+		readDB = writeDB
+		gWrite = storage.NewGalleryStore(writeDB)
+		if deps.now != nil {
+			gWrite.SetClock(deps.now)
+		}
+	}
+	gRead := storage.NewGalleryStore(readDB)
+	if deps.now != nil {
+		gRead.SetClock(deps.now)
+	}
+
+	var countries []string
+	if strings.TrimSpace(country) != "" {
+		countries = []string{country}
+	}
+	res, err := CalibrateReleaseCover(ctx, NewLedgerService(readDB), gRead, gWrite, CoverCalibrateOptions{
+		ReleaseID:    targetID,
+		CoverDir:     coverDir,
+		Countries:    countries,
+		Force:        force,
+		DryRun:       dryRun,
+		Offline:      offline,
+		CacheDir:     cacheDir,
+		AppleBaseURL: deps.appleBaseURL,
+		HTTPClient:   deps.httpClient,
+		CoverFetcher: deps.coverFetcher,
+		MinInterval:  deps.minInterval,
+		RetryBase:    deps.retryBase,
+		Now:          deps.now,
+	})
+	if err != nil {
+		if errors.Is(err, lookup.ErrOfflineOrUnavailable) {
+			return writeCLIError(stderr, asJSON, "LOOKUP_OFFLINE", err.Error(), "检查网络连接或稍后重试", ExitRuntime)
+		}
+		return mapLedgerError(stderr, asJSON, err)
+	}
+
+	if asJSON {
+		_ = writeJSON(stdout, res)
+		return ExitOK
+	}
+	switch res.Status {
+	case "calibrated":
+		fmt.Fprintf(stdout, "已校准封面: %s - %s (storefront=%s, %s -> %s, dominant_rgb=%s -> %s, cover_id=%s)\n",
+			res.Artist, res.Title, res.Storefront, res.OldDimensions, res.NewDimensions, res.OldDominantRGB, res.NewDominantRGB, res.NewCoverID)
+	case "would_calibrate":
+		fmt.Fprintf(stdout, "[dry-run] 可校准封面: %s - %s (storefront=%s, matched=%s - %s, url=%s)\n",
+			res.Artist, res.Title, res.Storefront, res.MatchedArtist, res.MatchedAlbum, res.ArtworkURL)
+	case "not_found":
+		fmt.Fprintf(stdout, "未命中严格匹配的 iTunes 封面: %s - %s（已保留原封面）\n", res.Artist, res.Title)
+	default:
+		fmt.Fprintf(stdout, "跳过封面校准: %s - %s（reason=%s）\n", res.Artist, res.Title, res.Reason)
+	}
 	return ExitOK
 }
 
