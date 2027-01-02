@@ -99,13 +99,21 @@ func SanitizeFileName(name string, maxBytes int) (sanitized string, changed bool
 		suffix := "~" + hex.EncodeToString(sum[:])[:6]
 		budget := maxBytes - len(suffix) - len(cleanExt)
 		if budget < 0 {
-			budget = 0
+			cleanExt = ""
+			cleanStem = sanitized
+			budget = maxBytes - len(suffix)
+			if budget < 0 {
+				budget = 0
+			}
 		}
 		truncStem := strings.TrimRight(truncateUTF8Bytes(cleanStem, budget), " .")
 		if truncStem == "" && budget > 0 {
 			truncStem = "u"
 		}
 		sanitized = truncStem + suffix + cleanExt
+		if len(sanitized) > maxBytes {
+			sanitized = truncateUTF8Bytes(sanitized, maxBytes)
+		}
 		reasons = append(reasons, "exceeds_max_bytes")
 	}
 	changed = sanitized != name

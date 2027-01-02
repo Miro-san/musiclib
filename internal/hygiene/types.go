@@ -1,5 +1,5 @@
 // Package hygiene implements MusicLib's pure tidy/doctor rule engine
-// (H-001..H-009, H-101..H-107), doctor/v1 report models, and deterministic
+// (H-001..H-011, H-101..H-109), doctor/v1 report models, and deterministic
 // album fingerprinting. It performs ZERO filesystem IO, database access,
 // network calls or external process execution (enforced by
 // TestHygieneImportBoundaries).
@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/Miro-san/musiclib/internal/core"
 )
@@ -241,6 +243,7 @@ func ComputeAlbumFingerprint(tracks []TrackInput) string {
 		if rel == "" {
 			rel = tr.FileName
 		}
+		rel = norm.NFC.String(rel)
 		entries = append(entries, fingerprintEntry{
 			RelPath:   rel,
 			SizeBytes: tr.SizeBytes,

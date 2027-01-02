@@ -1780,10 +1780,20 @@ func runTidyResume(args []string, stdout, stderr io.Writer) int {
 					return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_DIR_CREATE_FAILED", err.Error(), "", ExitRuntime)
 				}
 			}
+			archiveRootDir := ""
+			if ev.TargetDir != "" && m.TargetRelDir != "" {
+				relOS := filepath.Clean(filepath.FromSlash(m.TargetRelDir))
+				suffix := string(filepath.Separator) + relOS
+				cleanTarget := filepath.Clean(ev.TargetDir)
+				if strings.HasSuffix(cleanTarget, suffix) {
+					archiveRootDir = strings.TrimSuffix(cleanTarget, suffix)
+				}
+			}
 			if err := appendProcessedFingerprint(processedIdx, tidy.ProcessedRecord{
 				AlbumFingerprint: m.AlbumFingerprint,
 				RequestHash:      ev.RequestHash,
 				ArchiveRootID:    m.ArchiveRootID,
+				ArchiveRootDir:   archiveRootDir,
 				TargetRelDir:     m.TargetRelDir,
 				LedgerCompleted:  st.ledgerDone || ((m.CollectionIntent.Claim || m.CollectionIntent.AttachItemID != "") && strings.TrimSpace(dbPath) != ""),
 				CollectionIntent: m.CollectionIntent,

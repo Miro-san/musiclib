@@ -75,6 +75,23 @@ func TestSanitizeFileNameRules(t *testing.T) {
 		}
 	})
 
+	t.Run("pathological overlong extension stays within maxBytes", func(t *testing.T) {
+		name := "a." + strings.Repeat("x", 300)
+		got, changed, reasons := SanitizeFileName(name, MaxSegmentBytes)
+		if !changed {
+			t.Fatalf("expected pathological name to be truncated")
+		}
+		if len(got) > MaxSegmentBytes {
+			t.Fatalf("truncated bytes exceed 255: %d (%q)", len(got), got)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("invalid utf8: %q", got)
+		}
+		if !containsString(reasons, "exceeds_max_bytes") {
+			t.Fatalf("missing exceeds_max_bytes reason: %v", reasons)
+		}
+	})
+
 	t.Run("clean name unchanged", func(t *testing.T) {
 		got, changed, reasons := SanitizeFileName("01 - 雨 (Intro).m4a", 0)
 		if got != "01 - 雨 (Intro).m4a" || changed || len(reasons) != 0 {
