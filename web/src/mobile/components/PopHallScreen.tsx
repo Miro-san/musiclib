@@ -8,6 +8,11 @@ import type {
   PopTabIndex,
 } from "../types";
 import { DECADE_DATA } from "../palettes";
+import {
+  formatPopArtistCardCount,
+  resolveDisplayName,
+  resolvePopArtistCoverUrl,
+} from "../artistFallback";
 import { getWindowedIndices } from "../navigation";
 import {
   expandDecadeLimit,
@@ -163,7 +168,9 @@ export function PopHallScreen({
   // Sorted artists A–Z
   const sortedArtists = useMemo(() => {
     return [...artists].sort((a, b) =>
-      getArtistInitialChar(a.display_name).localeCompare(getArtistInitialChar(b.display_name))
+      getArtistInitialChar(resolveDisplayName(a.display_name, a.canonical_name)).localeCompare(
+        getArtistInitialChar(resolveDisplayName(b.display_name, b.canonical_name))
+      )
     );
   }, [artists]);
 
@@ -486,8 +493,9 @@ export function PopHallScreen({
               <>
                 <div className="ml-pop-grid-2">
                   {sortedArtists.slice(0, artistRenderLimit).map((art) => {
-                    const isGold = Boolean(art.badges?.studio_complete);
-                    const total = art.badges?.studio_total || art.badges?.studio_owned || 0;
+                    const artistName = resolveDisplayName(art.display_name, art.canonical_name);
+                    const coverUrl = resolvePopArtistCoverUrl(art, albums);
+                    const countInfo = formatPopArtistCardCount(art);
                     return (
                       <button
                         key={art.artist_id}
@@ -496,32 +504,29 @@ export function PopHallScreen({
                         onClick={() => onOpenDetail("pop-artist", art.artist_id)}
                       >
                         <div className="ml-pop-tile-cover">
-                          {art.hero_image_url ? (
+                          {coverUrl ? (
                             <img
-                              src={toCoverThumbUrl(art.hero_image_url, 300) ?? undefined}
-                              alt={art.display_name}
+                              src={toCoverThumbUrl(coverUrl, 300) ?? undefined}
+                              alt={artistName}
                               loading="lazy"
                             />
                           ) : (
                             <div className="ml-pop-cover-empty">
                               <span className="ml-serif" style={{ fontSize: 22, fontWeight: 700, opacity: 0.72 }}>
-                                {art.display_name.slice(0, 2)}
+                                {artistName.slice(0, 2)}
                               </span>
                             </div>
                           )}
                         </div>
                         <div
                           className="ml-pop-tile-title"
-                          style={isGold ? { color: "var(--gold)" } : undefined}
+                          style={countInfo.studioComplete ? { color: "var(--gold)" } : undefined}
                         >
-                          {art.display_name}
+                          {artistName}
                         </div>
                         <div className="ml-pop-tile-meta">
-                          <span>
-                            {art.badges.studio_owned}
-                            {total > 0 ? ` / ${total}` : ""} 专辑
-                          </span>
-                          {isGold && (
+                          <span>{countInfo.text}</span>
+                          {countInfo.studioComplete && (
                             <span className="ml-gold-breathe" style={{ color: "var(--gold)" }}>
                               ◎ 全集
                             </span>

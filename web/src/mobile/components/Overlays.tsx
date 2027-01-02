@@ -20,6 +20,7 @@ import {
   resolveSearchHitTarget,
 } from "../navigation";
 import { getArtistInitialChar } from "./shared";
+import { resolveDisplayName } from "../artistFallback";
 
 interface BottomDockProps {
   mode: DataSourceMode;
@@ -334,19 +335,19 @@ export function BottomOverlays({
       const n = parseInt(q.slice(1), 10);
       if (!Number.isNaN(n) && n >= 1 && n <= classicalWorks.length) {
         const w = classicalWorks[n - 1];
-        return [{ idx: n - 1, title: w.title, sub: w.composer_display_name, meta: formatCatalogueCode(w.catalogue_system, w.catalogue_number) || `#${n}` }];
+        return [{ idx: n - 1, title: w.title, sub: resolveDisplayName(w.composer_display_name, w.composer_canonical_name, "作曲家"), meta: formatCatalogueCode(w.catalogue_system, w.catalogue_number) || `#${n}` }];
       }
       return [];
     }
     return classicalWorks
       .map((w, idx) => ({ w, idx }))
       .filter(({ w }) =>
-        `${w.title} ${w.composer_display_name} ${w.catalogue_system ?? ""} ${w.catalogue_number ?? ""}`.toLowerCase().includes(q)
+        `${w.title} ${resolveDisplayName(w.composer_display_name, w.composer_canonical_name, "")} ${w.composer_canonical_name} ${w.catalogue_system ?? ""} ${w.catalogue_number ?? ""}`.toLowerCase().includes(q)
       )
       .map(({ w, idx }) => ({
         idx,
         title: w.title,
-        sub: w.composer_display_name,
+        sub: resolveDisplayName(w.composer_display_name, w.composer_canonical_name, "作曲家"),
         meta: formatCatalogueCode(w.catalogue_system, w.catalogue_number) || `#${idx + 1}`,
       }));
   }, [naviFilter, naviActiveLetter, view, popAlbums, popByLetter, classicalWorks]);
@@ -686,7 +687,7 @@ export function BottomOverlays({
               >
                 <span className="ml-navi-scrub-title">
                   {activeScrubCl
-                    ? `${activeScrubCl.title} · ${activeScrubCl.composer_display_name}`
+                    ? `${activeScrubCl.title} · ${resolveDisplayName(activeScrubCl.composer_display_name, activeScrubCl.composer_canonical_name, "作曲家")}`
                     : activeScrubPop
                     ? `${activeScrubPop.title} · ${activeScrubPop.artist_display}`
                     : ""}
@@ -827,7 +828,7 @@ export function BottomOverlays({
                         }
                       }}
                     >
-                      {c.display_name}
+                      {resolveDisplayName(c.display_name, c.canonical_name, "作曲家")}
                       <span className="ml-cnt">{c.work_count}</span>
                     </button>
                   ))}

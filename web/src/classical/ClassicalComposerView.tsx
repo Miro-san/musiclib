@@ -44,6 +44,7 @@ export function ClassicalComposerView({
   const totalRecordings = works.reduce((sum, w) => sum + w.recording_count, 0);
   const formGroups = groupWorksByForm(works);
 
+  const composerName = composer.display_name || composer.canonical_name || "作曲家";
   return (
     <div className="ch-stage">
       <div className="ch-page-head">
@@ -57,9 +58,11 @@ export function ClassicalComposerView({
               </>
             )}
           </div>
-          <h1 className="ch-page-title">{composer.display_name}</h1>
+          <h1 className="ch-page-title">{composerName}</h1>
           <p className="ch-page-sub">
-            <span>{composer.canonical_name}</span>
+            {composer.canonical_name && composer.canonical_name !== composerName && (
+              <span>{composer.canonical_name}</span>
+            )}
             {isMock && <span className="ch-mock-tag">示意数据</span>}
           </p>
         </div>

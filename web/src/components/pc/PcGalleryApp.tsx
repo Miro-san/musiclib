@@ -302,7 +302,10 @@ export default function PcGalleryApp({
             ? dataSource === "live"
               ? "作曲家"
               : classicalDataSource.getComposerWorks(route.artistId)?.composer
-                  .display_name ?? "作曲家"
+                  .display_name ||
+                classicalDataSource.getComposerWorks(route.artistId)?.composer
+                  .canonical_name ||
+                "作曲家"
             : route.type === "classical-work"
               ? dataSource === "live"
                 ? "作品"
@@ -577,7 +580,10 @@ export default function PcGalleryApp({
         return dataSource === "live"
           ? "作曲家"
           : classicalDataSource.getComposerWorks(r.artistId)?.composer
-              .display_name ?? "作曲家";
+              .display_name ||
+            classicalDataSource.getComposerWorks(r.artistId)?.composer
+              .canonical_name ||
+            "作曲家";
       }
       if (r.type === "classical-work") {
         return dataSource === "live"

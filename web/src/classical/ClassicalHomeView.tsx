@@ -111,6 +111,7 @@ export function ClassicalHomeView({
                 </div>
                 {group.composers.map((c) => {
                   const selector = `[data-classical-composer-id="${CSS.escape(c.artist_id)}"]`;
+                  const composerName = c.display_name || c.canonical_name || "作曲家";
                   return (
                     <button
                       key={c.artist_id}
@@ -120,8 +121,10 @@ export function ClassicalHomeView({
                       onClick={() => onOpenComposer(c.artist_id, selector)}
                     >
                       <span className="ch-composer-name-wrap">
-                        <span className="ch-composer-zh">{c.display_name}</span>
-                        <span className="ch-composer-orig">{c.canonical_name}</span>
+                        <span className="ch-composer-zh">{composerName}</span>
+                        {c.canonical_name && c.canonical_name !== composerName && (
+                          <span className="ch-composer-orig">{c.canonical_name}</span>
+                        )}
                       </span>
                       <span className="ch-composer-count">
                         {c.work_count} 部作品 · {c.recording_count} 条录音

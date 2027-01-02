@@ -1,0 +1,233 @@
+# MusicLib 日常使用与审片手册（User Guide）
+
+这份手册写给日常使用 MusicLib 的你：不用读代码，照着抄就能把新收到的电子档安全体检、清洗归档、登记进账本，并让手机和电脑直接看上双馆唱片墙。
+
+> **核心铁律**：收件箱 `inbox/` 里的原始音乐文件**永远只读，绝不会被修改、移动、重命名或删除**。所有清洗、封面瘦身和标签修复都只发生在独立的暂存区副本上，通过校验后才一次性落位到正式曲库。
+
+> 底层工程规则与哈希校验契约见 [FILE-STANDARD.md](FILE-STANDARD.md)；运维与日志规范见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)。
+
+---
+
+## 1. 四个目录怎么分工（一眼看懂）
+
+建议在 macOS 上固定使用下面四个彼此独立的目录（绝不放进 Git 仓库）：
+
+| 目录（示例路径） | 里面放什么 | 能不能放一起 |
+| --- | --- | --- |
+| `~/Music/MusicLibTest/inbox/` | 刚下载或抓轨的原始专辑文件夹（只读源头） | 独立 |
+| `~/Music/MusicLibTest/library/` | 整理验真后的正式曲库（给 Roon / Navidrome / 数播读） | 独立 |
+| `~/Music/MusicLibTest/staging/` | 整理时的临时工作台（**必须与 `library/` 在同一块磁盘上**） | 不能在 `library/` 里面 |
+| `~/MusicLibData/` | 运行数据（账本 `ledger.db`、封面缓存 `covers/`、日志 `logs/`、报告 `reports/`、进度与 WAL `state/`、备份 `backups/`） | 与代码仓完全隔离 |
+
+先编译可执行文件和前端静态页（如果你已经编译过，可跳过这一步）：
+
+```zsh
+make build
+npm --prefix web run build
+```
+
+为了下面所有命令都简短好抄，可以在当前终端窗口先设置几个变量（关掉窗口失效，不影响系统设置）：
+
+```zsh
+export ML_BIN="$TMPDIR/musiclib-build/musiclib"
+export ML_DATA="$HOME/MusicLibData"
+export ML_INBOX="$HOME/Music/MusicLibTest/inbox"
+export ML_LIB="$HOME/Music/MusicLibTest/library"
+export ML_STAGE="$HOME/Music/MusicLibTest/staging"
+mkdir -p "$ML_LIB" "$ML_STAGE"
+```
+
+---
+
+## 2. 新专辑从收到上墙：8 步标准流程
+
+### 第 1 步：初始化数据目录（只需第一次跑）
+
+这条命令会自动建好 `$ML_DATA` 和它的 6 个子目录（`covers/`、`cache/`、`backups/`、`logs/`、`reports/`、`state/`），并顺带留一份空库初始备份。
+
+```zsh
+"$ML_BIN" init --data-dir "$ML_DATA" --with-backup
+```
+
+### 第 2 步：只读体检（`doctor`）
+
+先扫一遍 `inbox/` 看有哪些专辑可以直接放行、哪些需要你拍板。加上 `--skip-decode --skip-quality` 可以几秒内先看元数据；正式收货前去掉这两个参数跑全量解码与音质检测。
+
+```zsh
+"$ML_BIN" doctor --data-dir "$ML_DATA" --dir "$ML_INBOX"
+```
+
+想让它顺便查一下 Apple Music / MusicBrainz 的年份和专辑艺人建议，可以加 `--lookup`（只读查询，断网会直接停下不会乱填）。
+
+### 第 3 步：生成整理提案（`tidy plan`）
+
+每次先对**单张专辑**生成提案 JSON（把下面路径里的专辑名换成你的实际文件夹名）。`--claim --kind digital` 表示你确认把这张数字无损正式记入收藏账本；提案默认写进 `/tmp/ml-plan.json`，同时自动在 `$ML_DATA/reports/` 生成诊断报告。
+
+```zsh
+"$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/Hybrid Theory" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --claim --kind digital --out /tmp/ml-plan.json
+```
+
+### 第 4 步：审提案并记住确认哈希
+
+仔细看终端打印的 `tidy plan` 输出：
+
+- 检查**目标路径**是不是你想要的样子（例如 `Linkin Park/2000 - Hybrid Theory/01 - Papercut.flac`）；
+- 检查有没有**未决黄灯**（`H-103` / `H-105` / `H-106` / `H-108` 等，处理方式见第 4 节速查表）；
+- 复制输出里的 `request_hash`（一串 64 位字符），或者直接用下面的命令自动读出你刚刚审过的那份提案哈希。
+
+### 第 5 步：正式执行清洗与原子落位（`tidy apply`）
+
+只有传入 `--approve --confirm-hash` 才会真正复制、清洗、跑五道硬校验并落位进 `$ML_LIB`。把下面 `<REQUEST_HASH>` 替换成第 4 步看到的 `request_hash`：
+
+```zsh
+"$ML_BIN" tidy apply --data-dir "$ML_DATA" --plan /tmp/ml-plan.json --approve --confirm-hash <REQUEST_HASH>
+```
+
+如果不满意这份提案，改用 `--reject` 或 `--cancel` 取消（零写入）。
+
+如果执行中途断电或中断，看错误提示里的 WAL 文件路径，用 `resume` 接着完成：
+
+```zsh
+"$ML_BIN" tidy resume --data-dir "$ML_DATA" --wal "$ML_DATA/state/tidy-wal-xxxx.jsonl"
+```
+
+### 第 6 步：同步展厅元数据、封面、曲目与歌词（`gallery sync`）
+
+这一步只读扫描正式曲库 `$ML_LIB`，提取外置/内嵌高清封面与主色、用 `ffprobe` 写入曲目表、按 `人工手写 > 同目录 .lrc > 内嵌歌词` 优先级同步歌词，并把未关联的流行专辑自动挂上 `gallery_works`。
+
+```zsh
+"$ML_BIN" gallery sync --data-dir "$ML_DATA" --root "library=$ML_LIB" --link-works
+```
+
+### 第 7 步：重建全库搜索索引（`search-reindex`）
+
+每次批量入库后跑一次，确保手机搜索胶囊和桌面端 `⌘K` 能搜到所有中文、英文、无重音拼写和目录编号。
+
+```zsh
+"$ML_BIN" gallery search-reindex --data-dir "$ML_DATA"
+```
+
+### 第 8 步：启动展厅服务，手机和电脑一起看
+
+只在当前这台 Mac 本机看：
+
+```zsh
+"$ML_BIN" serve --data-dir "$ML_DATA" --addr 127.0.0.1:8080 --static-dir web/dist --gallery-state --enable-intake
+```
+
+想用同一 Wi-Fi 下的 iPhone 打开体验，把监听地址改成 `0.0.0.0:8080`，然后用 Mac 的局域网 IP 访问（例如 `http://192.168.1.20:8080/m`）：
+
+```zsh
+"$ML_BIN" serve --data-dir "$ML_DATA" --addr 0.0.0.0:8080 --static-dir web/dist --gallery-state --enable-intake
+```
+
+常用页面入口：
+
+- 移动馆（手机竖屏、3D 翻面、底部液态玻璃 Dock）：`/m`
+- PC 唱片馆（桌面宽屏、唱片墙、`⌘K` 全库检索）：`/pc`
+
+平时只是想只读看馆藏、不想误改任何东西，去掉 `--gallery-state` 和 `--enable-intake` 启动即可。
+
+---
+
+## 3. 整理后的目录长什么样
+
+整理完成后，`$ML_LIB` 里会呈现出干净、统一的层级：
+
+```text
+library/
+  宋冬野/
+    2026 - 再想想/
+      01 - 雨 (Intro).m4a
+      01 - 雨 (Intro).lrc
+      02 - 與我交談.m4a
+      ...
+      cover.jpg
+      tidy-manifest.json
+      Booklet/
+        再想想 歌词文件.zip
+        booklet.pdf
+        rip.log
+  Linkin Park/
+    2000 - Hybrid Theory/
+      01 - Papercut.flac
+      ...
+      cover.jpg
+      tidy-manifest.json
+      Booklet/
+        0-Liner NotesHD093624949107.pdf
+```
+
+多碟专辑会按 `Disc 01/`、`Disc 02/` 分层；合辑（确认专辑艺人为 `Various Artists`）会在曲名前带单曲艺人名 `{track:02} - {artist} - {title}.{ext}`；确实缺年份且你显式传入 `--year-unknown` 时，目录名只写 `{album_artist}/{album}`，绝不会造假 `Unknown - 专辑名`。
+
+### 伴随文件归位规则
+
+- **哪些文件留在曲目同级**：只有**能匹配对应音频的同步歌词 `.lrc`** 会跟歌曲放在同一层，并统一改成与清洗/截断后音频完全一致的文件名基名。这样 Roon / Navidrome / 便携数播才能自动配对滚动歌词。
+- **哪些文件收进 `Booklet/`**：`.pdf` 电子内页、扫描图、抓轨 `.log`、非整轨独立 `.cue`、动态范围报告（如 `foo_dr.txt`）以及歌词 `.zip` 压缩包，全部归拢到专辑下的 `Booklet/` 子目录，保持曲目层清爽。
+- **为什么歌词 `.zip` 不自动解压**：压缩包可能含重复版本、非对应语言的歌词、子目录结构或非法文件名，甚至存在压缩炸弹或覆写风险；所以 `tidy` 会安全地原样放进 `Booklet/`，等你确认需要哪份 `.lrc` 时再人工挑选放回曲目同级（然后重跑 `gallery sync`）。
+- **封面策略（外置高清 + 内嵌瘦身）**：
+  - **外置 `cover.jpg`**：保留最高清的一张原图（多张去重按分辨率 → 字节数 → 名字）；如果缺外置封面，会自动从音频内嵌封面提取一张高清 `cover.jpg`。
+  - **内嵌封面**：只瘦身超过 `800px` 或渐进式的 JPEG 主图，保护数播与车机兼容性，同时不碰其余副图块和压缩音频流。
+- **无损音频绝不重编码**：FLAC 永远保持 FLAC，ALAC 永远保持 ALAC，落位前必须通过解码 PCM 哈希 100% 一致校验（FLAC 额外校验 `STREAMINFO` MD5 与 `flac -t`）。
+- **清单与审计**：每张整理完的专辑里会附一份 `tidy-manifest.json`，记录全部产物文件的 SHA-256、标签改动与豁免项，作为后续核验与中断恢复依据。
+
+---
+
+## 4. 审片速查表（遇到警告怎么办）
+
+在跑 `doctor` 或 `tidy plan` 时，看到这些编号不用慌，按下面对照拍板就行：
+
+| 规则编号 | 大白话含义 | 该怎么判断 / 怎么传参 |
+| --- | --- | --- |
+| `H-001` | 系统垃圾（`.DS_Store`、`._*`、`Thumbs.db`） | 自动忽略，不用管 |
+| `H-003` | 缺曲目总数或碟数标签（如只有 `1` 没有 `1/12`） | 自动补齐 |
+| `H-004` / `H-005` / `H-006` | 多张外置封面去重 / 缺外置封面自动提取 / 内嵌封面大于 800px 瘦身 | 自动处理（外置仍保留高清） |
+| `H-008` / `H-009` | `.lrc` 同级归位 / `.pdf` `.log` `.zip` 等进 `Booklet/` | 自动处理 |
+| `H-010` | FLAC 前置 ID3v2 或尾部平台水印（解码 PCM MD5 完全一致才黄灯） | 暂存副本自动无损清除；若变红灯 `H-101` 说明文件疑似损坏，不要强行入库 |
+| `H-011` | 已知垃圾标签（如平台下载声明、广告引流、空值占位） | 暂存副本自动清理并写入 manifest，核心版权标签与自定义标签受保护 |
+| `H-101` / `H-107` | **红灯**：音频损坏、假扩展名、解码失败、越界软链或重名冲突 | **必须停下排查源文件**，不能豁免 |
+| `H-103` | 缺关键元数据（专辑艺人、年份、曲名或曲目号） | 人工确认后传 `--album-artist "艺人名"`、`--year 2004`（实在查不到年份传 `--year-unknown`）、`--album "专辑名"` |
+| `H-105` | 整轨镜像（`APE/FLAC/WAV + CUE` 单一大文件） | **预期跳过**，暂留 `inbox/` 等后续 B5 无损拆轨再处理 |
+| `H-106` | 未知杂项文件（如 `foo_dr.txt`、`info.txt`）、孤立 `.lrc` 或嵌套子目录（如 `scans/`） | 若是资料想保留就加 `--orphan-policy booklet` 归入 `Booklet/`；不需要就加 `--orphan-policy skip`；遇到子目录先人工看里面是什么 |
+| `H-108` | 无损音质疑似异常（频谱一刀切、22kHz 以上无高频、伪 24-bit） | 仅提醒不阻断。模拟老录音重制（例如 1960 年代古典交响乐 24/96）高频自然偏少是正常的，确认可接受后在 `tidy plan` 加 `--allow-warn H-108`；若是明确 MP3 转假无损则建议重新找源 |
+| `H-109` | M4A/ALAC 里带 Apple 购买账号隐私原子（`apID` / `ownr` / `purd` / `xid `） | 不影响播放；如需从暂存副本去掉隐私原子，加 `--strip-privacy`（只报告原子名，绝不读取或打印你的账号内容） |
+
+例如，同时补专辑艺人、年份并把 `foo_dr.txt` 收进 `Booklet/`：
+
+```zsh
+"$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/她说 概念自选集" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --album-artist "林俊杰" --year 2010 --claim --kind digital --out /tmp/ml-plan.json
+```
+
+如果 `inbox/` 里某张专辑已经成功 `COMPLETED` 入库，以后再扫它时会自动通过 `album_fingerprint`（音频文件相对路径、大小和 SHA-256 指纹）识别跳过，不会重复复制；如果文件夹里增删改了任意音频字节，指纹变化后才会重新提示处理。
+
+---
+
+## 5. 古典专辑说明与日常排障
+
+### 为什么古典专辑刚 `tidy` 完先出现在「流行馆」？
+
+目前 `tidy` v1 只实现了流行（`pop`）归档模板，`gallery sync --link-works` 也会把尚未标记为古典的发行版先归为流行专辑展示。像「一张碟装了两部交响曲（贝多芬第五 + 肖斯塔科维奇第十）」这种古典唱片，涉及**作曲家 → 作品 → 录音 → 载体版本**四层结构，现阶段需要通过 YAML 种子命令显式登记进古典馆：
+
+```zsh
+"$ML_BIN" classical seed --data-dir "$ML_DATA" --file my-classical.yaml
+```
+
+先不加 `--apply` 做只读预览，确认无误再加上 `--apply` 写入（注意：如果同一张发行版已经被标成 `popular`，工具会拒绝静默改类，避免破坏双馆数据边界）。
+
+### 遇到问题去哪里看？
+
+- **服务端运行日志**：`$ML_DATA/logs/server.log`（JSON Lines 格式，自动按 `10 MiB × 5` 份轮转，只记录 4xx/5xx、超过 300ms 的慢请求和异常堆栈）。
+- **批量入库与清洗诊断报告**：`$ML_DATA/reports/`（每次 `tidy plan`、正式 `tidy apply`、`gallery sync`、`gallery enrich-batch`、`intake import` 自动生成的 `diagnostic_report/v1` JSON，里面直接列出缺封面、无曲目、处理失败项和建议重跑的 ID / 路径）。
+- **看当前账本和展厅覆盖率**：
+
+```zsh
+"$ML_BIN" stats --data-dir "$ML_DATA"
+"$ML_BIN" gallery status --db "$ML_DATA/ledger.db"
+"$ML_BIN" asset status --db "$ML_DATA/ledger.db"
+```
+
+- **给账本做一份随时可还原的备份**（默认写进 `$ML_DATA/backups/`）：
+
+```zsh
+"$ML_BIN" backup --data-dir "$ML_DATA"
+```

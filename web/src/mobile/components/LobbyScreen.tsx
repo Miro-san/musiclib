@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import { formatCatalogueCode } from "../navigation";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
+import { resolveDisplayName } from "../artistFallback";
 import {
   AudioStatusDot,
   formatAcquiredYM,
@@ -335,7 +336,9 @@ export function LobbyScreen({
                       )}
                     </div>
                     <div className="ml-recent-title ml-serif">{work.title}</div>
-                    <div className="ml-recent-sub">{work.composer_display_name}</div>
+                    <div className="ml-recent-sub">
+                      {resolveDisplayName(work.composer_display_name, work.composer_canonical_name, "作曲家")}
+                    </div>
                   </button>
                 );
               })}

@@ -11,6 +11,7 @@ import { ERA_LABELS, ROLE_LABELS } from "../palettes";
 import { formatCatalogueCode, getWindowedIndices } from "../navigation";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { ThemeToggleIcon } from "./shared";
+import { resolveDisplayName } from "../artistFallback";
 
 interface ClassicalHallScreenProps {
   theme: MobileTheme;
@@ -259,7 +260,10 @@ export function ClassicalHallScreen({
                                   {work.title}
                                 </div>
                                 <div style={{ fontSize: 13, color: "var(--text-2)" }}>
-                                  {[work.composer_display_name, work.composition_year_text]
+                                  {[
+                                    resolveDisplayName(work.composer_display_name, work.composer_canonical_name, "作曲家"),
+                                    work.composition_year_text,
+                                  ]
                                     .filter(Boolean)
                                     .join(" · ")}
                                 </div>
@@ -326,7 +330,7 @@ export function ClassicalHallScreen({
                         className="ml-artist-trigger ml-today-artist-line"
                         onClick={() => onOpenDetail("classical-composer", work.composer_artist_id)}
                       >
-                        <span>{work.composer_display_name}</span>
+                        <span>{resolveDisplayName(work.composer_display_name, work.composer_canonical_name, "作曲家")}</span>
                         <span style={{ opacity: 0.5 }}>›</span>
                       </button>
                       {identityLine && (
@@ -392,6 +396,7 @@ export function ClassicalHallScreen({
 
                 <div className="ml-pop-grid-2">
                   {filteredComposers.map((c) => {
+                    const composerName = resolveDisplayName(c.display_name, c.canonical_name, "作曲家");
                     const coverUrl = c.hero_image_url ?? composerCoverMap.get(c.artist_id) ?? null;
                     const eraText = c.era ? ERA_LABELS[c.era] ?? c.era : "古典";
                     return (
@@ -405,14 +410,14 @@ export function ClassicalHallScreen({
                           {coverUrl ? (
                             <img
                               src={toCoverThumbUrl(coverUrl, 300) ?? undefined}
-                              alt={c.display_name}
+                              alt={composerName}
                               loading="lazy"
                             />
                           ) : (
                             <div className="ml-vinyl-empty" style={{ padding: 12 }}>
                               <div className="ml-vinyl-empty-label">
                                 <div className="ml-serif" style={{ fontSize: 18, fontWeight: 700, color: "var(--text)" }}>
-                                  {c.display_name}
+                                  {composerName}
                                 </div>
                                 <div className="ml-mono" style={{ fontSize: 10, color: "var(--cl-accent)" }}>
                                   {eraText}
@@ -421,8 +426,10 @@ export function ClassicalHallScreen({
                             </div>
                           )}
                         </div>
-                        <div className="ml-pop-tile-title ml-serif">{c.display_name}</div>
-                        <div className="ml-pop-tile-sub">{c.canonical_name}</div>
+                        <div className="ml-pop-tile-title ml-serif">{composerName}</div>
+                        {c.canonical_name && c.canonical_name !== composerName && (
+                          <div className="ml-pop-tile-sub">{c.canonical_name}</div>
+                        )}
                         <div className="ml-pop-tile-meta" style={{ justifyContent: "space-between" }}>
                           <span>{eraText}</span>
                           <span>
@@ -550,7 +557,7 @@ export function ClassicalHallScreen({
                       >
                         <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
                           <div className="ml-serif" style={{ fontSize: 15.5, fontWeight: 700, color: "var(--text)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {w.composer_display_name} · {w.title}
+                            {resolveDisplayName(w.composer_display_name, w.composer_canonical_name, "作曲家")} · {w.title}
                           </div>
                           <span className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)", flexShrink: 0 }}>
                             {w.recording_count} 录音

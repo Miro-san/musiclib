@@ -16,6 +16,11 @@ import type {
 } from "../types";
 import { mobileApi } from "../api";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
+import {
+  formatPopArtistDetailSubtitle,
+  resolveDisplayName,
+  resolvePopArtistCoverUrl,
+} from "../artistFallback";
 import { formatCatalogueCode, stripMobileLrcTimestamps } from "../navigation";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import {
@@ -32,6 +37,7 @@ interface DetailLayerProps {
   galleryWritable: boolean;
   entry: NavEntry;
   stackDepth: number;
+  popAlbums?: ApiPopAlbum[];
   onPop: () => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string, currentScrollY?: number) => void;
@@ -118,6 +124,7 @@ export function DetailLayer({
   mode,
   galleryWritable,
   entry,
+  popAlbums,
   onPop,
   onClearAll,
   onPush,
@@ -267,6 +274,7 @@ export function DetailLayer({
           mode={mode}
           galleryWritable={galleryWritable}
           artistId={entry.id}
+          albums={popAlbums}
           scrollRef={scrollRef}
           onPop={onPop}
           onClearAll={onClearAll}
@@ -745,6 +753,7 @@ function PopArtistDetailView({
   mode,
   galleryWritable,
   artistId,
+  albums,
   scrollRef,
   onPop,
   onClearAll,
@@ -755,6 +764,7 @@ function PopArtistDetailView({
   mode: DataSourceMode;
   galleryWritable: boolean;
   artistId: string;
+  albums?: ApiPopAlbum[];
   scrollRef: React.RefObject<HTMLDivElement>;
   onPop: () => void;
   onClearAll: () => void;
@@ -862,7 +872,12 @@ function PopArtistDetailView({
           </div>
         )}
 
-        {artist && (
+        {artist && (() => {
+          const artistName = resolveDisplayName(artist.display_name, artist.canonical_name);
+          const artistCoverUrl = resolvePopArtistCoverUrl(artist, albums);
+          const isStudioComplete =
+            (artist.badges?.studio_total ?? 0) > 0 && Boolean(artist.badges?.studio_complete);
+          return (
           <>
             <div
               style={{
@@ -884,16 +899,16 @@ function PopArtistDetailView({
                   background: "var(--hero-grad)",
                 }}
               >
-                {artist.hero_image_url ? (
+                {artistCoverUrl ? (
                   <img
-                    src={toCoverThumbUrl(artist.hero_image_url, 300) ?? undefined}
-                    alt={artist.display_name}
+                    src={toCoverThumbUrl(artistCoverUrl, 300) ?? undefined}
+                    alt={artistName}
                     style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                   />
                 ) : (
                   <div className="ml-pop-cover-empty" style={{ padding: 6 }}>
                     <span className="ml-serif" style={{ fontSize: 18, fontWeight: 700, opacity: 0.78 }}>
-                      {artist.display_name.slice(0, 2)}
+                      {artistName.slice(0, 2)}
                     </span>
                   </div>
                 )}
@@ -903,15 +918,13 @@ function PopArtistDetailView({
                   className="ml-today-title-2"
                   style={{
                     fontSize: 21,
-                    color: artist.badges.studio_complete ? "var(--gold)" : undefined,
+                    color: isStudioComplete ? "var(--gold)" : undefined,
                   }}
                 >
-                  {artist.display_name}
+                  {artistName}
                 </div>
                 <div className="ml-mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 4 }}>
-                  已收 {artist.badges.studio_owned} /{" "}
-                  {artist.badges.studio_total || artist.badges.studio_owned} 张录音室专辑
-                  {artist.badges.studio_complete ? " · ◎ 全集已齐" : ""}
+                  {formatPopArtistDetailSubtitle(artist)}
                 </div>
               </div>
             </div>
@@ -1032,7 +1045,8 @@ function PopArtistDetailView({
               </>
             )}
           </>
-        )}
+          );
+        })()}
       </div>
 
       <DetailFloatingDock
@@ -1195,7 +1209,7 @@ function ClassicalWorkDetailView({
                 className="ml-detail-frozen-artist"
                 onClick={() => onPush("classical-composer", data.work.composer_artist_id)}
               >
-                {data.work.composer_display_name} ›
+                {resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家")} ›
               </button>
               <div className="ml-detail-frozen-id">
                 {[cat, data.work.composition_year_text, data.work.key_signature]
@@ -1375,7 +1389,7 @@ function ClassicalWorkDetailView({
         <BottomSheet onClose={() => setCompareOpen(false)} ariaLabel="听音指引对比">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div className="ml-serif" style={{ fontSize: 18, fontWeight: 680 }}>
-              {data.work.composer_display_name} · {data.work.title}
+              {resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家")} · {data.work.title}
             </div>
             <button type="button" className="ml-md-btn is-quiet" onClick={() => setCompareOpen(false)}>
               ✕
@@ -1449,7 +1463,11 @@ function ClassicalWorkDetailView({
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
             <div>
               <div className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)" }}>
-                {[data.work.composer_display_name, cat, activeReleaseCtx.rec.recording_year_start]
+                {[
+                  resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家"),
+                  cat,
+                  activeReleaseCtx.rec.recording_year_start,
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </div>
@@ -1621,10 +1639,19 @@ function ClassicalComposerDetailView({
               </span>
             </div>
             <div className="ml-serif" style={{ fontSize: 24, fontWeight: 700, color: "var(--text)" }}>
-              {data.composer.display_name}
+              {resolveDisplayName(data.composer.display_name, data.composer.canonical_name, "作曲家")}
             </div>
             <div style={{ fontSize: 13, color: "var(--text-2)", marginTop: 4 }}>
-              {data.composer.canonical_name} · {data.works.length} 作品
+              {[
+                data.composer.canonical_name &&
+                data.composer.canonical_name !==
+                  resolveDisplayName(data.composer.display_name, data.composer.canonical_name, "作曲家")
+                  ? data.composer.canonical_name
+                  : "",
+                `${data.works.length} 作品`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </div>
 
             <div className="ml-pop-grid-2" style={{ marginTop: 20 }}>

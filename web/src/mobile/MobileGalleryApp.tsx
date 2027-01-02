@@ -44,6 +44,7 @@ import {
   getAlbumPrimaryLabel,
 } from "./components/shared";
 import { formatCatalogueCode } from "./navigation";
+import { resolveDisplayName } from "./artistFallback";
 
 const THEME_STORAGE_KEY = "musiclib_mobile_v5_theme";
 
@@ -304,7 +305,7 @@ export default function MobileGalleryApp({
         hall: "classical",
         tag: "古典精选",
         title: topWork.title,
-        subtitle: topWork.composer_display_name,
+        subtitle: resolveDisplayName(topWork.composer_display_name, topWork.composer_canonical_name, "作曲家"),
         meta: cat || `${topWork.recording_count} 录音`,
         year: topWork.composition_year_text || undefined,
         label: cat || undefined,
@@ -551,6 +552,7 @@ export default function MobileGalleryApp({
             galleryWritable={Boolean(backendMeta?.gallery_writable)}
             entry={activeDetail}
             stackDepth={navState.stack.length}
+            popAlbums={popAlbums}
             onPop={handlePopDetail}
             onClearAll={handleClearDetail}
             onPush={handleOpenDetail}

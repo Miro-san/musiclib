@@ -21,6 +21,12 @@ import {
   getDecadePalette,
   POP_NEUTRAL_PALETTE,
 } from "../src/mobile/palettes.ts";
+import {
+  formatPopArtistCardCount,
+  formatPopArtistDetailSubtitle,
+  resolveDisplayName,
+  resolvePopArtistCoverUrl,
+} from "../src/mobile/artistFallback.ts";
 
 test("NavigationController enforces Pop-to-Existing cycle prevention and preserves scrollY", () => {
   let nav = createInitialNavState();
@@ -212,4 +218,73 @@ test("buildIntakeSearchParams enforces 3-way mutually exclusive backend search c
 test("stripMobileLrcTimestamps cleans synced LRC timestamps cleanly", () => {
   const raw = "[00:12.34]風が冷たくなって\n[00:16.50][00:17.00]冬の匂いがする";
   assert.equal(stripMobileLrcTimestamps(raw), "風が冷たくなって\n冬の匂いがする");
+});
+
+test("real-data artist fallbacks handle empty display_name, unmarked studio, and missing hero_image_url", () => {
+  // Display name fallback
+  assert.equal(resolveDisplayName("", "宋冬野"), "宋冬野");
+  assert.equal(resolveDisplayName("   ", "Linkin Park"), "Linkin Park");
+  assert.equal(resolveDisplayName("宋冬野 (Song Dongye)", "宋冬野"), "宋冬野 (Song Dongye)");
+  assert.equal(resolveDisplayName("", ""), "未知艺人");
+  assert.equal(resolveDisplayName("", "", "作曲家"), "作曲家");
+
+  // Unmarked studio (newly tidied album with studio_total === 0)
+  const freshArtist = {
+    artist_id: "art-song",
+    hero_image_url: "",
+    badges: { studio_owned: 0, studio_total: 0, studio_complete: false },
+    works: [
+      { owned: true, cover_url: "/api/v1/gallery/covers/cov-rethink" },
+    ],
+  };
+  assert.deepEqual(formatPopArtistCardCount(freshArtist), {
+    text: "1 专辑",
+    studioComplete: false,
+  });
+  assert.equal(formatPopArtistDetailSubtitle(freshArtist), "馆藏 1 张专辑");
+  assert.equal(resolvePopArtistCoverUrl(freshArtist), "/api/v1/gallery/covers/cov-rethink");
+
+  // Marked studio counts and complete badge
+  const studioArtist = {
+    artist_id: "art-lamp",
+    hero_image_url: "  ",
+    badges: { studio_owned: 1, studio_total: 7, studio_complete: false },
+    works: [{ owned: true, cover_url: "" }],
+  };
+  assert.deepEqual(formatPopArtistCardCount(studioArtist), {
+    text: "已收 1/7",
+    studioComplete: false,
+  });
+  assert.equal(formatPopArtistDetailSubtitle(studioArtist), "已收 1 / 7 张录音室专辑");
+  assert.equal(
+    resolvePopArtistCoverUrl(studioArtist, [
+      { primary_artist_id: "art-lamp", cover_url: "/api/v1/gallery/covers/cov-koibito" },
+    ]),
+    "/api/v1/gallery/covers/cov-koibito"
+  );
+
+  const completeArtist = {
+    artist_id: "art-complete",
+    hero_image_url: "/api/v1/gallery/artists/art-complete/hero",
+    badges: { studio_owned: 3, studio_total: 3, studio_complete: true },
+    works: [{ owned: true, cover_url: "/api/v1/gallery/covers/cov-other" }],
+  };
+  assert.deepEqual(formatPopArtistCardCount(completeArtist), {
+    text: "已收 3/3",
+    studioComplete: true,
+  });
+  assert.equal(
+    formatPopArtistDetailSubtitle(completeArtist),
+    "已收 3 / 3 张录音室专辑 · ◎ 全集已齐"
+  );
+  assert.equal(
+    resolvePopArtistCoverUrl(completeArtist),
+    "/api/v1/gallery/artists/art-complete/hero"
+  );
+
+  // Completely coverless artist returns null so UI shows monogram placeholder
+  assert.equal(
+    resolvePopArtistCoverUrl({ artist_id: "art-none", hero_image_url: "", works: [] }, []),
+    null
+  );
 });

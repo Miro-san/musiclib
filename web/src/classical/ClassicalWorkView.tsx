@@ -353,7 +353,12 @@ export function ClassicalWorkView({
                 className="ch-text-link"
                 onClick={() => onOpenComposer(work.composer_artist_id)}
               >
-                {work.composer_display_name} {work.composer_canonical_name}
+                {(() => {
+                  const disp = work.composer_display_name || work.composer_canonical_name || "作曲家";
+                  return work.composer_canonical_name && work.composer_canonical_name !== disp
+                    ? `${disp} ${work.composer_canonical_name}`
+                    : disp;
+                })()}
               </button>
               <span>·</span>
               <span>{formLabel}</span>
