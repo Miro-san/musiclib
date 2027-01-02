@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/storage"
 )
@@ -491,5 +495,194 @@ func TestCLIArtistProfileAndIntakeImportPostHook(t *testing.T) {
 	}
 	if apCleared.Profile.StudioTotalOverride != nil || apCleared.Profile.StudioTotalSource != "" || apCleared.Artist.Badges.StudioComplete {
 		t.Fatalf("clear studio total failed: %+v badges=%+v", apCleared.Profile, apCleared.Artist.Badges)
+	}
+}
+
+func makeDarkSleeveWithTinyYellowAccentPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if x >= w/2-2 && x < w/2+2 && y >= h/2-2 && y < h/2+2 {
+				img.Set(x, y, color.RGBA{R: 230, G: 194, B: 41, A: 255})
+			} else {
+				img.Set(x, y, color.RGBA{R: 16, G: 17, B: 19, A: 255})
+			}
+		}
+	}
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestPostIntakeWorkerHook2CoverCalibration(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "hook2.db")
+	cacheDir := filepath.Join(tmp, "cache")
+	coverDir := filepath.Join(tmp, "covers")
+
+	writeDB, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	writeDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = writeDB.Close() })
+	readDB, err := storage.OpenQueryOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenQueryOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = readDB.Close() })
+
+	ledger := NewLedgerService(writeDB)
+	gsWrite := storage.NewGalleryStore(writeDB)
+	art, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Die Toten Hosen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := ledger.CreateRelease(ctx, CreateReleaseRequest{
+		Input: core.CreateReleaseInput{
+			Title:   "In Aller Stille",
+			Artists: []core.CreateReleaseArtistInput{{ArtistID: art.Value.ID, Position: 1, Role: core.RoleMain, CreditedName: "Die Toten Hosen"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed old non-square Discogs cover with misleading muddy yellow dominant_rgb.
+	oldW, oldH := 600, 520
+	oldCov, _, err := gsWrite.UpsertCoverByTargetAndSHA256(ctx, storage.GalleryCoverRow{
+		ReleaseID:   rel.Value.ID,
+		RelPath:     "old/discogs.jpg",
+		MimeType:    "image/jpeg",
+		Width:       &oldW,
+		Height:      &oldH,
+		DominantRGB: "230,194,41",
+		SHA256:      "old-discogs-sha",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calibratedPNG := makeDarkSleeveWithTinyYellowAccentPNG(t, 600, 600)
+	var (
+		appleCountries []string
+		fetchedURLs    []string
+		mode           atomic.Int32 // 0=ok(de), 1=tribute-mismatch, 2=429
+	)
+	mockHTTP := &http.Client{
+		Transport: intakeRTFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Host {
+			case "mock.apple.local":
+				ct := r.URL.Query().Get("country")
+				appleCountries = append(appleCountries, ct)
+				switch mode.Load() {
+				case 2:
+					return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("429")), Request: r}, nil
+				case 1:
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body: io.NopCloser(strings.NewReader(`{
+							"resultCount": 1,
+							"results": [{"wrapperType":"collection","collectionId":999,"collectionName":"In Aller Stille (Tribute)","artistName":"Die Toten Hosen Tribute","trackCount":10,"artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Tribute/100x100bb.jpg"}]
+						}`)),
+						Request: r,
+					}, nil
+				default:
+					if ct == "de" {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body: io.NopCloser(strings.NewReader(`{
+								"resultCount": 1,
+								"results": [{"wrapperType":"collection","collectionId":8888,"collectionName":"In Aller Stille","artistName":"Die Toten Hosen","trackCount":13,"country":"DEU","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.png"}]
+							}`)),
+							Request: r,
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"resultCount": 0, "results": []}`)),
+						Request:    r,
+					}, nil
+				}
+			case "is1-ssl.mzstatic.com":
+				fetchedURLs = append(fetchedURLs, r.URL.String())
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"image/png"}},
+					Body:       io.NopCloser(bytes.NewReader(calibratedPNG)),
+					Request:    r,
+				}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+			}
+		}),
+	}
+
+	// Helper to run one calibration cycle with an isolated lookup cache so each
+	// sub-scenario exercises the real mock HTTP response mode instead of a prior
+	// cached storefront payload.
+	runCycle := func(t *testing.T, cacheSubdir string, m int32) (logOut string) {
+		t.Helper()
+		mode.Store(m)
+		appleCountries = nil
+		fetchedURLs = nil
+		var buf bytes.Buffer
+		lg := NewServerLogger(&buf, 300*time.Millisecond)
+		w := NewPostIntakeWorker(readDB, writeDB, PostIntakeWorkerOptions{
+			CacheDir:     filepath.Join(cacheDir, cacheSubdir),
+			CoverDir:     coverDir,
+			AppleBaseURL: "https://mock.apple.local",
+			MBBaseURL:    "https://mock.mb.local",
+			HTTPClient:   mockHTTP,
+			CoverFetcher: lookup.NewCoverFetcher(lookup.CoverFetchOptions{HTTPClient: mockHTTP}),
+			MinInterval:  -1,
+			RetryBase:    time.Millisecond,
+			Logger:       lg,
+		})
+		w.Start(ctx)
+		defer w.Stop()
+		w.Enqueue(PostIntakeJob{ReleaseID: rel.Value.ID, ArtistID: art.Value.ID, CoverSource: "discogs"})
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := w.WaitIdle(waitCtx); err != nil {
+			t.Fatalf("WaitIdle: %v", err)
+		}
+		return buf.String()
+	}
+
+	// 1. Tribute mismatch must NOT overwrite existing cover.
+	runCycle(t, "mismatch", 1)
+	covs, _ := storage.NewGalleryStore(readDB).ListCoversByRelease(ctx, rel.Value.ID)
+	if len(covs) != 1 || covs[0].ID != oldCov.ID {
+		t.Fatalf("tribute mismatch must preserve old cover, got %+v", covs)
+	}
+
+	// 2. HTTP 429 logs warning and degrades cleanly without failing worker.
+	logOut := runCycle(t, "ratelimit", 2)
+	if !strings.Contains(logOut, "post_intake_cover_calibrate") {
+		t.Fatalf("expected calibration warning in log on 429, got:\n%s", logOut)
+	}
+
+	// 3. Valid 'de' hit (after 'us' miss) upgrades to 1200x1200bb.png, replaces cover ID, and recomputes dark-sleeve dominant_rgb.
+	runCycle(t, "calibrated", 0)
+
+	if len(appleCountries) != 2 || appleCountries[0] != "us" || appleCountries[1] != "de" {
+		t.Fatalf("expected storefront fallback us -> de and early stop, got %v", appleCountries)
+	}
+	if len(fetchedURLs) == 0 || !strings.Contains(fetchedURLs[0], "1200x1200bb.png") {
+		t.Fatalf("expected upgraded 1200x1200bb.png fetch, got %v", fetchedURLs)
+	}
+	covs, err = storage.NewGalleryStore(readDB).ListCoversByRelease(ctx, rel.Value.ID)
+	if err != nil || len(covs) != 1 {
+		t.Fatalf("expected 1 replaced cover, got %+v err=%v", covs, err)
+	}
+	if covs[0].ID == oldCov.ID || covs[0].DominantRGB == "230,194,41" || covs[0].Width == nil || *covs[0].Width != 600 {
+		t.Fatalf("cover was not properly replaced/recomputed: %+v (old=%+v)", covs[0], oldCov)
 	}
 }

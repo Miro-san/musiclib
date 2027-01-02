@@ -1765,3 +1765,49 @@ func TestGalleryArtistDiscographyCacheAndOverridePrecedence(t *testing.T) {
 		t.Fatalf("clear studio total failed: prof=%+v err=%v", prof2e, err)
 	}
 }
+
+func TestGalleryReplaceReleaseCover(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openFixtureDB(t)
+	insertRelease(t, db, fixtureRelease1ID, "In Aller Stille", 2008)
+
+	store := NewGalleryStore(db)
+	wOld, hOld := 600, 520
+	oldCov, _, err := store.UpsertCoverByTargetAndSHA256(ctx, GalleryCoverRow{
+		ReleaseID:   fixtureRelease1ID,
+		RelPath:     "ab/old.jpg",
+		MimeType:    "image/jpeg",
+		Width:       &wOld,
+		Height:      &hOld,
+		DominantRGB: "230,194,41",
+		SHA256:      "oldsha",
+	})
+	if err != nil {
+		t.Fatalf("insert old cover: %v", err)
+	}
+
+	wNew, hNew := 1200, 1200
+	newCov, err := store.ReplaceReleaseCover(ctx, GalleryCoverRow{
+		ReleaseID:   fixtureRelease1ID,
+		RelPath:     "cd/new.jpg",
+		MimeType:    "image/jpeg",
+		Width:       &wNew,
+		Height:      &hNew,
+		DominantRGB: "16,17,19",
+		SHA256:      "newsha",
+	})
+	if err != nil {
+		t.Fatalf("ReplaceReleaseCover: %v", err)
+	}
+	if newCov.ID == oldCov.ID || newCov.SHA256 != "newsha" || newCov.DominantRGB != "16,17,19" {
+		t.Fatalf("unexpected replacement cover: %+v (old=%+v)", newCov, oldCov)
+	}
+
+	covers, err := store.ListCoversByRelease(ctx, fixtureRelease1ID)
+	if err != nil {
+		t.Fatalf("ListCoversByRelease: %v", err)
+	}
+	if len(covers) != 1 || covers[0].ID != newCov.ID || covers[0].Width == nil || *covers[0].Width != 1200 {
+		t.Fatalf("expected single replaced cover, got %+v", covers)
+	}
+}

@@ -190,3 +190,91 @@ func TestAppleClientOfflineAndExpiredCacheFailClosed(t *testing.T) {
 		t.Fatalf("expired cache offline err = %v, want ErrOfflineOrUnavailable", err)
 	}
 }
+
+func TestAppleClientStorefrontFallbackAndCache(t *testing.T) {
+	var called []string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		ct := r.URL.Query().Get("country")
+		called = append(called, ct)
+		if ct == "de" {
+			return fakeHTTPResponse(http.StatusOK, `{
+				"resultCount": 1,
+				"results": [{
+					"wrapperType": "collection",
+					"collectionId": 4242,
+					"collectionName": "In Aller Stille",
+					"artistName": "Die Toten Hosen",
+					"releaseDate": "2008-11-14T08:00:00Z",
+					"trackCount": 13,
+					"country": "DEU",
+					"artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg"
+				}]
+			}`), nil
+		}
+		return fakeHTTPResponse(http.StatusOK, `{"resultCount": 0, "results": []}`), nil
+	})
+
+	client, err := NewAppleClient(Options{
+		BaseURL:     "https://apple.test",
+		CacheDir:    t.TempDir(),
+		HTTPClient:  &http.Client{Transport: rt},
+		MinInterval: -1,
+		RetryBase:   -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Single storefront override via Query.Country.
+	singleRes, err := client.LookupAlbum(context.Background(), Query{
+		Album:   "In Aller Stille",
+		Artist:  "Die Toten Hosen",
+		Country: "de",
+	})
+	if err != nil || singleRes.Status != StatusUnique || singleRes.Best == nil || singleRes.Best.CollectionID != 4242 {
+		t.Fatalf("Query.Country lookup failed: res=%+v err=%v", singleRes, err)
+	}
+	if len(called) != 1 || called[0] != "de" {
+		t.Fatalf("expected single 'de' call, got %v", called)
+	}
+
+	// Fallback stops immediately at 'de' without querying 'jp' or 'gb', and hits cache for 'de'.
+	called = nil
+	res, err := client.LookupAlbumAcrossStorefronts(context.Background(), Query{
+		Album:  "In Aller Stille",
+		Artist: "Die Toten Hosen",
+	})
+	if err != nil || res.Status != StatusUnique || res.Best == nil || res.Best.ArtworkURL == "" {
+		t.Fatalf("LookupAlbumAcrossStorefronts failed: res=%+v err=%v", res, err)
+	}
+	if !res.FromCache {
+		t.Fatalf("expected 'de' storefront hit to reuse file cache")
+	}
+	if len(called) != 1 || called[0] != "us" {
+		t.Fatalf("expected only 'us' HTTP call before cached 'de' hit, got %v", called)
+	}
+
+	// SearchAlbumStorefront returns parsed candidates and reuses cache.
+	cands, fromCache, err := client.SearchAlbumStorefront(context.Background(), "In Aller Stille", "Die Toten Hosen", "DE")
+	if err != nil || !fromCache || len(cands) != 1 || cands[0].ArtworkURL == "" {
+		t.Fatalf("SearchAlbumStorefront failed: cands=%+v fromCache=%v err=%v", cands, fromCache, err)
+	}
+
+	// HTTP 429 fails closed with ErrOfflineOrUnavailable.
+	rlClient, err := NewAppleClient(Options{
+		BaseURL:  "https://apple.test",
+		CacheDir: t.TempDir(),
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return fakeHTTPResponse(http.StatusTooManyRequests, "limit"), nil
+		})},
+		MinInterval: -1,
+		RetryBase:   time.Millisecond,
+		MaxRetries:  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rlClient.SearchAlbumStorefront(context.Background(), "In Aller Stille", "Die Toten Hosen", "de"); !errors.Is(err, ErrOfflineOrUnavailable) {
+		t.Fatalf("expected ErrOfflineOrUnavailable on 429, got %v", err)
+	}
+}

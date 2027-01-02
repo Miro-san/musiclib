@@ -41,6 +41,7 @@ type Query struct {
 	Artist        string
 	TrackCount    int
 	ITunesAlbumID string
+	Country       string   // optional single storefront override when Countries is empty
 	Countries     []string // default: ["cn", "tw", "us"]
 }
 

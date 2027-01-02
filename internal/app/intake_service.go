@@ -873,6 +873,8 @@ func (s *IntakeService) Commit(ctx context.Context, item intake.IntakeItem) (Int
 			Repertoire:       out.Repertoire,
 			DiscogsReleaseID: clean.DiscogsReleaseID,
 			MBID:             clean.MBID,
+			CoverDir:         strings.TrimSpace(s.deps.CoverDir),
+			CoverSource:      out.CoverSource,
 			AlreadyEnriched:  out.EnrichedTracks > 0,
 		})
 	}
