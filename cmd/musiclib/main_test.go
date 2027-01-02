@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -42,5 +43,30 @@ func TestRunVersionJSON(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("version --json missing %s:\n%s", want, got)
 		}
+	}
+}
+
+func TestRunLeadingGlobalDataDirDispatch(t *testing.T) {
+	t.Setenv("MUSICLIB_DATA_DIR", "")
+	dataDir := filepath.Join(t.TempDir(), "global-data")
+
+	var out, errOut bytes.Buffer
+	if code := runWithIO([]string{"--data-dir", dataDir, "init", "--with-backup", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("leading --data-dir init failed: code=%d stderr=%s", code, errOut.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := runWithIO([]string{"--data-dir=" + dataDir, "stats", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("leading --data-dir= stats failed: code=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), `"total_items": 0`) {
+		t.Fatalf("unexpected stats output: %s", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := runWithIO([]string{"--data-dir", dataDir, "asset", "location", "list", "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("leading --data-dir asset location list failed: code=%d stderr=%s", code, errOut.String())
 	}
 }

@@ -54,3 +54,17 @@ MUSICLIB_TEST_ALBUM=$HOME/music-samples/songdongye-zaixiangxiang go test ./... -
 - 文件系统默认**大小写不敏感**（APFS），与 NAS 的 ext4/btrfs 不同；`localfs` 的归档冲突检查已按大小写不敏感比对，但涉及路径行为的改动仍需在 Linux 上复核。
 - `sha256sum` 在 macOS 上用 `shasum -a 256` 代替。
 - 工作区路径若含空格（例如 `Antigravity /`），shell 中请加引号。
+
+## 6. 独立数据目录（推荐）
+
+将运行态数据（账本、封面、查库缓存、备份、日志、诊断报告、WAL/指纹状态）迁出 Git 仓库，避免误提交或污染工作区：
+
+```bash
+export MUSICLIB_DATA_DIR="$HOME/MusicLibData"
+$TMPDIR/musiclib-build/musiclib init --data-dir "$MUSICLIB_DATA_DIR" --with-backup
+$TMPDIR/musiclib-build/musiclib serve --data-dir "$MUSICLIB_DATA_DIR" --addr 127.0.0.1:8080
+# 若只读挂载或无需文件日志，可显式关闭：
+$TMPDIR/musiclib-build/musiclib serve --data-dir "$MUSICLIB_DATA_DIR" --log-file off
+```
+
+目录约定与优先级细则见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)。

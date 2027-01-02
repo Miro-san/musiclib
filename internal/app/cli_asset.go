@@ -48,8 +48,9 @@ func runAssetLocation(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "add":
 		fs := newFlagSet("asset location add", stderr)
-		var dbPath, rootID, name, kind, mountHint, notes, idemKey string
+		var dataDir, dbPath, rootID, name, kind, mountHint, notes, idemKey string
 		var asJSON bool
+		fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 		fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 		fs.StringVar(&rootID, "root-id", "", "logical root identifier (e.g. nas-primary, cold-hdd-1)")
 		fs.StringVar(&name, "name", "", "human-readable storage location name")
@@ -63,6 +64,10 @@ func runAssetLocation(args []string, stdout, stderr io.Writer) int {
 				return ExitOK
 			}
 			return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+		}
+		dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+		if err != nil {
+			return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 		}
 		ctx := context.Background()
 		db, err := openExistingLedgerDB(ctx, dbPath)
@@ -91,8 +96,9 @@ func runAssetLocation(args []string, stdout, stderr io.Writer) int {
 
 	case "list":
 		fs := newFlagSet("asset location list", stderr)
-		var dbPath string
+		var dataDir, dbPath string
 		var asJSON bool
+		fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 		fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 		fs.BoolVar(&asJSON, "json", false, "output JSON")
 		if isHelp, err := parseFlags(fs, args[1:]); err != nil {
@@ -100,6 +106,10 @@ func runAssetLocation(args []string, stdout, stderr io.Writer) int {
 				return ExitOK
 			}
 			return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+		}
+		dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+		if err != nil {
+			return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 		}
 		ctx := context.Background()
 		db, err := openExistingLedgerDB(ctx, dbPath)
@@ -184,8 +194,9 @@ func scanAssetDirectoryReadOnly(albumDir string) ([]asset.AssetFile, error) {
 
 func runAssetRegister(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("asset register", stderr)
-	var dbPath, itemID, rootID, dirPath, relDir, provenance, role, manifestPath, notes, idemKey string
+	var dataDir, dbPath, itemID, rootID, dirPath, relDir, provenance, role, manifestPath, notes, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&itemID, "item", "", "existing collection_item ID to attach digital files to")
 	fs.StringVar(&rootID, "root-id", "", "registered storage location root_id")
@@ -202,6 +213,10 @@ func runAssetRegister(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	if strings.TrimSpace(dirPath) == "" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--dir is required", "", ExitUsage)
@@ -301,8 +316,9 @@ func runAssetRegister(args []string, stdout, stderr io.Writer) int {
 
 func runAssetBackupRegister(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("asset backup-register", stderr)
-	var dbPath, copyID, rootID, dirPath, relDir, idemKey string
+	var dataDir, dbPath, copyID, rootID, dirPath, relDir, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&copyID, "copy", "", "existing asset_digital_copies ID")
 	fs.StringVar(&rootID, "root-id", "", "registered backup storage location root_id")
@@ -315,6 +331,10 @@ func runAssetBackupRegister(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	if strings.TrimSpace(dirPath) == "" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--dir is required", "", ExitUsage)
@@ -409,8 +429,9 @@ func runAssetBackupRegister(args []string, stdout, stderr io.Writer) int {
 
 func runAssetVerify(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("asset verify", stderr)
-	var dbPath, fileSetID, rootDir, idemKey string
+	var dataDir, dbPath, fileSetID, rootDir, idemKey string
 	var decode, asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&fileSetID, "file-set", "", "asset_file_sets ID to verify")
 	fs.StringVar(&rootDir, "root-dir", "", "physical root directory corresponding to this file set's storage location")
@@ -422,6 +443,10 @@ func runAssetVerify(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	if strings.TrimSpace(rootDir) == "" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--root-dir is required", "", ExitUsage)
@@ -513,8 +538,9 @@ func runAssetVerify(args []string, stdout, stderr io.Writer) int {
 
 func runAssetStatus(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("asset status", stderr)
-	var dbPath, itemID string
+	var dataDir, dbPath, itemID string
 	var onlyUnbacked, asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&itemID, "item", "", "optional collection_item ID filter")
 	fs.BoolVar(&onlyUnbacked, "only-unbacked", false, "show only items not yet verified backed up")
@@ -524,6 +550,10 @@ func runAssetStatus(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)

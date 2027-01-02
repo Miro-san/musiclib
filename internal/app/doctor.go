@@ -54,6 +54,7 @@ var newLookupClient = func(cacheDir string) (albumLookupClient, error) {
 
 // DoctorOptions are the CLI flags for `musiclib doctor`.
 type DoctorOptions struct {
+	DataDir        string
 	Dir            string
 	RootID         string
 	JSON           bool
@@ -69,6 +70,7 @@ func parseDoctorFlags(args []string, stderr io.Writer) (DoctorOptions, error) {
 	var o DoctorOptions
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.StringVar(&o.DataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&o.Dir, "dir", "", "album or inbox directory to inspect (read-only)")
 	fs.StringVar(&o.RootID, "root-id", "inbox", "logical storage root identifier recorded in report")
 	fs.BoolVar(&o.JSON, "json", false, "emit doctor/v1 JSON only to stdout")
@@ -146,7 +148,11 @@ func RunDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if opts.Lookup {
-		lkClient, lerr := newLookupClient(opts.LookupCacheDir)
+		resolvedCacheDir, cerr := resolveLookupCacheDir(opts.LookupCacheDir, opts.DataDir)
+		if cerr != nil {
+			return writeCLIError(stderr, opts.JSON, "INVALID_INPUT", cerr.Error(), "", ExitUsage)
+		}
+		lkClient, lerr := newLookupClient(resolvedCacheDir)
 		if lerr != nil {
 			return writeCLIError(stderr, opts.JSON, "LOOKUP_INIT_FAILED", lerr.Error(), "检查 --lookup-cache-dir 或系统缓存目录权限", ExitRuntime)
 		}

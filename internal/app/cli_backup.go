@@ -33,23 +33,30 @@ func openLedgerDBForBackup(ctx context.Context, dbPath string) (*sql.DB, error) 
 	return storage.OpenForBackup(ctx, p)
 }
 
-// RunBackup implements `musiclib backup --db <path> [--out <backup.db>] [--json]`.
-// When --out is omitted it writes to <db dir>/backups/musiclib-v<ver>-<UTC>.db
+// RunBackup implements `musiclib backup [--data-dir <dir>] [--db <path>] [--out <backup.db>] [--json]`.
+// When --out is omitted it writes to <data-dir>/backups/musiclib-v<ver>-<UTC>.db
+// (when data-dir is configured) or <db dir>/backups/musiclib-v<ver>-<UTC>.db
 // (failing closed if backups/ does not exist; never overwrites).
 func RunBackup(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fs := newFlagSet("backup", stderr)
-	var dbPath, outPath string
+	var dataDir, dbPath, outPath string
 	var asJSON bool
-	fs.StringVar(&dbPath, "db", "", "existing ledger SQLite database path")
-	fs.StringVar(&outPath, "out", "", "new backup file path (defaults to <db dir>/backups/musiclib-v<N>-<UTC>.db)")
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fs.StringVar(&dbPath, "db", "", "existing ledger SQLite database path (defaults to <data-dir>/ledger.db)")
+	fs.StringVar(&outPath, "out", "", "new backup file path (defaults to <data-dir>/backups/ or <db dir>/backups/)")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib backup --db <库> [--out <新备份.db>] [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib backup [--data-dir <dir>] [--db <库>] [--out <新备份.db>] [--json]", ExitUsage)
 	}
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	dbPath = resolvedDB
 	ctx := context.Background()
 	db, err := openLedgerDBForBackup(ctx, dbPath)
 	if err != nil {
@@ -64,6 +71,9 @@ func RunBackup(args []string, stdout, stderr io.Writer) int {
 			return mapLedgerError(stderr, asJSON, err)
 		}
 		backupDir := storage.DefaultBackupDir(dbPath)
+		if hasDataDir {
+			backupDir = layout.Backups
+		}
 		info, err := os.Stat(backupDir)
 		if err != nil || !info.IsDir() {
 			return writeCLIError(stderr, asJSON, "BACKUP_DIR_MISSING",
@@ -105,26 +115,34 @@ func RunBackup(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunRestore implements `musiclib restore --backup <backup.db> --out <new-db> [--json]`.
+// RunRestore implements `musiclib restore [--data-dir <dir>] --backup <backup.db> [--out <new-db>] [--json]`.
 // Always restores to a brand-new path and verifies integrity, schema and contents.
 func RunRestore(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fs := newFlagSet("restore", stderr)
-	var backupPath, outPath string
+	var dataDir, backupPath, outPath string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&backupPath, "backup", "", "existing backup SQLite file")
-	fs.StringVar(&outPath, "out", "", "new destination database path (never overwrites)")
+	fs.StringVar(&outPath, "out", "", "new destination database path (defaults to <data-dir>/ledger.db; never overwrites)")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib restore --backup <备份.db> --out <新库.db> [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib restore [--data-dir <dir>] --backup <备份.db> [--out <新库.db>] [--json]", ExitUsage)
+	}
+	resolvedOut, _, hasDataDir, err := resolveDBPath(outPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	backupPath = strings.TrimSpace(backupPath)
 	outPath = strings.TrimSpace(outPath)
+	if outPath == "" && hasDataDir {
+		outPath = resolvedOut
+	}
 	if backupPath == "" || outPath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--backup and --out are required", "用法: musiclib restore --backup <备份.db> --out <新库.db> [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--backup and --out (or --data-dir) are required", "用法: musiclib restore [--data-dir <dir>] --backup <备份.db> [--out <新库.db>] [--json]", ExitUsage)
 	}
 
 	info, err := storage.Restore(context.Background(), backupPath, outPath, storage.SchemaVersionRange{

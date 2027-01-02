@@ -50,36 +50,48 @@ func parseFlags(fs *flag.FlagSet, args []string) (bool, error) {
 	return false, nil
 }
 
-// RunInit implements `musiclib init --db <path> [--with-backup] [--json]`.
+// RunInit implements `musiclib init [--data-dir <dir>] [--db <path>] [--with-backup] [--json]`.
 func RunInit(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fs := newFlagSet("init", stderr)
-	var dbPath string
+	var dataDir, dbPath string
 	var withBackup, asJSON bool
-	fs.StringVar(&dbPath, "db", "", "path to the SQLite ledger database (parent directory must exist)")
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR; creates 6 standard subdirectories)")
+	fs.StringVar(&dbPath, "db", "", "path to the SQLite ledger database (defaults to <data-dir>/ledger.db; parent directory must exist when --data-dir is omitted)")
 	fs.BoolVar(&withBackup, "with-backup", false, "create a verified pre-migration backup in <db dir>/backups/ (must exist)")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib init --db <路径> [--with-backup] [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib init [--data-dir <dir>] [--db <路径>] [--with-backup] [--json]", ExitUsage)
 	}
-	dbPath = strings.TrimSpace(dbPath)
+	explicitDB := strings.TrimSpace(dbPath)
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "用法: musiclib init [--data-dir <dir>] [--db <路径>] [--with-backup] [--json]", ExitUsage)
+	}
+	dbPath = resolvedDB
 	if dbPath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db is required", "用法: musiclib init --db <路径> [--with-backup] [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db or --data-dir is required", "用法: musiclib init [--data-dir <dir>] [--db <路径>] [--with-backup] [--json]", ExitUsage)
 	}
-	parent := filepath.Dir(dbPath)
-	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
-		return writeCLIError(stderr, asJSON, "PARENT_DIR_MISSING", fmt.Sprintf("父目录不存在或不是目录: %s", parent), "请先创建数据库所在目录", ExitRuntime)
+	if hasDataDir {
+		if err := scaffoldDataDir(layout); err != nil {
+			return writeCLIError(stderr, asJSON, "DATA_DIR_ERROR", err.Error(), "请确认 --data-dir 路径可写且未指向普通文件", ExitRuntime)
+		}
+	}
+	if explicitDB != "" || !hasDataDir {
+		parent := filepath.Dir(dbPath)
+		if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+			return writeCLIError(stderr, asJSON, "PARENT_DIR_MISSING", fmt.Sprintf("父目录不存在或不是目录: %s", parent), "请先创建数据库所在目录", ExitRuntime)
+		}
 	}
 	_, statErr := os.Stat(dbPath)
 	created := errors.Is(statErr, os.ErrNotExist)
 
 	ctx := context.Background()
 	var (
-		db  *sql.DB
-		err error
+		db *sql.DB
 	)
 	if withBackup {
 		db, err = storage.OpenWithBackup(ctx, dbPath)
@@ -137,8 +149,9 @@ func RunArtist(args []string, stdout, stderr io.Writer) int {
 
 func runArtistAdd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("artist add", stderr)
-	var dbPath, name, disamb, notes, idemKey string
+	var dataDir, dbPath, name, disamb, notes, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&name, "name", "", "artist canonical name")
 	fs.StringVar(&disamb, "disambiguation", "", "optional disambiguation note")
@@ -150,6 +163,10 @@ func runArtistAdd(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist add --db <库> --name <规范名> [--disambiguation <备注>] [--idempotency-key <key>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -184,10 +201,11 @@ func runArtistAdd(args []string, stdout, stderr io.Writer) int {
 
 func runArtistUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("artist update", stderr)
-	var dbPath, artistID, name, disamb, notes, idemKey string
+	var dataDir, dbPath, artistID, name, disamb, notes, idemKey string
 	var expectedVer int
 	var asJSON bool
 	setFlags := map[string]bool{}
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&artistID, "id", "", "artist ID")
 	fs.StringVar(&name, "name", "", "updated canonical name")
@@ -203,6 +221,10 @@ func runArtistUpdate(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist update --db <库> --id <ID> [--name <规范名>] [--disambiguation <备注>] [--notes <备注>] [--expected-version N] [--json]", ExitUsage)
 	}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
 
 	in := core.UpdateArtistInput{ArtistID: artistID}
 	if setFlags["expected-version"] {
@@ -243,8 +265,9 @@ func runArtistUpdate(args []string, stdout, stderr io.Writer) int {
 
 func runArtistAlias(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("artist alias", stderr)
-	var dbPath, artistID, alias, kind, locale, idemKey string
+	var dataDir, dbPath, artistID, alias, kind, locale, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&artistID, "artist", "", "artist ID")
 	fs.StringVar(&alias, "alias", "", "alias text")
@@ -257,6 +280,10 @@ func runArtistAlias(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist alias --db <库> --artist <ID> --alias <别名> [--kind <类型>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -288,8 +315,9 @@ func runArtistAlias(args []string, stdout, stderr io.Writer) int {
 
 func runArtistDisplayName(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("artist display-name", stderr)
-	var dbPath, artistID, value, reason, idemKey string
+	var dataDir, dbPath, artistID, value, reason, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&artistID, "artist", "", "artist ID")
 	fs.StringVar(&value, "value", "", "personal display name")
@@ -301,6 +329,10 @@ func runArtistDisplayName(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist display-name --db <库> --artist <ID> --value <显示名> [--reason <理由>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -331,8 +363,9 @@ func runArtistDisplayName(args []string, stdout, stderr io.Writer) int {
 
 func runArtistList(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("artist list", stderr)
-	var dbPath, query string
+	var dataDir, dbPath, query string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&query, "query", "", "exact canonical name or alias filter")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
@@ -341,6 +374,10 @@ func runArtistList(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib artist list --db <库> [--query <名称>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -397,9 +434,10 @@ func RunRelease(args []string, stdout, stderr io.Writer) int {
 
 func runReleaseAdd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("release add", stderr)
-	var dbPath, title, label, catalogNo, barcode, yearStr, yearPrec, dateText, country, format, notes string
+	var dataDir, dbPath, title, label, catalogNo, barcode, yearStr, yearPrec, dateText, country, format, notes string
 	var artistID, creditedName, role, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&title, "title", "", "release title")
 	fs.StringVar(&artistID, "artist", "", "optional main artist ID")
@@ -421,6 +459,10 @@ func runReleaseAdd(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release add --db <库> --title <标题> [--artist <ID>] [--year <年份>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	var yearPtr *int
 	if strings.TrimSpace(yearStr) != "" {
@@ -487,11 +529,12 @@ func runReleaseAdd(args []string, stdout, stderr io.Writer) int {
 
 func runReleaseUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("release update", stderr)
-	var dbPath, releaseID, title, label, catalogNo, barcode, yearStr, yearPrec, dateText, country, format, notes string
+	var dataDir, dbPath, releaseID, title, label, catalogNo, barcode, yearStr, yearPrec, dateText, country, format, notes string
 	var reason, decidedBy, idemKey string
 	var expectedVer int
 	var clearYear, asJSON bool
 	setFlags := map[string]bool{}
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&releaseID, "id", "", "release ID")
 	fs.StringVar(&title, "title", "", "updated release title")
@@ -517,6 +560,10 @@ func runReleaseUpdate(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release update --db <库> --id <ID> [--title <标题>] [--year <年份>] [--reason <理由>] [--expected-version N] [--json]", ExitUsage)
 	}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
 
 	in := core.UpdateReleaseInput{
 		ReleaseID: releaseID,
@@ -593,8 +640,9 @@ func runReleaseUpdate(args []string, stdout, stderr io.Writer) int {
 
 func runReleaseConfirm(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("release confirm", stderr)
-	var dbPath, releaseID, reason, evidence, decidedBy, idemKey string
+	var dataDir, dbPath, releaseID, reason, evidence, decidedBy, idemKey string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&releaseID, "release", "", "release ID to confirm")
 	fs.StringVar(&reason, "reason", "", "explicit confirmation reason")
@@ -607,6 +655,10 @@ func runReleaseConfirm(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release confirm --db <库> --release <ID> --reason <理由> --evidence <JSON对象> [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -639,8 +691,9 @@ func runReleaseConfirm(args []string, stdout, stderr io.Writer) int {
 
 func runReleaseList(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("release list", stderr)
-	var dbPath, title, artistID, barcode, catNo, status string
+	var dataDir, dbPath, title, artistID, barcode, catNo, status string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&title, "title", "", "exact title filter")
 	fs.StringVar(&artistID, "artist", "", "artist ID filter")
@@ -653,6 +706,10 @@ func runReleaseList(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release list --db <库> [--title <标题>] [--status <状态>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -693,8 +750,9 @@ func runReleaseList(args []string, stdout, stderr io.Writer) int {
 
 func runReleaseShow(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("release show", stderr)
-	var dbPath, id string
+	var dataDir, dbPath, id string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&id, "id", "", "release ID")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
@@ -703,6 +761,10 @@ func runReleaseShow(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib release show --db <库> --id <ID> [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -757,9 +819,10 @@ func RunCollection(args []string, stdout, stderr io.Writer) int {
 
 func runCollectionAdd(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection add", stderr)
-	var dbPath, releaseID, kind, channel, acquiredOn, priceStr, currency, condition, shelf, notes string
+	var dataDir, dbPath, releaseID, kind, channel, acquiredOn, priceStr, currency, condition, shelf, notes string
 	var reason, evidence, decidedBy, idemKey string
 	var anotherCopy, asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&releaseID, "release", "", "release ID")
 	fs.StringVar(&kind, "kind", "", "collection kind (physical|digital)")
@@ -781,6 +844,10 @@ func runCollectionAdd(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection add --db <库> --release <ID> --kind physical|digital [--another-copy] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	var pricePtr *int64
 	if strings.TrimSpace(priceStr) != "" {
@@ -836,10 +903,11 @@ func runCollectionAdd(args []string, stdout, stderr io.Writer) int {
 
 func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection update", stderr)
-	var dbPath, itemID, channel, acquiredOn, priceStr, currency, condition, shelf, notes, idemKey string
+	var dataDir, dbPath, itemID, channel, acquiredOn, priceStr, currency, condition, shelf, notes, idemKey string
 	var expectedVer int
 	var clearPrice, asJSON bool
 	setFlags := map[string]bool{}
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&itemID, "id", "", "collection item ID")
 	fs.IntVar(&expectedVer, "expected-version", 0, "optional optimistic lock version")
@@ -860,6 +928,10 @@ func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection update --db <库> --id <ID> [--shelf-location <位置>] [--notes <备注>] [--json]", ExitUsage)
 	}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
 
 	in := core.UpdateItemInput{ItemID: itemID, ClearPrice: clearPrice}
 	if setFlags["expected-version"] {
@@ -915,10 +987,11 @@ func runCollectionUpdate(args []string, stdout, stderr io.Writer) int {
 
 func runCollectionRevoke(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection revoke", stderr)
-	var dbPath, itemID, reason, evidence, decidedBy, idemKey string
+	var dataDir, dbPath, itemID, reason, evidence, decidedBy, idemKey string
 	var expectedVer int
 	var asJSON bool
 	setFlags := map[string]bool{}
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&itemID, "id", "", "collection item ID")
 	fs.StringVar(&reason, "reason", "", "explicit reason for revoking this collection item")
@@ -934,6 +1007,10 @@ func runCollectionRevoke(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection revoke --db <库> --id <ID> --reason <理由> [--expected-version N] [--json]", ExitUsage)
 	}
 	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
 
 	in := core.RevokeItemInput{
 		ItemID:       itemID,
@@ -970,9 +1047,10 @@ func runCollectionRevoke(args []string, stdout, stderr io.Writer) int {
 
 func runCollectionList(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection list", stderr)
-	var dbPath, kind, status, releaseID, releaseStatus, artistID, query, cursor string
+	var dataDir, dbPath, kind, status, releaseID, releaseStatus, artistID, query, cursor string
 	var limit int
 	var includeRevoked, asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&kind, "kind", "", "filter by kind (physical|digital)")
 	fs.StringVar(&status, "status", "", "filter by item status (active|revoked)")
@@ -989,6 +1067,10 @@ func runCollectionList(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection list --db <库> [--query <关键词>] [--artist <ID>] [--kind physical|digital] [--include-revoked] [--limit N] [--cursor C] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -1038,8 +1120,9 @@ func runCollectionList(args []string, stdout, stderr io.Writer) int {
 
 func runCollectionShow(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("collection show", stderr)
-	var dbPath, id string
+	var dataDir, dbPath, id string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.StringVar(&id, "id", "", "collection item ID")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
@@ -1048,6 +1131,10 @@ func runCollectionShow(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection show --db <库> --id <ID> [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)
@@ -1080,19 +1167,24 @@ func runCollectionShow(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunStats implements `musiclib stats --db <path> [--json]`.
+// RunStats implements `musiclib stats [--data-dir <dir>] [--db <path>] [--json]`.
 func RunStats(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fs := newFlagSet("stats", stderr)
-	var dbPath string
+	var dataDir, dbPath string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib stats --db <库> [--json]", ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib stats [--data-dir <dir>] [--db <库>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := openExistingLedgerDB(ctx, dbPath)

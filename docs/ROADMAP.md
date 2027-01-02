@@ -15,7 +15,7 @@ flowchart LR
   K --> B7["B7 播放器适配"]
 ```
 
-## 1. 当前状态（2027-01-02，基线 `main` `3e83684`）
+## 1. 当前状态（2027-01-02，基线 `main` `3ffecf0`）
 
 | 能力 | 状态 |
 | --- | --- |
@@ -42,7 +42,7 @@ flowchart LR
 | Milestone | MusicLib 后端 | Mobile V5.3（`web/src/mobile/`） | PC V4.x（`web/src/components/pc/`） | CrateScout（独立伴侣仓） |
 | --- | --- | --- | --- | --- |
 | **M1：Mobile V5.3 实仓闭环** | ✅ 已完成（`3e83684`）：补齐 4 项纯增量只读契约：`classical/works`、`classical/performers`（含详情与合集去重盒数）、FTS5 拉丁变音符折叠、`pop/albums` 可选分页/摘要与单张详情 | ✅ 已完成（`3e83684`）：独立 `/m` 模块（双馆大堂 + 流行 4 Tab + 古典 3 Tab + 5 详情层统一底栏 + FTS5 上滑搜索 + 窗口化渲染 + `/api/v1/intake/*` 入库入口） | 零改动（后端完全向后兼容） | **保持封箱只读**（commit `e9e807b`），已支持读 `catalog_snapshot/v1` 与导出 `intake_item/v1` NDJSON |
-| **M2：双端收口与真机/NAS 实测（当前）** | 按千张压测补齐封面缩略图 `?w=300` 等性能长尾 | iPhone 真机手势/PWA 安全区验收 + 1,000+ 唱片压测 | PC V4.x 收口、PC `⌘K` 全库 FTS5 检索与古典馆体验对齐 | 保持只读，验证实库快照导出 |
+| **M2：双端收口与真机/NAS 实测（当前）** | 路线 A 已完成（`3ffecf0`）：补齐封面 `?w=300/600` 内存 LRU 缩略图与 PC `⌘K` 全库 FTS5 + 古典实时搜索；路线 B（§5 运维、数据隔离与诊断）实施中（详见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)） | V5.3 体验打磨已合入 `3ffecf0`；iPhone 真机手势/PWA 安全区验收 + 1,000+ 唱片压测待执行 | PC `⌘K` 全库 FTS5 检索与古典实时接入已合入 `3ffecf0`；PC V4.x 收口待完成 | 保持只读，验证实库快照导出 |
 | **M3：CrateScout 解封联调** | 复用现有 `--enable-intake`（必要时补 CORS/局域网发现说明） | 详情/底栏「CrateScout」外链直达或同域跳转 | 按需展示入库来源证据 | 解封增加「AI 识碟 → 一键推送到局域网 MusicLib `/api/v1/intake/preview`」闭环 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
@@ -97,12 +97,24 @@ flowchart LR
 
 ## 5. 运维、数据隔离与诊断（Ops, Data Isolation & Diagnostics）
 
-> 规划状态：**⏳ 待下一轮路线 B 落地**（不阻塞 M2 路线 A 功能收口，亦不改动 Core 内核表与不变量）。
+> 规划状态：**✅ 已在分支 `feat/m2-ops-data-isolation-diagnostics` 实现（待合并）**（零新增第三方依赖、零改动 `internal/core` 与数据库 schema；完整契约见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)）。
 
-1. **独立数据目录**：将 `ledger.db`、`covers/`、`backups/`、`logs/` 迁出 Git 仓库至独立外部目录（如 `~/MusicLibData/`），避免运行态数据污染代码仓或误提交。
-2. **后端结构化错误日志**：`musiclib serve` 将 4xx/5xx、慢查询、panic 堆栈以结构化格式写入轮转文件 `logs/server.log`，便于 NAS 无人值守排障。
-3. **前端 `ErrorBoundary`**：捕获渲染崩溃并展示友好诊断卡 + 一键复制错误详情，杜绝白屏。
-4. **批量入库与清洗诊断报告**：输出缺失封面、未匹配条码/目录号、重复冲突、低置信度元数据清单，支持仅重跑失败项。
+1. **统一独立数据目录解析（`--data-dir` / `MUSICLIB_DATA_DIR`）**：
+   - 固定约定布局：`<data-dir>/ledger.db`、`covers/`、`cache/`、`backups/`、`logs/`、`reports/`、`state/`（归档曲库 `library/` 与 `staging/` 保持独立参数，不强绑在 `data-dir` 内）。
+   - 优先级：显式参数 > `--data-dir`（支持前置全局与子命令内双写法）> `MUSICLIB_DATA_DIR`；lookup 缓存优先级为显式 `--cache-dir`/`--lookup-cache-dir` > `--data-dir` > `MUSICLIB_LOOKUP_CACHE_DIR` > `MUSICLIB_DATA_DIR` > 系统默认缓存目录。
+   - 覆盖 `init` / `serve` / `doctor` / `tidy` / `gallery` / `intake` / `backup` / `restore` / `export-catalog` / `stats` / `artist` / `release` / `collection` / `asset` / `classical`；未传 `--data-dir` 且未设环境变量时行为与 `3ffecf0` 完全一致；`export-catalog` 与旧 `plan`/`apply` 保持原默认语义。
+   - `init --data-dir <dir>` 自动创建 `<data-dir>` 与 6 个约定子目录；不传 `--data-dir` 严格保持原 fail-closed 行为。
+2. **后端结构化轮转错误日志（`logs/server.log`）**：
+   - `musiclib serve` 新增 `--log-file <path|off>`（配置 `data-dir` 时默认 `<data-dir>/logs/server.log`，只读模式同样允许写日志，DB/曲库/封面仍保持只读）；纯 Go 标准库按体积轮转（单文件 10 MiB，保留最近 5 份）。
+   - 目标日志目录/文件不可写时启动 fail-fast 并提示可使用 `--log-file off` 显式关闭。
+   - JSON Lines 记录 4xx/5xx、慢请求（默认 > 300ms）及全局 `recover()` panic 堆栈；客户端 `context.Canceled` 不记为 500。
+3. **顺手修复 `thumb_cache.go` singleflight 取消连带**：
+   - 计算协程与首个请求 `r.Context()` 解耦，增加 `recover()` 防死锁；缩略图及通用错误出口识别 `context.Canceled` 不误写 `500 INTERNAL_ERROR`。
+4. **前端全局 + 分区 `ErrorBoundary`（PC & Mobile 共用）**：
+   - 捕获 React 渲染崩溃杜绝白屏，展示中文诊断卡片（路由、错误信息、组件堆栈摘要、版本/时间）与「一键复制错误详情」「返回首页 / 刷新」按钮，零新增依赖并附单测。
+5. **批量入库与清洗诊断报告（`reports/`）**：
+   - `tidy plan`、`tidy apply`、`gallery sync`、`gallery enrich-batch`、`intake import` 新增 `--report-out <path>`（配置 `data-dir` 时默认自动写入 `<data-dir>/reports/<cmd>-<timestamp>.json`）；`gallery sync --dry-run`、`gallery enrich-batch --dry-run` 与 `tidy apply` dry-run/reject/cancel 严守零落盘，仅显式传 `--report-out` 时才写入。
+   - 统一输出 `diagnostic_report/v1` 异常清单（缺封面、无曲目、未匹配条码/目录号、重复冲突、低置信度元数据、处理失败项），保留 `release_id` / 源路径与续跑提示；`tidy apply` 配置 `data-dir` 且省略 `--wal` 时默认落 `<data-dir>/state/tidy-wal-<short>.jsonl`，失败早退时错误输出携带解析后的 WAL 路径。
 
 ## 6. 工作方式
 

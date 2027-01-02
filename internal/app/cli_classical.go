@@ -61,13 +61,14 @@ type classicalSeedPlan struct {
 
 func runClassicalSeed(args []string, stdout, stderr io.Writer) int {
 	fsFlags := newFlagSet("classical seed", stderr)
-	var dbPath, filePath string
+	var dataDir, dbPath, filePath string
 	var applyChanges, asJSON bool
-	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (defaults to <data-dir>/ledger.db)")
 	fsFlags.StringVar(&filePath, "file", "", "path to Classical Hall seed YAML file")
 	fsFlags.BoolVar(&applyChanges, "apply", false, "write changes to gallery_* tables (default is read-only dry-run)")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib classical seed --db <db> --file <path> [--apply] [--json]"
+	const usage = "用法: musiclib classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -75,10 +76,14 @@ func runClassicalSeed(args []string, stdout, stderr io.Writer) int {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
 
-	dbPath = strings.TrimSpace(dbPath)
+	resolvedDB, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
 	filePath = strings.TrimSpace(filePath)
 	if dbPath == "" || filePath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db and --file are required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db (or --data-dir) and --file are required", usage, ExitUsage)
 	}
 
 	data, err := readFileWithLimit(filePath, maxClassicalSeedFileBytes)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiMeta, DataSourceMode } from "../../types/collection";
+import { ErrorBoundary } from "../ErrorBoundary.tsx";
 import "../../styles/pc-tokens.css";
 import "../../styles/pc-gallery.css";
 import "../../styles/classical-hall.css";
@@ -1172,99 +1173,133 @@ export default function PcGalleryApp({
         />
       }
       classicalStage={
-        <ClassicalHallApp
-          route={history.route}
-          dataSource={classicalDataSource}
-          mode={dataSource}
-          onOpenComposer={handleClassicalOpenComposer}
-          onOpenWork={handleClassicalOpenWork}
-        />
+        <ErrorBoundary
+          scope="section"
+          scopeLabel="PC 古典馆"
+          appVersion={backendMeta?.version ?? "dev"}
+          resetKey={`${history.hall}:${history.route.type}`}
+          homeHref="/pc"
+        >
+          <ClassicalHallApp
+            route={history.route}
+            dataSource={classicalDataSource}
+            mode={dataSource}
+            onOpenComposer={handleClassicalOpenComposer}
+            onOpenWork={handleClassicalOpenWork}
+          />
+        </ErrorBoundary>
       }
       globalOverlays={
-        <PcCmdkPalette
-          open={ready && cmdkOpen}
-          hall={history.hall}
-          dataSource={dataSource}
-          albums={albums}
-          recentAlbumIds={recentAlbumIds}
-          filters={filters}
-          registry={cmdkRegistry}
-          classical={classicalCmdkContext}
-          onClose={() => setCmdkOpen(false)}
-          onOpenAlbum={handleCmdkOpenAlbum}
-          onOpenCopy={handleCmdkOpenCopy}
-          onOpenArtist={handleCmdkOpenArtist}
-          onApplyScopeFilters={handleCmdkApplyScopeFilters}
-          onToggleMedia={handleToggleMedia}
-          onClearDecade={() => handleSelectDecade(null)}
-          onClearFilters={handleClearFilters}
-        />
+        <ErrorBoundary
+          scope="overlay"
+          scopeLabel="命令面板 ⌘K"
+          appVersion={backendMeta?.version ?? "dev"}
+          resetKey={cmdkOpen ? "open" : "closed"}
+          homeHref="/pc"
+          onReset={() => setCmdkOpen(false)}
+        >
+          <PcCmdkPalette
+            open={ready && cmdkOpen}
+            hall={history.hall}
+            dataSource={dataSource}
+            albums={albums}
+            recentAlbumIds={recentAlbumIds}
+            filters={filters}
+            registry={cmdkRegistry}
+            classical={classicalCmdkContext}
+            onClose={() => setCmdkOpen(false)}
+            onOpenAlbum={handleCmdkOpenAlbum}
+            onOpenCopy={handleCmdkOpenCopy}
+            onOpenArtist={handleCmdkOpenArtist}
+            onApplyScopeFilters={handleCmdkApplyScopeFilters}
+            onToggleMedia={handleToggleMedia}
+            onClearDecade={() => handleSelectDecade(null)}
+            onClearFilters={handleClearFilters}
+          />
+        </ErrorBoundary>
       }
     >
-      {loading ? (
-        <p className="pc-meta-mono" aria-live="polite">
-          正在载入唱片馆…
-        </p>
-      ) : error !== null ? (
-        <div role="alert">
-          <p>唱片馆加载失败，请重新连接。</p>
-          <p className="pc-meta-mono">{error}</p>
-          <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
-            重新连接
-          </button>
-        </div>
-      ) : currentRoute.type === "artist" || currentRoute.type === "label" ? (
-        <EntityRowView
-          allAlbums={albums}
-          route={currentRoute}
-          activeFlightAlbumId={entityFlightAlbumId}
-          onOpenDetail={handleOpenDetailFromEntity}
-          onOpenEntity={handleOpenEntityFromEntity}
-        />
-      ) : currentRoute.type === "detail" && isCompactViewport ? (
-        <RecordDetailView
-          album={activeDetailAlbum}
-          dataSource={dataSource}
-          highlightCopyId={currentRoute.highlightCopyId}
-          revealRipCopyId={currentRoute.revealRipCopyId}
-          revealRipNonce={revealRipNonce}
-          onOpenArtist={handleOpenArtistFromDetail}
-          onOpenLabel={handleOpenLabelFromDetail}
-        />
-      ) : (
-        <RecordWallView
-          booth={boothNode}
-          visibleAlbums={visibleAlbums}
-          hasActiveFilters={hasActiveScopeFilters(filters)}
-          sort={sort}
-          selectedAlbumId={selectedAlbumId}
-          isCompactViewport={isCompactViewport}
-          overlayOpen={activeOverlayAlbum !== null}
-          flipSnapshotRef={flipSnapshotRef}
-          onSelectAlbum={handleSelectAlbumFromWall}
-          onOpenOverlay={handleOpenDetailOverlay}
-          onOpenDetail={handleOpenDetailFromWall}
-          onOpenArtist={handleOpenArtistFromWall}
-          onClearFilters={handleClearFilters}
-        />
-      )}
+      <ErrorBoundary
+        scope="section"
+        scopeLabel="PC 唱片馆主舞台"
+        appVersion={backendMeta?.version ?? "dev"}
+        resetKey={`${history.hall}:${currentRoute.type}`}
+        homeHref="/pc"
+      >
+        {loading ? (
+          <p className="pc-meta-mono" aria-live="polite">
+            正在载入唱片馆…
+          </p>
+        ) : error !== null ? (
+          <div role="alert">
+            <p>唱片馆加载失败，请重新连接。</p>
+            <p className="pc-meta-mono">{error}</p>
+            <button type="button" className="pc-btn-secondary" onClick={() => window.location.reload()}>
+              重新连接
+            </button>
+          </div>
+        ) : currentRoute.type === "artist" || currentRoute.type === "label" ? (
+          <EntityRowView
+            allAlbums={albums}
+            route={currentRoute}
+            activeFlightAlbumId={entityFlightAlbumId}
+            onOpenDetail={handleOpenDetailFromEntity}
+            onOpenEntity={handleOpenEntityFromEntity}
+          />
+        ) : currentRoute.type === "detail" && isCompactViewport ? (
+          <RecordDetailView
+            album={activeDetailAlbum}
+            dataSource={dataSource}
+            highlightCopyId={currentRoute.highlightCopyId}
+            revealRipCopyId={currentRoute.revealRipCopyId}
+            revealRipNonce={revealRipNonce}
+            onOpenArtist={handleOpenArtistFromDetail}
+            onOpenLabel={handleOpenLabelFromDetail}
+          />
+        ) : (
+          <RecordWallView
+            booth={boothNode}
+            visibleAlbums={visibleAlbums}
+            hasActiveFilters={hasActiveScopeFilters(filters)}
+            sort={sort}
+            selectedAlbumId={selectedAlbumId}
+            isCompactViewport={isCompactViewport}
+            overlayOpen={activeOverlayAlbum !== null}
+            flipSnapshotRef={flipSnapshotRef}
+            onSelectAlbum={handleSelectAlbumFromWall}
+            onOpenOverlay={handleOpenDetailOverlay}
+            onOpenDetail={handleOpenDetailFromWall}
+            onOpenArtist={handleOpenArtistFromWall}
+            onClearFilters={handleClearFilters}
+          />
+        )}
+      </ErrorBoundary>
 
       <SharedCoverFlight
         flight={activeFlight}
         onComplete={handleFlightComplete}
       />
 
-      <RecordDetailOverlay
-        album={activeOverlayAlbum}
-        dataSource={dataSource}
-        highlightCopyId={detailOverlay?.highlightCopyId}
-        revealRipCopyId={detailOverlay?.revealRipCopyId}
-        revealRipNonce={detailOverlay?.revealRipNonce ?? revealRipNonce}
-        cmdkOpen={ready && cmdkOpen}
-        onClose={handleCloseDetailOverlay}
-        onOpenArtist={handleOpenArtistFromDetail}
-        onOpenLabel={handleOpenLabelFromDetail}
-      />
+      <ErrorBoundary
+        scope="overlay"
+        scopeLabel="唱片详情覆层"
+        appVersion={backendMeta?.version ?? "dev"}
+        resetKey={detailOverlay?.albumId ?? "closed"}
+        homeHref="/pc"
+        onReset={handleCloseDetailOverlay}
+      >
+        <RecordDetailOverlay
+          album={activeOverlayAlbum}
+          dataSource={dataSource}
+          highlightCopyId={detailOverlay?.highlightCopyId}
+          revealRipCopyId={detailOverlay?.revealRipCopyId}
+          revealRipNonce={detailOverlay?.revealRipNonce ?? revealRipNonce}
+          cmdkOpen={ready && cmdkOpen}
+          onClose={handleCloseDetailOverlay}
+          onOpenArtist={handleOpenArtistFromDetail}
+          onOpenLabel={handleOpenLabelFromDetail}
+        />
+      </ErrorBoundary>
     </GalleryShell>
   );
 }

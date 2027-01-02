@@ -150,19 +150,21 @@ func appendWAL(walPath string, entry tidy.WALEntry) error {
 
 func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy plan", stderr)
-	var dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath string
+	var dataDir, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
 	var year int
 	var yearUnknown, acceptLookup, doLookup, stripPrivacy, claim, asJSON, skipQuality bool
 	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, reason, decidedBy string
 
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dir, "dir", "", "source album or inbox directory (read-only)")
 	fs.StringVar(&rootID, "root-id", "inbox", "logical source root identifier")
 	fs.StringVar(&archiveRoot, "archive-root", "", "existing target archive root directory (never auto-created)")
 	fs.StringVar(&archiveRootID, "archive-root-id", "library", "logical target archive root identifier")
 	fs.StringVar(&stagingRoot, "staging-root", "", "optional staging root (must be same volume and disjoint from archive-root)")
-	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path")
+	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path (defaults to <data-dir>/state/processed-fingerprints.jsonl)")
 	fs.BoolVar(&doLookup, "lookup", false, "query Apple Music/iTunes (+ MusicBrainz fallback) read-only (fails closed if offline)")
 	fs.StringVar(&lookupCacheDir, "lookup-cache-dir", "", "standalone lookup cache directory")
+	fs.StringVar(&reportOut, "report-out", "", "optional diagnostic_report/v1 JSON path (defaults to <data-dir>/reports/tidy-plan-<ts>.json)")
 	fs.IntVar(&year, "year", 0, "explicit release year override")
 	fs.BoolVar(&yearUnknown, "year-unknown", false, "explicitly omit unknown year from directory name")
 	fs.StringVar(&albumArtist, "album-artist", "", "explicit album artist override")
@@ -185,6 +187,22 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	layout, hasDataDir, err := resolveDataDir(dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	if strings.TrimSpace(processedIdx) == "" && hasDataDir {
+		processedIdx = layout.ProcessedIndex
+	}
+	resolvedLookupCache, err := resolveLookupCacheDir(lookupCacheDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	lookupCacheDir = resolvedLookupCache
+	reportPath, reportEnsureDir, err := resolveReportOutPath(reportOut, layout, hasDataDir, true, "tidy-plan", time.Now())
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	if strings.TrimSpace(dir) == "" || strings.TrimSpace(archiveRoot) == "" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--dir and --archive-root are required", "", ExitUsage)
@@ -369,10 +387,22 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var diagReport *DiagnosticReport
+	if reportPath != "" {
+		dr := buildTidyPlanDiagnosticReport(plan, time.Now())
+		if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil {
+			return writeCLIError(stderr, asJSON, "REPORT_WRITE_FAILED", werr.Error(), "检查 --report-out 路径及目录权限", ExitRuntime)
+		}
+		diagReport = &dr
+	}
+
 	if asJSON {
 		_ = writeJSON(stdout, plan)
 	} else {
 		fmt.Fprint(stdout, RenderTidyPlanSummary(plan))
+		if diagReport != nil {
+			fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, diagReport.Summary.IssueCount)
+		}
 	}
 	if plan.Status == tidy.PlanStatusBlocked {
 		return ExitNeedsReview
@@ -380,10 +410,88 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
+func buildTidyPlanDiagnosticReport(plan tidy.TidyPlan, now time.Time) DiagnosticReport {
+	issues := make([]DiagnosticIssue, 0)
+	for _, ap := range plan.Albums {
+		src := ap.SourceAbsDir
+		if src == "" {
+			src = ap.SourceRelPath
+		}
+		if ap.Cover.Action == "none" {
+			issues = append(issues, DiagnosticIssue{
+				Category:         DiagMissingCover,
+				Severity:         "warn",
+				SourcePath:       src,
+				Artist:           ap.AlbumArtist,
+				Title:            ap.AlbumTitle,
+				AlbumFingerprint: ap.AlbumFingerprint,
+				Code:             "MISSING_COVER",
+				Message:          "未找到可用外置或内嵌封面",
+			})
+		}
+		if len(ap.Tracks) == 0 {
+			issues = append(issues, DiagnosticIssue{
+				Category:         DiagNoTracks,
+				Severity:         "warn",
+				SourcePath:       src,
+				Artist:           ap.AlbumArtist,
+				Title:            ap.AlbumTitle,
+				AlbumFingerprint: ap.AlbumFingerprint,
+				Code:             "NO_TRACKS",
+				Message:          "提案未包含任何音频曲目",
+			})
+		}
+		if ap.Status == tidy.AlbumStatusAlreadyProcessed {
+			issues = append(issues, DiagnosticIssue{
+				Category:         DiagDuplicateConflict,
+				Severity:         "warn",
+				SourcePath:       src,
+				Artist:           ap.AlbumArtist,
+				Title:            ap.AlbumTitle,
+				AlbumFingerprint: ap.AlbumFingerprint,
+				Code:             "ALREADY_PROCESSED",
+				Message:          "该专辑指纹已记录处理过，避免重复入库/归档",
+			})
+		}
+		for _, pd := range ap.PendingDecisions {
+			issues = append(issues, DiagnosticIssue{
+				Category:         DiagLowConfidenceMetadata,
+				Severity:         "warn",
+				SourcePath:       src,
+				Artist:           ap.AlbumArtist,
+				Title:            ap.AlbumTitle,
+				AlbumFingerprint: ap.AlbumFingerprint,
+				Code:             "PENDING_DECISION",
+				Message:          pd,
+				RetryHint:        fmt.Sprintf("核对后定向重跑: musiclib tidy plan --dir %s", ShellQuote(src)),
+			})
+		}
+		for _, bl := range ap.Blockers {
+			cat := DiagProcessingFailure
+			if strings.Contains(bl, "已存在") || strings.Contains(bl, "冲突") {
+				cat = DiagDuplicateConflict
+			}
+			issues = append(issues, DiagnosticIssue{
+				Category:         cat,
+				Severity:         "error",
+				SourcePath:       src,
+				Artist:           ap.AlbumArtist,
+				Title:            ap.AlbumTitle,
+				AlbumFingerprint: ap.AlbumFingerprint,
+				Code:             "PLAN_BLOCKED",
+				Message:          bl,
+				RetryHint:        fmt.Sprintf("修复阻断项后重跑: musiclib tidy plan --dir %s", ShellQuote(src)),
+			})
+		}
+	}
+	return newDiagnosticReport("tidy plan", true, len(plan.Albums), issues, now)
+}
+
 func runTidyApply(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy apply", stderr)
-	var planPath, confirmHash, stagingRoot, dbPath, walPath, processedIdx string
+	var dataDir, planPath, confirmHash, stagingRoot, dbPath, walPath, processedIdx, reportOut string
 	var approve, reject, cancel, asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&planPath, "plan", "", "tidy_plan/v1 JSON file")
 	fs.BoolVar(&approve, "approve", false, "execute the approved plan (requires --confirm-hash)")
 	fs.StringVar(&confirmHash, "confirm-hash", "", "request_hash reviewed by owner")
@@ -391,8 +499,9 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&cancel, "cancel", false, "cancel the plan (zero writes)")
 	fs.StringVar(&stagingRoot, "staging-root", "", "staging directory override (same volume as archive-root)")
 	fs.StringVar(&dbPath, "db", "", "optional SQLite ledger database for claim/asset registration")
-	fs.StringVar(&walPath, "wal", "", "optional two-phase WAL JSONL path")
-	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path")
+	fs.StringVar(&walPath, "wal", "", "optional two-phase WAL JSONL path (defaults to <data-dir>/state/tidy-wal-<short>.jsonl when data-dir is set)")
+	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path (defaults to <data-dir>/state/processed-fingerprints.jsonl)")
+	fs.StringVar(&reportOut, "report-out", "", "optional diagnostic_report/v1 JSON path (defaults to <data-dir>/reports/tidy-apply-<ts>.json when --approve)")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
@@ -412,6 +521,20 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 	if actions > 1 {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--approve, --reject and --cancel are mutually exclusive", "", ExitUsage)
 	}
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	dbPath = resolvedDB
+	processedFromDataDir := false
+	if strings.TrimSpace(processedIdx) == "" && hasDataDir {
+		processedIdx = layout.ProcessedIndex
+		processedFromDataDir = true
+	}
+	reportPath, reportEnsureDir, err := resolveReportOutPath(reportOut, layout, hasDataDir, approve, "tidy-apply", time.Now())
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
 
 	raw, err := os.ReadFile(planPath)
 	if err != nil {
@@ -426,6 +549,9 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if reject || cancel {
+		if strings.TrimSpace(reportOut) != "" && reportPath != "" {
+			_ = writeDiagnosticReportAtomic(reportPath, reportEnsureDir, newDiagnosticReport("tidy apply", true, len(plan.Albums), nil, time.Now()))
+		}
 		msg := "已拒绝提案，未执行任何写入。"
 		if cancel {
 			msg = "已取消执行，未执行任何写入。"
@@ -439,12 +565,22 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if !approve {
+		if strings.TrimSpace(reportOut) != "" && reportPath != "" {
+			dr := buildTidyPlanDiagnosticReport(plan, time.Now())
+			dr.Command = "tidy apply"
+			if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil {
+				return writeCLIError(stderr, asJSON, "REPORT_WRITE_FAILED", werr.Error(), "检查 --report-out 路径及目录权限", ExitRuntime)
+			}
+		}
 		if asJSON {
 			_ = writeJSON(stdout, map[string]any{"status": "dry_run", "plan": plan})
 			return ExitOK
 		}
 		fmt.Fprint(stdout, RenderTidyPlanSummary(plan))
 		fmt.Fprintln(stdout, "（当前为 dry-run 预览，未执行任何写入）")
+		if strings.TrimSpace(reportOut) != "" && reportPath != "" {
+			fmt.Fprintf(stdout, "诊断报告: %s\n", reportPath)
+		}
 		return ExitOK
 	}
 
@@ -577,16 +713,64 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	walFromDataDir := false
 	if strings.TrimSpace(walPath) == "" {
-		short := strings.TrimPrefix(plan.RequestHash, "sha256:")
-		if len(short) > 12 {
-			short = short[:12]
+		walPath, walFromDataDir = defaultTidyWALPath(layout, hasDataDir, plan.RequestHash, effStage, dbPath)
+	}
+	if walFromDataDir && walPath != "" {
+		if err := os.MkdirAll(filepath.Dir(walPath), 0o755); err != nil {
+			return writeCLIError(stderr, asJSON, "WAL_DIR_CREATE_FAILED", err.Error(),
+				fmt.Sprintf("WAL 路径: %s", walPath), ExitRuntime)
 		}
-		if effStage != "" {
-			walPath = filepath.Join(effStage, ".musiclib-wal-"+short+".jsonl")
-		} else if strings.TrimSpace(dbPath) != "" {
-			walPath = filepath.Join(filepath.Dir(dbPath), ".musiclib-wal-"+short+".jsonl")
+	}
+	if processedFromDataDir && strings.TrimSpace(processedIdx) != "" {
+		if err := os.MkdirAll(filepath.Dir(processedIdx), 0o755); err != nil {
+			return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_DIR_CREATE_FAILED", err.Error(), "", ExitRuntime)
 		}
+	}
+
+	applyIssues := make([]DiagnosticIssue, 0)
+	emitApplyReport := func(failedAlbum *tidy.AlbumPlan, code, msg string) {
+		if failedAlbum != nil {
+			src := failedAlbum.SourceAbsDir
+			if src == "" {
+				src = failedAlbum.SourceRelPath
+			}
+			hint := ""
+			if walPath != "" {
+				hint = fmt.Sprintf("musiclib tidy resume --wal %s", ShellQuote(walPath))
+				if strings.TrimSpace(dbPath) != "" {
+					hint += fmt.Sprintf(" --db %s", ShellQuote(dbPath))
+				}
+			}
+			applyIssues = append(applyIssues, DiagnosticIssue{
+				Category:         DiagProcessingFailure,
+				Severity:         "error",
+				SourcePath:       src,
+				Artist:           failedAlbum.AlbumArtist,
+				Title:            failedAlbum.AlbumTitle,
+				AlbumFingerprint: failedAlbum.AlbumFingerprint,
+				Code:             code,
+				Message:          msg,
+				RetryHint:        hint,
+			})
+		}
+		if reportPath != "" {
+			dr := newDiagnosticReport("tidy apply", false, len(plan.Albums), applyIssues, time.Now())
+			if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil && !asJSON {
+				fmt.Fprintf(stderr, "警告: 诊断报告写入失败 (%s): %v\n", reportPath, werr)
+			}
+		}
+	}
+	failWithWAL := func(ap *tidy.AlbumPlan, code, msg, hint string, exitCode int) int {
+		emitApplyReport(ap, code, msg)
+		if walPath != "" && !strings.Contains(hint, walPath) {
+			if hint != "" {
+				hint += "；"
+			}
+			hint += fmt.Sprintf("WAL 路径: %s（可执行 `musiclib tidy resume --wal %s` 核对/续跑）", walPath, ShellQuote(walPath))
+		}
+		return writeCLIError(stderr, asJSON, code, msg, hint, exitCode)
 	}
 
 	var completedDirs []string
@@ -594,6 +778,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		if ap.Status != tidy.AlbumStatusReady {
 			continue
 		}
+		apCopy := ap
 		targetAlbumDir := filepath.Join(plan.ArchiveRootDir, filepath.FromSlash(ap.TargetAlbumRelDir))
 		if ap.RegisterOnly {
 			manifest := registerManifests[ap.Index]
@@ -602,14 +787,14 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 				TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir, ArchiveRootID: plan.ArchiveRootID,
 				AlbumFingerprint: ap.AlbumFingerprint, CollectionIntent: plan.CollectionIntent,
 			}); err != nil {
-				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
+				return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
 			}
 			if err := applyTidyLedgerAndAsset(ctx, dbPath, plan.RequestHash, ap.Index, targetAlbumDir, manifest); err != nil {
 				_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "failed", Detail: err.Error()})
-				return writeCLIError(stderr, asJSON, "LEDGER_REGISTER_FAILED", err.Error(), "", ExitRuntime)
+				return failWithWAL(&apCopy, "LEDGER_REGISTER_FAILED", err.Error(), "", ExitRuntime)
 			}
 			if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "done"}); err != nil {
-				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
+				return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "", ExitRuntime)
 			}
 			if strings.TrimSpace(processedIdx) != "" {
 				if err := appendProcessedFingerprint(processedIdx, tidy.ProcessedRecord{
@@ -624,7 +809,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 					CollectionIntent: plan.CollectionIntent,
 					CompletedAt:      time.Now().UTC().Format(time.RFC3339),
 				}); err != nil {
-					return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_WRITE_FAILED", err.Error(), "", ExitRuntime)
+					return failWithWAL(&apCopy, "PROCESSED_INDEX_WRITE_FAILED", err.Error(), "", ExitRuntime)
 				}
 			}
 			completedDirs = append(completedDirs, targetAlbumDir)
@@ -632,7 +817,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		}
 		stageAlbumDir, err := os.MkdirTemp(effStage, fmt.Sprintf(".stage-alb-%d-*", ap.Index))
 		if err != nil {
-			return writeCLIError(stderr, asJSON, "STAGE_CREATE_FAILED", err.Error(), "", ExitRuntime)
+			return failWithWAL(&apCopy, "STAGE_CREATE_FAILED", err.Error(), "", ExitRuntime)
 		}
 
 		// Step 1: stage_and_clean
@@ -642,29 +827,29 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			ArchiveRootID: plan.ArchiveRootID, AlbumFingerprint: ap.AlbumFingerprint,
 		}); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 		srcSnaps, err := stageAndCleanAlbum(ctx, plan, ap, stageAlbumDir, prober, runner)
 		if err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "failed", Detail: err.Error()})
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "STAGE_CLEAN_FAILED", err.Error(), "", ExitRuntime)
+			return failWithWAL(&apCopy, "STAGE_CLEAN_FAILED", err.Error(), "", ExitRuntime)
 		}
 		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "stage_and_clean", Phase: "done", StageDir: stageAlbumDir}); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 
 		// Step 2: verify (5 hard gates + write tidy-manifest.json)
 		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "intent", StageDir: stageAlbumDir}); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 		artifacts, err := verifyStagedAlbum(ctx, plan, ap, stageAlbumDir, srcSnaps, prober, runner)
 		if err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "failed", Detail: err.Error()})
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "VERIFY_FAILED", err.Error(), "未向归档库写入任何文件，暂存区已清理", ExitValidation)
+			return failWithWAL(&apCopy, "VERIFY_FAILED", err.Error(), "未向归档库写入任何文件，暂存区已清理", ExitValidation)
 		}
 		manifest := tidy.TidyManifest{
 			SchemaVersion:    tidy.ManifestSchemaVersion,
@@ -688,15 +873,15 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		mb, err := json.MarshalIndent(manifest, "", "  ")
 		if err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "MANIFEST_ENCODE_FAILED", err.Error(), "", ExitRuntime)
+			return failWithWAL(&apCopy, "MANIFEST_ENCODE_FAILED", err.Error(), "", ExitRuntime)
 		}
 		if err := localfs.WriteFileAtomic(filepath.Join(stageAlbumDir, "tidy-manifest.json"), append(mb, '\n')); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "MANIFEST_WRITE_FAILED", err.Error(), "", ExitRuntime)
+			return failWithWAL(&apCopy, "MANIFEST_WRITE_FAILED", err.Error(), "", ExitRuntime)
 		}
 		if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "verify", Phase: "done", StageDir: stageAlbumDir}); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 
 		manifestDigest := fmt.Sprintf("%x", sha256.Sum256(append(mb, '\n')))
@@ -704,7 +889,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		parentDir := filepath.Dir(targetAlbumDir)
 		if err := os.MkdirAll(parentDir, 0o755); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "MKDIR_FAILED", err.Error(), "", ExitRuntime)
+			return failWithWAL(&apCopy, "MKDIR_FAILED", err.Error(), "", ExitRuntime)
 		}
 		if err := appendWAL(walPath, tidy.WALEntry{
 			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "intent", ManifestSHA256: manifestDigest,
@@ -714,15 +899,15 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			Year: ap.Year, YearUnknown: ap.YearUnknown,
 		}); err != nil {
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 		if err := localfs.AtomicMoveNoReplace(stageAlbumDir, targetAlbumDir); err != nil {
 			_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "failed", Detail: err.Error()})
 			_ = os.RemoveAll(stageAlbumDir)
-			return writeCLIError(stderr, asJSON, "ATOMIC_MOVE_FAILED", err.Error(), "目标已存在或平台不支持原子不覆盖移动", ExitValidation)
+			return failWithWAL(&apCopy, "ATOMIC_MOVE_FAILED", err.Error(), "目标已存在或平台不支持原子不覆盖移动", ExitValidation)
 		}
 		if err := localfs.SyncDir(parentDir); err != nil {
-			return writeCLIError(stderr, asJSON, "ARCHIVE_SYNC_FAILED", err.Error(), "目录已移动，检查存储后用 tidy resume 核对", ExitRuntime)
+			return failWithWAL(&apCopy, "ARCHIVE_SYNC_FAILED", err.Error(), "目录已移动，检查存储后用 tidy resume 核对", ExitRuntime)
 		}
 		if err := appendWAL(walPath, tidy.WALEntry{
 			RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "atomic_commit", Phase: "done", ManifestSHA256: manifestDigest,
@@ -731,8 +916,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			CollectionIntent: plan.CollectionIntent, AlbumArtist: ap.AlbumArtist, AlbumTitle: ap.AlbumTitle,
 			Year: ap.Year, YearUnknown: ap.YearUnknown,
 		}); err != nil {
-
-			return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+			return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 		}
 
 		// Step 4: optional ledger & B2 asset registration
@@ -741,17 +925,15 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 				RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "intent",
 				TargetDir: targetAlbumDir, TargetRelDir: ap.TargetAlbumRelDir, ArchiveRootID: plan.ArchiveRootID,
 			}); err != nil {
-
-				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+				return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 			}
 			if err := applyTidyLedgerAndAsset(ctx, dbPath, plan.RequestHash, ap.Index, targetAlbumDir, manifest); err != nil {
 				_ = appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "failed", Detail: err.Error()})
-				return writeCLIError(stderr, asJSON, "LEDGER_REGISTER_FAILED", err.Error(),
+				return failWithWAL(&apCopy, "LEDGER_REGISTER_FAILED", err.Error(),
 					fmt.Sprintf("文件已原子落位；可执行 `musiclib tidy resume --wal %s --db %s` 幂等补写账本", walPath, dbPath), ExitRuntime)
 			}
 			if err := appendWAL(walPath, tidy.WALEntry{RequestHash: plan.RequestHash, AlbumIndex: ap.Index, Step: "ledger_and_asset", Phase: "done"}); err != nil {
-
-				return writeCLIError(stderr, asJSON, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
+				return failWithWAL(&apCopy, "WAL_WRITE_FAILED", err.Error(), "请检查日志路径与磁盘空间，核对落位状态后再恢复", ExitRuntime)
 			}
 		}
 
@@ -769,10 +951,17 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 				CollectionIntent: plan.CollectionIntent,
 				CompletedAt:      time.Now().UTC().Format(time.RFC3339),
 			}); err != nil {
-				return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_WRITE_FAILED", err.Error(), "", ExitRuntime)
+				return failWithWAL(&apCopy, "PROCESSED_INDEX_WRITE_FAILED", err.Error(), "", ExitRuntime)
 			}
 		}
 		completedDirs = append(completedDirs, targetAlbumDir)
+	}
+
+	if reportPath != "" {
+		dr := newDiagnosticReport("tidy apply", false, len(plan.Albums), applyIssues, time.Now())
+		if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil {
+			return writeCLIError(stderr, asJSON, "REPORT_WRITE_FAILED", werr.Error(), "检查 --report-out 路径及目录权限", ExitRuntime)
+		}
 	}
 
 	if asJSON {
@@ -789,6 +978,9 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "  ✓ %s\n", CleanText(d))
 	}
 	fmt.Fprintf(stdout, "WAL 日志: %s\n", CleanText(walPath))
+	if reportPath != "" {
+		fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, len(applyIssues))
+	}
 	return ExitOK
 }
 
@@ -1118,17 +1310,28 @@ func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, al
 
 func runTidyResume(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy resume", stderr)
-	var walPath, dbPath, processedIdx string
+	var dataDir, walPath, dbPath, processedIdx string
 	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&walPath, "wal", "", "two-phase WAL JSONL file to resume")
 	fs.StringVar(&dbPath, "db", "", "optional SQLite ledger database to complete pending registrations")
-	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path")
+	fs.StringVar(&processedIdx, "processed-index", "", "optional processed-fingerprints.jsonl path (defaults to <data-dir>/state/processed-fingerprints.jsonl)")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	if isHelp, err := parseFlags(fs, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
+	}
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	dbPath = resolvedDB
+	processedFromDataDir := false
+	if strings.TrimSpace(processedIdx) == "" && hasDataDir {
+		processedIdx = layout.ProcessedIndex
+		processedFromDataDir = true
 	}
 	if strings.TrimSpace(walPath) == "" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--wal is required", "", ExitUsage)
@@ -1226,6 +1429,11 @@ func runTidyResume(args []string, stdout, stderr io.Writer) int {
 			resumed++
 		}
 		if needIndex && !recorded[m.AlbumFingerprint] {
+			if processedFromDataDir {
+				if err := os.MkdirAll(filepath.Dir(processedIdx), 0o755); err != nil {
+					return writeCLIError(stderr, asJSON, "PROCESSED_INDEX_DIR_CREATE_FAILED", err.Error(), "", ExitRuntime)
+				}
+			}
 			if err := appendProcessedFingerprint(processedIdx, tidy.ProcessedRecord{
 				AlbumFingerprint: m.AlbumFingerprint,
 				RequestHash:      ev.RequestHash,

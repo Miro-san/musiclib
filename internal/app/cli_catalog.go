@@ -52,8 +52,9 @@ func newCatalogSnapshot(releases []storage.CatalogRelease, now time.Time) catalo
 func RunExportCatalog(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fs := newFlagSet("export-catalog", stderr)
-	var dbPath, out string
-	fs.StringVar(&dbPath, "db", "", "existing, cleanly closed ledger database")
+	var dataDir, dbPath, out string
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fs.StringVar(&dbPath, "db", "", "existing, cleanly closed ledger database (defaults to <data-dir>/ledger.db)")
 	fs.Func("out", "new JSON file (default stdout)", func(value string) error {
 		if strings.TrimSpace(value) == "" {
 			return fmt.Errorf("empty output path")
@@ -65,10 +66,14 @@ func RunExportCatalog(args []string, stdout, stderr io.Writer) int {
 		if help {
 			return ExitOK
 		}
-		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), "musiclib export-catalog --db <db> [--out <file>]", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), "musiclib export-catalog [--data-dir <dir>] [--db <db>] [--out <file>]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, false, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
 	if strings.TrimSpace(dbPath) == "" {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required", "", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "--db or --data-dir is required", "", ExitUsage)
 	}
 	ctx := context.Background()
 	db, err := storage.OpenQueryOnly(ctx, dbPath, storage.ImmutableSnapshot)

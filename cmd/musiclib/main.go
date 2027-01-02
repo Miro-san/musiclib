@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/Miro-san/musiclib/internal/app"
 	"github.com/Miro-san/musiclib/internal/storage"
@@ -27,13 +28,71 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-const usageLine = "usage: musiclib version [--json] | serve --db <db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] | doctor [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> ... | asset <location|register|backup-register|verify|status> ... | gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> ... | classical seed --db <db> --file <path> [--apply] [--json] | intake import --db <db> --file <items.json> [--cover-dir <dir>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json] | init --db <db> [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | export-catalog --db <db> [--out <new-file>] | stats --db <db> [--json] | backup --db <db> [--out <file>] [--json] | restore --backup <file> --out <new-db> [--json] | plan ... | apply ..."
+const usageLine = "usage: musiclib [--data-dir <dir>] version [--json] | serve [--data-dir <dir>] [--db <db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] | doctor [--data-dir <dir>] [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> [--data-dir <dir>] [--report-out <path>] ... | asset <location|register|backup-register|verify|status> ... | gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> [--data-dir <dir>] [--report-out <path>] ... | classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--json] | intake import [--data-dir <dir>] [--db <db>] --file <items.json> [--cover-dir <dir>] [--report-out <path>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json] | init [--data-dir <dir>] [--db <db>] [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | export-catalog [--data-dir <dir>] [--db <db>] [--out <new-file>] | stats [--data-dir <dir>] [--db <db>] [--json] | backup [--data-dir <dir>] [--db <db>] [--out <file>] [--json] | restore [--data-dir <dir>] --backup <file> [--out <new-db>] [--json] | plan ... | apply ..."
+
+// extractLeadingDataDir parses an optional leading --data-dir <dir> (or
+// --data-dir=<dir> / -data-dir) before the subcommand name.
+func extractLeadingDataDir(args []string) (dataDir string, hasFlag bool, rest []string, err error) {
+	if len(args) == 0 {
+		return "", false, args, nil
+	}
+	first := args[0]
+	switch {
+	case first == "--data-dir" || first == "-data-dir":
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			return "", true, nil, fmt.Errorf("--data-dir requires a non-empty directory path")
+		}
+		return args[1], true, args[2:], nil
+	case strings.HasPrefix(first, "--data-dir="):
+		v := strings.TrimPrefix(first, "--data-dir=")
+		if strings.TrimSpace(v) == "" {
+			return "", true, nil, fmt.Errorf("--data-dir requires a non-empty directory path")
+		}
+		return v, true, args[1:], nil
+	case strings.HasPrefix(first, "-data-dir="):
+		v := strings.TrimPrefix(first, "-data-dir=")
+		if strings.TrimSpace(v) == "" {
+			return "", true, nil, fmt.Errorf("--data-dir requires a non-empty directory path")
+		}
+		return v, true, args[1:], nil
+	default:
+		return "", false, args, nil
+	}
+}
+
+// injectDataDir inserts --data-dir=<val> before the leaf subcommand's flags
+// (so an explicit subcommand --data-dir later in args still wins).
+func injectDataDir(subArgs []string, dataDir string, depth int) []string {
+	if len(subArgs) < depth {
+		return subArgs
+	}
+	out := make([]string, 0, len(subArgs)+1)
+	out = append(out, subArgs[:depth]...)
+	out = append(out, "--data-dir="+dataDir)
+	out = append(out, subArgs[depth:]...)
+	return out
+}
 
 // runWithIO executes the command line with args (without the program name)
 // and writes stdout/stderr. It returns the process exit code.
 func runWithIO(args []string, stdout, stderr io.Writer) int {
+	globalDataDir, hasGlobalDataDir, rest, err := extractLeadingDataDir(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "错误 [USAGE_ERROR]: %s\n%s\n", err.Error(), usageLine)
+		return 2
+	}
+	args = rest
+
 	if len(args) > 0 {
-		switch args[0] {
+		cmd := args[0]
+		sub := args[1:]
+		withDataDir := func(depth int) []string {
+			if !hasGlobalDataDir {
+				return sub
+			}
+			return injectDataDir(sub, globalDataDir, depth)
+		}
+		switch cmd {
 		case "version", "--version":
 			if len(args) == 1 {
 				fmt.Fprintln(stdout, versionLine())
@@ -62,39 +121,43 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 				return 0
 			}
 		case "serve":
-			return app.RunServe(args[1:], stdout, stderr)
+			return app.RunServe(withDataDir(0), stdout, stderr)
 		case "doctor":
-			return app.RunDoctor(args[1:], stdout, stderr)
+			return app.RunDoctor(withDataDir(0), stdout, stderr)
 		case "tidy":
-			return app.RunTidy(args[1:], stdout, stderr)
+			return app.RunTidy(withDataDir(1), stdout, stderr)
 		case "asset":
-			return app.RunAsset(args[1:], stdout, stderr)
+			depth := 1
+			if len(sub) > 0 && sub[0] == "location" {
+				depth = 2
+			}
+			return app.RunAsset(withDataDir(depth), stdout, stderr)
 		case "gallery":
-			return app.RunGallery(args[1:], stdout, stderr)
+			return app.RunGallery(withDataDir(1), stdout, stderr)
 		case "classical":
-			return app.RunClassical(args[1:], stdout, stderr)
+			return app.RunClassical(withDataDir(1), stdout, stderr)
 		case "intake":
-			return app.RunIntake(args[1:], stdout, stderr)
+			return app.RunIntake(withDataDir(1), stdout, stderr)
 		case "init":
-			return app.RunInit(args[1:], stdout, stderr)
+			return app.RunInit(withDataDir(0), stdout, stderr)
 		case "artist":
-			return app.RunArtist(args[1:], stdout, stderr)
+			return app.RunArtist(withDataDir(1), stdout, stderr)
 		case "release":
-			return app.RunRelease(args[1:], stdout, stderr)
+			return app.RunRelease(withDataDir(1), stdout, stderr)
 		case "collection":
-			return app.RunCollection(args[1:], stdout, stderr)
+			return app.RunCollection(withDataDir(1), stdout, stderr)
 		case "export-catalog":
-			return app.RunExportCatalog(args[1:], stdout, stderr)
+			return app.RunExportCatalog(withDataDir(0), stdout, stderr)
 		case "stats":
-			return app.RunStats(args[1:], stdout, stderr)
+			return app.RunStats(withDataDir(0), stdout, stderr)
 		case "backup":
-			return app.RunBackup(args[1:], stdout, stderr)
+			return app.RunBackup(withDataDir(0), stdout, stderr)
 		case "restore":
-			return app.RunRestore(args[1:], stdout, stderr)
+			return app.RunRestore(withDataDir(0), stdout, stderr)
 		case "plan":
-			return app.RunPlan(args[1:], stdout, stderr)
+			return app.RunPlan(sub, stdout, stderr)
 		case "apply":
-			return app.RunApply(args[1:], stdout, stderr)
+			return app.RunApply(sub, stdout, stderr)
 		}
 	}
 	fmt.Fprintln(stdout, usageLine)

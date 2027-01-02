@@ -277,3 +277,129 @@ func TestServeCoverAndHeroThumbnailsAndReadOnlyBoundary(t *testing.T) {
 		t.Fatalf("expected exactly 2 files in read-only coverDir, got %d", len(entries))
 	}
 }
+
+func TestThumbCacheSingleflightCancelIsolationAndPanicSafety(t *testing.T) {
+	c := newThumbCache(1024)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	err1Ch := make(chan error, 1)
+	go func() {
+		_, err := c.getOrCompute(ctx1, "shared", func() ([]byte, string, string, error) {
+			calls.Add(1)
+			close(started)
+			<-release
+			return []byte("thumb-bytes"), "image/jpeg", `"etag-1"`, nil
+		})
+		err1Ch <- err
+	}()
+
+	<-started
+	res2Ch := make(chan struct {
+		data []byte
+		err  error
+	}, 1)
+	go func() {
+		entry, err := c.getOrCompute(context.Background(), "shared", func() ([]byte, string, string, error) {
+			t.Errorf("second waiter should coalesce instead of recomputing")
+			return nil, "", "", nil
+		})
+		res2Ch <- struct {
+			data []byte
+			err  error
+		}{entry.data, err}
+	}()
+
+	// Cancel the first request while compute is still running.
+	cancel1()
+	if err := <-err1Ch; err != context.Canceled {
+		t.Fatalf("caller 1 err = %v, want context.Canceled", err)
+	}
+
+	// Let compute finish; caller 2 MUST receive the result with calls == 1.
+	close(release)
+	res2 := <-res2Ch
+	if res2.err != nil || string(res2.data) != "thumb-bytes" {
+		t.Fatalf("caller 2 got data=%q err=%v, want thumb-bytes / nil", string(res2.data), res2.err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("compute calls = %d, want 1", got)
+	}
+
+	// Panic inside compute must propagate as error instead of deadlocking waiters.
+	_, perr := c.getOrCompute(context.Background(), "boom", func() ([]byte, string, string, error) {
+		panic("bad decode")
+	})
+	if perr == nil || !bytes.Contains([]byte(perr.Error()), []byte("panic")) {
+		t.Fatalf("expected recovered panic error, got %v", perr)
+	}
+}
+
+func TestServeThumbCanceledRequestDoesNotLog500(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "cancel.db")
+	coverDir := filepath.Join(tmp, "covers")
+	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+		t.Fatalf("mkdir covers: %v", err)
+	}
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ledger := NewLedgerService(db)
+	store := storage.NewGalleryStore(db)
+	art, _ := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: "Artist"})
+	rel, _ := ledger.CreateRelease(ctx, CreateReleaseRequest{
+		Input: core.CreateReleaseInput{
+			Title:   "Album",
+			Artists: []core.CreateReleaseArtistInput{{ArtistID: art.Value.ID, Position: 1, Role: core.RoleMain, CreditedName: "Artist"}},
+		},
+	})
+	origJPEG := testEncodeJPEG(t, 600, 600)
+	sum := sha256.Sum256(origJPEG)
+	origSHA := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(filepath.Join(coverDir, "c.jpg"), origJPEG, 0o644); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+	w600 := 600
+	_, _ = store.CreateCover(ctx, storage.GalleryCoverRow{
+		ID: "cov-c", ReleaseID: rel.Value.ID, RelPath: "c.jpg", MimeType: "image/jpeg",
+		Width: &w600, Height: &w600, DominantRGB: "10,20,30", SHA256: origSHA, CreatedAt: "2027-01-01T00:00:00Z",
+	})
+	_, _ = store.UpsertArtistProfile(ctx, storage.GalleryArtistProfileRow{
+		ArtistID: art.Value.ID, HeroImageRelPath: "c.jpg", UpdatedAt: "2027-01-01T00:00:00Z",
+	})
+
+	qo, err := storage.OpenQueryOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenQueryOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = qo.Close() })
+
+	var logBuf bytes.Buffer
+	handler := NewReadOnlyAPIHandler(NewLedgerService(qo), NewAssetService(qo), ServeOptions{
+		AppVersion: "test",
+		CoverDir:   coverDir,
+		Logger:     NewServerLogger(&logBuf, 0),
+	})
+
+	for _, urlPath := range []string{
+		"/api/v1/gallery/covers/cov-c?w=300",
+		"/api/v1/gallery/artists/" + art.Value.ID + "/hero?w=300",
+	} {
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, urlPath, nil).WithContext(cctx))
+		if rec.Code == http.StatusInternalServerError {
+			t.Fatalf("%s with canceled context returned 500: %s", urlPath, rec.Body.String())
+		}
+	}
+	if logBuf.Len() != 0 {
+		t.Fatalf("canceled thumb requests should not emit 500 logs, got:\n%s", logBuf.String())
+	}
+}

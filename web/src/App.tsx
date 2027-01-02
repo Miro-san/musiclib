@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { collectionApi } from "./api/collectionApi";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import type { ApiMeta, DatasetMode, DataSourceMode } from "./types/collection";
 
 const DeskPage = lazy(() =>
@@ -107,6 +108,8 @@ export default function App() {
   const isExhibit = location.pathname === "/exhibit";
   const isPopGallery = location.pathname === "/pop";
   const isSynthetic = dataSource === "synthetic";
+  const currentRouteLabel = `${location.pathname}${location.search}`;
+  const appVersion = backendMeta?.version ?? "dev";
 
   if (isPcGallery) {
     if (!probeReady) {
@@ -117,23 +120,32 @@ export default function App() {
       );
     }
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
-            正在载入唱片馆…
-          </div>
-        }
+      <ErrorBoundary
+        scope="route"
+        scopeLabel="PC 唱片馆"
+        route={currentRouteLabel}
+        appVersion={appVersion}
+        resetKey={location.pathname}
+        homeHref="/pc"
       >
-        <PcGalleryApp
-          dataSource={dataSource}
-          backendMeta={backendMeta}
-          onDataSourceChange={(next) => {
-            collectionApi.setDataSource(next);
-            setDataSource(next);
-            setMode("standard");
-          }}
-        />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
+              正在载入唱片馆…
+            </div>
+          }
+        >
+          <PcGalleryApp
+            dataSource={dataSource}
+            backendMeta={backendMeta}
+            onDataSourceChange={(next) => {
+              collectionApi.setDataSource(next);
+              setDataSource(next);
+              setMode("standard");
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -146,23 +158,32 @@ export default function App() {
       );
     }
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
-            正在载入移动唱片馆…
-          </div>
-        }
+      <ErrorBoundary
+        scope="route"
+        scopeLabel="移动唱片馆"
+        route={currentRouteLabel}
+        appVersion={appVersion}
+        resetKey={location.pathname}
+        homeHref="/m"
       >
-        <MobileGalleryApp
-          dataSource={dataSource}
-          backendMeta={backendMeta}
-          onDataSourceChange={(next) => {
-            collectionApi.setDataSource(next);
-            setDataSource(next);
-            setMode("standard");
-          }}
-        />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[100dvh] items-center justify-center text-sm text-[var(--ink-secondary)]">
+              正在载入移动唱片馆…
+            </div>
+          }
+        >
+          <MobileGalleryApp
+            dataSource={dataSource}
+            backendMeta={backendMeta}
+            onDataSourceChange={(next) => {
+              collectionApi.setDataSource(next);
+              setDataSource(next);
+              setMode("standard");
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -175,15 +196,24 @@ export default function App() {
       );
     }
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-[100dvh] items-center justify-center bg-[#08090C] text-sm text-[#9CA4B6]">
-            正在载入流行馆…
-          </div>
-        }
+      <ErrorBoundary
+        scope="route"
+        scopeLabel="流行馆"
+        route={currentRouteLabel}
+        appVersion={appVersion}
+        resetKey={location.pathname}
+        homeHref="/"
       >
-        <PopGalleryStage mode={mode} dataSource={dataSource} />
-      </Suspense>
+        <Suspense
+          fallback={
+            <div className="flex min-h-[100dvh] items-center justify-center bg-[#08090C] text-sm text-[#9CA4B6]">
+              正在载入流行馆…
+            </div>
+          }
+        >
+          <PopGalleryStage mode={mode} dataSource={dataSource} />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -318,33 +348,42 @@ export default function App() {
             正在连接收藏账本…
           </div>
         ) : (
-          <Suspense
-            fallback={
-              <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
-                正在载入页面…
-              </div>
-            }
+          <ErrorBoundary
+            scope="route"
+            scopeLabel="当前页面"
+            route={currentRouteLabel}
+            appVersion={appVersion}
+            resetKey={location.pathname}
+            homeHref="/"
           >
-            <Routes>
-              <Route path="/" element={<DeskPage mode={mode} dataSource={dataSource} />} />
-              <Route path="/wall" element={<WallPage mode={mode} dataSource={dataSource} />} />
-              <Route
-                path="/exhibit"
-                element={
-                  <ExhibitPage
-                    mode={mode}
-                    dataSource={dataSource}
-                    trayIds={trayIds}
-                    setTrayIds={setTrayIds}
-                  />
-                }
-              />
-              <Route
-                path="/copy/:id"
-                element={<CopyDetailPage mode={mode} dataSource={dataSource} />}
-              />
-            </Routes>
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="py-12 font-serif text-sm text-[var(--ink-muted)]">
+                  正在载入页面…
+                </div>
+              }
+            >
+              <Routes>
+                <Route path="/" element={<DeskPage mode={mode} dataSource={dataSource} />} />
+                <Route path="/wall" element={<WallPage mode={mode} dataSource={dataSource} />} />
+                <Route
+                  path="/exhibit"
+                  element={
+                    <ExhibitPage
+                      mode={mode}
+                      dataSource={dataSource}
+                      trayIds={trayIds}
+                      setTrayIds={setTrayIds}
+                    />
+                  }
+                />
+                <Route
+                  path="/copy/:id"
+                  element={<CopyDetailPage mode={mode} dataSource={dataSource} />}
+                />
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
     </div>

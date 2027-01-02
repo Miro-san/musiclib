@@ -53,6 +53,7 @@ type ServeOptions struct {
 	IntakeEnabled   bool
 	IntakeWriteDB   *sql.DB
 	IntakeDeps      IntakeServiceDeps
+	Logger          *ServerLogger
 	Now             func() time.Time
 }
 
@@ -205,6 +206,7 @@ func writeHTTPJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func writeHTTPError(w http.ResponseWriter, status int, code, message, hint string) {
+	setResponseErrorCode(w, code)
 	writeHTTPJSON(w, status, apiErrorEnvelope{
 		Error: CLIError{
 			Code:    code,
@@ -215,6 +217,10 @@ func writeHTTPError(w http.ResponseWriter, status int, code, message, hint strin
 }
 
 func writeReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		markResponseClientCanceled(w)
+		return
+	}
 	if storage.IsBusyError(err) {
 		w.Header().Set("Retry-After", "1")
 		writeHTTPError(w, http.StatusServiceUnavailable, "DATABASE_BUSY",
@@ -858,6 +864,10 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return out, mime, etag, nil
 		})
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				markResponseClientCanceled(w)
+				return
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "cover file not found", "")
 				return
@@ -939,6 +949,10 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return out, mime, `"` + hex.EncodeToString(sum[:]) + `"`, nil
 		})
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				markResponseClientCanceled(w)
+				return
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "artist hero image not found", "")
 				return
@@ -1377,7 +1391,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		http.NotFound(w, r)
 	})
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isIntakeRoute(r.URL.Path) {
 			if !opts.IntakeEnabled {
 				writeHTTPError(w, http.StatusForbidden, "FORBIDDEN",
@@ -1409,6 +1423,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 		mux.ServeHTTP(w, r)
 	})
+	return opts.Logger.Wrap(inner)
 }
 
 func isLoopbackHost(host string) bool {
@@ -1596,8 +1611,13 @@ func writeIntakeResult(w http.ResponseWriter, okStatus int, payload any, err err
 		writeHTTPJSON(w, okStatus, payload)
 		return
 	}
+	if errors.Is(err, context.Canceled) {
+		markResponseClientCanceled(w)
+		return
+	}
 	var blk *IntakeBlockedError
 	if errors.As(err, &blk) {
+		setResponseErrorCode(w, blk.Code)
 		writeHTTPJSON(w, http.StatusConflict, map[string]any{
 			"error": CLIError{
 				Code:    blk.Code,
@@ -1645,6 +1665,10 @@ func decodeJSONBody(r *http.Request, dst any) error {
 func writeGalleryWriteResult(w http.ResponseWriter, okStatus int, payload any, err error) {
 	if err == nil {
 		writeHTTPJSON(w, okStatus, payload)
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		markResponseClientCanceled(w)
 		return
 	}
 	switch {
@@ -1741,44 +1765,77 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
+// RunServe implements `musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dbPath, addr, staticDir, coverDir, discogsToken, cacheDir string
+	var dataDir, dbPath, addr, staticDir, coverDir, logFile, discogsToken, cacheDir string
 	var galleryState, enableIntake, offline bool
-	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only unless --gallery-state or --enable-intake is set)")
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (defaults to <data-dir>/ledger.db)")
 	fsFlags.StringVar(&addr, "addr", defaultServeAddr, "HTTP listen address (default 127.0.0.1:8080)")
 	fsFlags.StringVar(&staticDir, "static-dir", "", "optional directory containing built web/dist assets")
-	fsFlags.StringVar(&coverDir, "cover-dir", "", "optional directory containing cached gallery cover images")
+	fsFlags.StringVar(&coverDir, "cover-dir", "", "optional directory containing cached gallery cover images (defaults to <data-dir>/covers if present)")
+	fsFlags.StringVar(&logFile, "log-file", "", "optional rotating JSONL error/slow-request log path (default <data-dir>/logs/server.log; use 'off' to disable)")
 	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
 	fsFlags.BoolVar(&enableIntake, "enable-intake", false, "enable physical intake endpoints (/api/v1/intake/*); Core writes go through LedgerService")
 	fsFlags.StringVar(&discogsToken, "discogs-token", "", "optional Discogs personal token for intake search/enrich (defaults to MUSICLIB_DISCOGS_TOKEN)")
 	fsFlags.StringVar(&cacheDir, "cache-dir", "", "optional B4 lookup cache directory override")
 	fsFlags.BoolVar(&offline, "offline", false, "skip external network calls during intake cover fetch/search/enrich")
-	const serveUsage = "用法: musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
+	const serveUsage = "用法: musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
 		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), serveUsage, ExitUsage)
 	}
-	dbPath = strings.TrimSpace(dbPath)
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, false, "INVALID_INPUT", err.Error(), serveUsage, ExitUsage)
+	}
+	dbPath = resolvedDB
 	if dbPath == "" {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "--db is required", serveUsage, ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "--db or --data-dir is required", serveUsage, ExitUsage)
 	}
 	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		addr = defaultServeAddr
 	}
-	coverDir = strings.TrimSpace(coverDir)
-	if coverDir != "" {
-		info, err := os.Stat(coverDir)
-		if err != nil || !info.IsDir() {
-			return writeCLIError(stderr, false, "INVALID_INPUT",
-				fmt.Sprintf("--cover-dir %q does not exist or is not a directory", coverDir),
-				"请传入正确的封面缓存目录", ExitUsage)
+	resolvedCover, coverFromDataDir, _, _, err := resolveCoverDir(coverDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, false, "INVALID_INPUT", err.Error(), serveUsage, ExitUsage)
+	}
+	if resolvedCover != "" {
+		info, serr := os.Stat(resolvedCover)
+		if serr != nil || !info.IsDir() {
+			if !coverFromDataDir {
+				return writeCLIError(stderr, false, "INVALID_INPUT",
+					fmt.Sprintf("--cover-dir %q does not exist or is not a directory", resolvedCover),
+					"请传入正确的封面缓存目录", ExitUsage)
+			}
+			// Implicit <data-dir>/covers does not block read-only startup before covers are created.
+			resolvedCover = ""
 		}
+	}
+	coverDir = resolvedCover
+
+	resolvedCacheDir, err := resolveLookupCacheDir(cacheDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, false, "INVALID_INPUT", err.Error(), serveUsage, ExitUsage)
+	}
+
+	var logWriter *RotatingFileWriter
+	var serverLogger *ServerLogger
+	resolvedLogPath := resolveServerLogFile(logFile, layout, hasDataDir)
+	if resolvedLogPath != "" {
+		lw, lerr := NewRotatingFileWriter(resolvedLogPath, defaultServerLogMaxBytes, defaultServerLogMaxBackups)
+		if lerr != nil {
+			return writeCLIError(stderr, false, "LOG_FILE_ERROR", lerr.Error(),
+				"确认日志目录可写，或使用 --log-file off 显式关闭日志文件写入", ExitRuntime)
+		}
+		logWriter = lw
+		defer logWriter.Close()
+		serverLogger = NewServerLogger(logWriter, defaultSlowRequestThreshold)
 	}
 
 	var staticFS fs.FS
@@ -1849,8 +1906,9 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 				CoverDir:     coverDir,
 				Offline:      offline,
 				DiscogsToken: strings.TrimSpace(discogsToken),
-				CacheDir:     strings.TrimSpace(cacheDir),
+				CacheDir:     resolvedCacheDir,
 			},
+			Logger: serverLogger,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

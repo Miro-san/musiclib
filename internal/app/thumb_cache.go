@@ -3,6 +3,7 @@ package app
 import (
 	"container/list"
 	"context"
+	"fmt"
 	"runtime"
 	"sync"
 )
@@ -81,45 +82,59 @@ func (c *thumbCache) getOrCompute(
 			return thumbCacheEntry{}, ctx.Err()
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return thumbCacheEntry{}, err
+	}
 	c.misses++
 	fl := &thumbFlight{done: make(chan struct{})}
 	c.inflight[key] = fl
 	c.mu.Unlock()
 
-	var entry thumbCacheEntry
-	var err error
-	defer func() {
-		fl.entry = entry
-		fl.err = err
-		c.mu.Lock()
-		delete(c.inflight, key)
-		if err == nil && entry.size > 0 && entry.size <= c.maxBytes {
-			c.putLocked(entry)
+	// Decouple thumbnail computation from the initiating caller's context so
+	// canceling the first request never aborts coalesced waiters for the same key.
+	go func() {
+		var entry thumbCacheEntry
+		var err error
+		defer func() {
+			if rec := recover(); rec != nil {
+				err = fmt.Errorf("thumbnail compute panic: %v", rec)
+				entry = thumbCacheEntry{}
+			}
+			fl.entry = entry
+			fl.err = err
+			c.mu.Lock()
+			delete(c.inflight, key)
+			if err == nil && entry.size > 0 && entry.size <= c.maxBytes {
+				c.putLocked(entry)
+			}
+			c.mu.Unlock()
+			close(fl.done)
+		}()
+
+		c.sem <- struct{}{}
+		defer func() { <-c.sem }()
+
+		data, contentType, etag, cerr := compute()
+		if cerr != nil {
+			err = cerr
+			return
 		}
-		c.mu.Unlock()
-		close(fl.done)
+		entry = thumbCacheEntry{
+			key:         key,
+			data:        data,
+			contentType: contentType,
+			etag:        etag,
+			size:        int64(len(data)),
+		}
 	}()
 
 	select {
-	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
+	case <-fl.done:
+		return fl.entry, fl.err
 	case <-ctx.Done():
-		err = ctx.Err()
-		return thumbCacheEntry{}, err
+		return thumbCacheEntry{}, ctx.Err()
 	}
-
-	data, contentType, etag, err := compute()
-	if err != nil {
-		return thumbCacheEntry{}, err
-	}
-	entry = thumbCacheEntry{
-		key:         key,
-		data:        data,
-		contentType: contentType,
-		etag:        etag,
-		size:        int64(len(data)),
-	}
-	return entry, nil
 }
 
 func (c *thumbCache) putLocked(entry thumbCacheEntry) {

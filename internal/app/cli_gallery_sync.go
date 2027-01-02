@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Miro-san/musiclib/internal/adapters/ffprobe"
 	"github.com/Miro-san/musiclib/internal/adapters/rawmeta"
@@ -353,17 +354,19 @@ func scanAlbumForSync(albumDir string) (topFiles []string, audioFiles []syncAudi
 
 func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery sync", stderr)
-	var dbPath, coverDir, releaseID string
+	var dataDir, dbPath, coverDir, releaseID, reportOut string
 	var rootsFlag rootMappingFlag
 	var linkWorks, dryRun, asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&coverDir, "cover-dir", "", "cover cache directory (content-addressed writes)")
+	fsFlags.StringVar(&reportOut, "report-out", "", "optional diagnostic_report/v1 JSON path (defaults to <data-dir>/reports/gallery-sync-<ts>.json when not --dry-run)")
 	fsFlags.Var(&rootsFlag, "root", "mapping root_id=abs_path (repeatable)")
 	fsFlags.StringVar(&releaseID, "release", "", "optional single release ID to sync")
 	fsFlags.BoolVar(&linkWorks, "link-works", false, "link unlinked non-classical releases to album gallery_works")
-	fsFlags.BoolVar(&dryRun, "dry-run", false, "read-only preview without writing database or cover cache")
+	fsFlags.BoolVar(&dryRun, "dry-run", false, "read-only preview without writing database, cover cache, or automatic reports")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery sync --db <db> --cover-dir <dir> --root <root_id=abs_path> [--root <root_id2=abs_path2>...] [--release <id>] [--link-works] [--dry-run] [--json]"
+	const usage = "用法: musiclib gallery sync [--data-dir <dir>] [--db <db>] [--cover-dir <dir>] [--report-out <path>] --root <root_id=abs_path> [--root <root_id2=abs_path2>...] [--release <id>] [--link-works] [--dry-run] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -371,11 +374,28 @@ func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
 
-	dbPath = strings.TrimSpace(dbPath)
-	coverDir = strings.TrimSpace(coverDir)
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCover, _, _, _, err := resolveCoverDir(coverDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
+	coverDir = resolvedCover
 	releaseID = strings.TrimSpace(releaseID)
 	if dbPath == "" || coverDir == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db and --cover-dir are required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db and --cover-dir (or --data-dir) are required", usage, ExitUsage)
+	}
+	nowFn := time.Now
+	if deps.now != nil {
+		nowFn = deps.now
+	}
+	// Owner decision: gallery sync --dry-run stays strictly zero-write unless explicit --report-out.
+	reportPath, reportEnsureDir, err := resolveReportOutPath(reportOut, layout, hasDataDir, !dryRun, "gallery-sync", nowFn())
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
 	}
 	if err := validateCoverDirForSync(coverDir); err != nil {
 		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
@@ -784,6 +804,15 @@ func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps
 		summary.Releases = append(summary.Releases, rep)
 	}
 
+	var diagReport *DiagnosticReport
+	if reportPath != "" {
+		dr := buildGallerySyncDiagnosticReport(summary, nowFn())
+		if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil {
+			return writeCLIError(stderr, asJSON, "REPORT_WRITE_FAILED", werr.Error(), "检查 --report-out 路径及目录权限", ExitRuntime)
+		}
+		diagReport = &dr
+	}
+
 	if asJSON {
 		_ = writeJSON(stdout, summary)
 		if releaseID != "" && summary.FailedReleases > 0 {
@@ -813,8 +842,73 @@ func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps
 				r.Status, r.Title, r.ReleaseID, r.RootID, r.RelDir, r.Error)
 		}
 	}
+	if diagReport != nil {
+		fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, diagReport.Summary.IssueCount)
+	}
 	if releaseID != "" && summary.FailedReleases > 0 {
 		return ExitValidation
 	}
 	return ExitOK
+}
+
+func buildGallerySyncDiagnosticReport(summary syncSummaryReport, now time.Time) DiagnosticReport {
+	issues := make([]DiagnosticIssue, 0)
+	for _, r := range summary.Releases {
+		src := r.RelDir
+		if r.RootID != "" && r.RelDir != "" {
+			src = r.RootID + ":" + r.RelDir
+		}
+		hint := ""
+		if r.ReleaseID != "" {
+			hint = fmt.Sprintf("musiclib gallery sync --release %s", r.ReleaseID)
+		}
+		if r.Status == "error" || r.Status == "skipped_unmapped_root" {
+			msg := r.Error
+			if msg == "" {
+				msg = r.Status
+			}
+			issues = append(issues, DiagnosticIssue{
+				Category:   DiagProcessingFailure,
+				Severity:   "error",
+				ReleaseID:  r.ReleaseID,
+				SourcePath: src,
+				Title:      r.Title,
+				Code:       strings.ToUpper(r.Status),
+				Message:    msg,
+				RetryHint:  hint,
+			})
+			continue
+		}
+		if r.CoverAction == "none" || r.CoverAction == "error" {
+			sev := "warn"
+			msg := "未找到可用外置或内嵌封面"
+			if r.CoverAction == "error" {
+				sev = "error"
+				msg = "封面处理或写入失败"
+			}
+			issues = append(issues, DiagnosticIssue{
+				Category:   DiagMissingCover,
+				Severity:   sev,
+				ReleaseID:  r.ReleaseID,
+				SourcePath: src,
+				Title:      r.Title,
+				Code:       "COVER_" + strings.ToUpper(r.CoverAction),
+				Message:    msg,
+				RetryHint:  hint,
+			})
+		}
+		if r.TrackCount == 0 && r.TracklistAction != "preserved" {
+			issues = append(issues, DiagnosticIssue{
+				Category:   DiagNoTracks,
+				Severity:   "warn",
+				ReleaseID:  r.ReleaseID,
+				SourcePath: src,
+				Title:      r.Title,
+				Code:       "NO_TRACKS",
+				Message:    "未探测到有效音频曲目",
+				RetryHint:  hint,
+			})
+		}
+	}
+	return newDiagnosticReport("gallery sync", summary.DryRun, summary.TotalReleases, issues, now)
 }

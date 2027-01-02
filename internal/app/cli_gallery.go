@@ -152,15 +152,16 @@ func readFileWithLimit(path string, maxBytes int64) ([]byte, error) {
 
 func runGalleryCoverRegister(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery cover-register", stderr)
-	var dbPath, coverDir, releaseID, workID, filePath string
+	var dataDir, dbPath, coverDir, releaseID, workID, filePath string
 	var asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&coverDir, "cover-dir", "", "root directory containing gallery cover images")
 	fsFlags.StringVar(&releaseID, "release", "", "target release ID (mutually exclusive with --work)")
 	fsFlags.StringVar(&workID, "work", "", "target gallery_work ID (mutually exclusive with --release)")
 	fsFlags.StringVar(&filePath, "file", "", "cover image path (relative to --cover-dir or absolute path inside it)")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery cover-register --db <db> --cover-dir <dir> (--release <id> | --work <id>) --file <path> [--json]"
+	const usage = "用法: musiclib gallery cover-register [--data-dir <dir>] [--db <db>] [--cover-dir <dir>] (--release <id> | --work <id>) --file <path> [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -168,13 +169,21 @@ func runGalleryCoverRegister(args []string, stdout, stderr io.Writer, deps galle
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
 
-	dbPath = strings.TrimSpace(dbPath)
-	coverDir = strings.TrimSpace(coverDir)
+	resolvedDB, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCover, _, _, _, err := resolveCoverDir(coverDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
+	coverDir = resolvedCover
 	releaseID = strings.TrimSpace(releaseID)
 	workID = strings.TrimSpace(workID)
 	filePath = strings.TrimSpace(filePath)
 	if dbPath == "" || coverDir == "" || filePath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db, --cover-dir, and --file are required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db, --cover-dir (or --data-dir), and --file are required", usage, ExitUsage)
 	}
 	if (releaseID == "") == (workID == "") {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "exactly one of --release or --work must be specified", usage, ExitUsage)
@@ -270,9 +279,10 @@ type lyricsSkippedFile struct {
 
 func runGalleryLyricsImport(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery lyrics-import", stderr)
-	var dbPath, releaseID, dirPath, filePath string
+	var dataDir, dbPath, releaseID, dirPath, filePath string
 	var disc, track int
 	var asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&releaseID, "release", "", "target release ID")
 	fsFlags.StringVar(&dirPath, "dir", "", "album directory to scan read-only for .lrc/.txt files")
@@ -280,7 +290,7 @@ func runGalleryLyricsImport(args []string, stdout, stderr io.Writer, deps galler
 	fsFlags.IntVar(&disc, "disc", 1, "disc number (used with --file)")
 	fsFlags.IntVar(&track, "track", 0, "track number (required with --file)")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery lyrics-import --db <db> --release <id> (--dir <album-dir> | --file <path> --disc <n> --track <n>) [--json]"
+	const usage = "用法: musiclib gallery lyrics-import [--data-dir <dir>] [--db <db>] --release <id> (--dir <album-dir> | --file <path> --disc <n> --track <n>) [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -293,12 +303,16 @@ func runGalleryLyricsImport(args []string, stdout, stderr io.Writer, deps galler
 		setFlags[f.Name] = true
 	})
 
-	dbPath = strings.TrimSpace(dbPath)
+	resolvedDB, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
 	releaseID = strings.TrimSpace(releaseID)
 	dirPath = strings.TrimSpace(dirPath)
 	filePath = strings.TrimSpace(filePath)
 	if dbPath == "" || releaseID == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db and --release are required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db (or --data-dir) and --release are required", usage, ExitUsage)
 	}
 	if (dirPath == "") == (filePath == "") {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "exactly one of --dir or --file must be specified", usage, ExitUsage)
@@ -490,9 +504,10 @@ func runGalleryLyricsImport(args []string, stdout, stderr io.Writer, deps galler
 
 func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery enrich", stderr)
-	var dbPath, releaseID, mbid, discogsToken, repertoire, cacheDir string
+	var dataDir, dbPath, releaseID, mbid, discogsToken, repertoire, cacheDir string
 	var discogsID int64
 	var linkWork, offline, dryRun, asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&releaseID, "release", "", "target release ID")
 	fsFlags.StringVar(&mbid, "mbid", "", "MusicBrainz release MBID")
@@ -504,7 +519,7 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 	fsFlags.BoolVar(&offline, "offline", false, "read cache only; fail closed on cache miss")
 	fsFlags.BoolVar(&dryRun, "dry-run", false, "preview enriched JSON without writing to database")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery enrich --db <db> --release <id> [--mbid <release-mbid>] [--discogs-id <id>] [--discogs-token <tok>] [--repertoire pop|classical|other] [--link-work] [--cache-dir <dir>] [--offline] [--dry-run] [--json]"
+	const usage = "用法: musiclib gallery enrich [--data-dir <dir>] [--db <db>] --release <id> [--mbid <release-mbid>] [--discogs-id <id>] [--discogs-token <tok>] [--repertoire pop|classical|other] [--link-work] [--cache-dir <dir>] [--offline] [--dry-run] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -517,7 +532,16 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 		setFlags[f.Name] = true
 	})
 
-	dbPath = strings.TrimSpace(dbPath)
+	resolvedDB, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCacheDir, err := resolveLookupCacheDir(cacheDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
+	cacheDir = resolvedCacheDir
 	releaseID = strings.TrimSpace(releaseID)
 	mbid = strings.TrimSpace(mbid)
 	repertoire = strings.TrimSpace(repertoire)
@@ -527,7 +551,7 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 	}
 
 	if dbPath == "" || releaseID == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db and --release are required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db (or --data-dir) and --release are required", usage, ExitUsage)
 	}
 	hasMBID := mbid != ""
 	hasDiscogs := setFlags["discogs-id"]
@@ -542,10 +566,7 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 	}
 
 	ctx := context.Background()
-	var (
-		db  *sql.DB
-		err error
-	)
+	var db *sql.DB
 	if dryRun {
 		db, err = storage.OpenQueryOnly(ctx, dbPath)
 	} else {
@@ -736,20 +757,24 @@ func primaryArtistIDFromRelease(rel core.Release) string {
 
 func runGalleryStatus(args []string, stdout, stderr io.Writer) int {
 	fsFlags := newFlagSet("gallery status", stderr)
-	var dbPath string
+	var dataDir, dbPath string
 	var asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (opened read-only)")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery status --db <db> [--json]"
+	const usage = "用法: musiclib gallery status [--data-dir <dir>] [--db <db>] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
-	dbPath = strings.TrimSpace(dbPath)
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
 	if dbPath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db is required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db or --data-dir is required", usage, ExitUsage)
 	}
 
 	ctx := context.Background()
@@ -777,20 +802,24 @@ func runGalleryStatus(args []string, stdout, stderr io.Writer) int {
 
 func runGallerySearchReindex(args []string, stdout, stderr io.Writer) int {
 	fsFlags := newFlagSet("gallery search-reindex", stderr)
-	var dbPath string
+	var dataDir, dbPath string
 	var asJSON bool
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery search-reindex --db <db> [--json]"
+	const usage = "用法: musiclib gallery search-reindex [--data-dir <dir>] [--db <db>] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
-	dbPath = strings.TrimSpace(dbPath)
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
 	if dbPath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db is required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db or --data-dir is required", usage, ExitUsage)
 	}
 
 	ctx := context.Background()

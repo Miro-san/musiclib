@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/branches/gallery"
@@ -77,11 +78,13 @@ type enrichBatchSummaryReport struct {
 
 func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps galleryCLIDeps) int {
 	fsFlags := newFlagSet("gallery enrich-batch", stderr)
-	var dbPath, releaseID, translateLang, discogsToken, cacheDir string
+	var dataDir, dbPath, releaseID, translateLang, discogsToken, cacheDir, reportOut string
 	var withLyrics, strictLRCLIB, includeClassical, autoMatch, offline, force, dryRun, asJSON bool
 	var limit int
+	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path")
 	fsFlags.StringVar(&releaseID, "release", "", "optional single release ID to enrich")
+	fsFlags.StringVar(&reportOut, "report-out", "", "optional diagnostic_report/v1 JSON path (defaults to <data-dir>/reports/gallery-enrich-batch-<ts>.json when not --dry-run)")
 	fsFlags.BoolVar(&withLyrics, "with-lyrics", false, "fetch missing original-language lyrics from LRCLIB")
 	fsFlags.BoolVar(&strictLRCLIB, "strict-lrclib", false, "skip writing LRCLIB lyrics that trigger duration overflow or short-track warnings")
 	fsFlags.StringVar(&translateLang, "translate-lang", "", "optional target language for non-Chinese lyric translation (e.g. zh-Hans)")
@@ -92,9 +95,9 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 	fsFlags.BoolVar(&offline, "offline", false, "read cache only; fail closed on cache miss")
 	fsFlags.IntVar(&limit, "limit", 0, "maximum number of releases to process (0 means unlimited)")
 	fsFlags.BoolVar(&force, "force", false, "re-fetch existing external archives, lrclib lyrics, and non-manual translations")
-	fsFlags.BoolVar(&dryRun, "dry-run", false, "preview changes read-only without writing to database")
+	fsFlags.BoolVar(&dryRun, "dry-run", false, "preview changes read-only without writing to database or automatic reports")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib gallery enrich-batch --db <db> [--release <id>] [--with-lyrics] [--strict-lrclib] [--translate-lang <lang>] [--include-classical] [--auto-match] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] [--limit <n>] [--force] [--dry-run] [--json]"
+	const usage = "用法: musiclib gallery enrich-batch [--data-dir <dir>] [--db <db>] [--release <id>] [--report-out <path>] [--with-lyrics] [--strict-lrclib] [--translate-lang <lang>] [--include-classical] [--auto-match] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] [--limit <n>] [--force] [--dry-run] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -102,20 +105,37 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), usage, ExitUsage)
 	}
 
-	dbPath = strings.TrimSpace(dbPath)
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	resolvedCacheDir, err := resolveLookupCacheDir(cacheDir, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
+	}
+	dbPath = resolvedDB
 	releaseID = strings.TrimSpace(releaseID)
 	translateLang = strings.TrimSpace(translateLang)
-	cacheDir = strings.TrimSpace(cacheDir)
+	cacheDir = resolvedCacheDir
 	discogsToken = strings.TrimSpace(discogsToken)
 	if discogsToken == "" {
 		discogsToken = strings.TrimSpace(os.Getenv(envDiscogsToken))
 	}
 
 	if dbPath == "" {
-		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db is required", usage, ExitUsage)
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--db or --data-dir is required", usage, ExitUsage)
 	}
 	if limit < 0 {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--limit must be >= 0", usage, ExitUsage)
+	}
+	nowFn := time.Now
+	if deps.now != nil {
+		nowFn = deps.now
+	}
+	// Owner decision: gallery enrich-batch --dry-run stays strictly zero-write unless explicit --report-out.
+	reportPath, reportEnsureDir, err := resolveReportOutPath(reportOut, layout, hasDataDir, !dryRun, "gallery-enrich-batch", nowFn())
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), usage, ExitUsage)
 	}
 
 	// Validate translation configuration up front (fail-closed with ExitUsage).
@@ -626,6 +646,15 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 		summary.Releases = append(summary.Releases, rep)
 	}
 
+	var diagReport *DiagnosticReport
+	if reportPath != "" {
+		dr := buildGalleryEnrichBatchDiagnosticReport(summary, nowFn())
+		if werr := writeDiagnosticReportAtomic(reportPath, reportEnsureDir, dr); werr != nil {
+			return writeCLIError(stderr, asJSON, "REPORT_WRITE_FAILED", werr.Error(), "检查 --report-out 路径及目录权限", ExitRuntime)
+		}
+		diagReport = &dr
+	}
+
 	if asJSON {
 		_ = writeJSON(stdout, summary)
 		return ExitOK
@@ -645,7 +674,80 @@ func runGalleryEnrichBatch(args []string, stdout, stderr io.Writer, deps gallery
 		fmt.Fprintf(stdout, "  译文(%s): created=%d, skipped_zh=%d, skipped_unchanged=%d, skipped_manual=%d, skipped_classical=%d, errors=%d\n",
 			translateLang, summary.TranslationsCreated, summary.TranslationsSkippedZH, summary.TranslationsSkippedSame, summary.TranslationsSkippedMan, summary.TranslationsSkippedClass, summary.TranslationsErrors)
 	}
+	if diagReport != nil {
+		fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, diagReport.Summary.IssueCount)
+	}
 	return ExitOK
+}
+
+func buildGalleryEnrichBatchDiagnosticReport(summary enrichBatchSummaryReport, now time.Time) DiagnosticReport {
+	issues := make([]DiagnosticIssue, 0)
+	for _, r := range summary.Releases {
+		hint := ""
+		if r.ReleaseID != "" {
+			hint = fmt.Sprintf("musiclib gallery enrich-batch --release %s", r.ReleaseID)
+		}
+		switch r.ArchiveAction {
+		case "skipped_no_external_id", "not_found":
+			issues = append(issues, DiagnosticIssue{
+				Category:  DiagUnmatchedIdentifier,
+				Severity:  "warn",
+				ReleaseID: r.ReleaseID,
+				Artist:    r.Artist,
+				Title:     r.Title,
+				Code:      strings.ToUpper(r.ArchiveAction),
+				Message:   "缺少外部 ID 或未命中外部档案匹配",
+				RetryHint: hint,
+			})
+		case "needs_review":
+			issues = append(issues, DiagnosticIssue{
+				Category:  DiagLowConfidenceMetadata,
+				Severity:  "warn",
+				ReleaseID: r.ReleaseID,
+				Artist:    r.Artist,
+				Title:     r.Title,
+				Code:      "NEEDS_REVIEW",
+				Message:   fmt.Sprintf("自动匹配存在歧义（候选 %d 条），需人工复核", len(r.AutoMatchCandidates)),
+				RetryHint: hint,
+			})
+		case "error":
+			issues = append(issues, DiagnosticIssue{
+				Category:  DiagProcessingFailure,
+				Severity:  "error",
+				ReleaseID: r.ReleaseID,
+				Artist:    r.Artist,
+				Title:     r.Title,
+				Code:      "ARCHIVE_ERROR",
+				Message:   r.Error,
+				RetryHint: hint,
+			})
+		}
+		if len(r.LyricWarnings) > 0 {
+			issues = append(issues, DiagnosticIssue{
+				Category:  DiagLowConfidenceMetadata,
+				Severity:  "warn",
+				ReleaseID: r.ReleaseID,
+				Artist:    r.Artist,
+				Title:     r.Title,
+				Code:      "LYRIC_VALIDATION_WARNING",
+				Message:   fmt.Sprintf("检测到 %d 条歌词置信度/时长告警", len(r.LyricWarnings)),
+				RetryHint: hint,
+			})
+		}
+		if r.LyricsErrors > 0 || r.TranslationsErrors > 0 {
+			issues = append(issues, DiagnosticIssue{
+				Category:  DiagProcessingFailure,
+				Severity:  "error",
+				ReleaseID: r.ReleaseID,
+				Artist:    r.Artist,
+				Title:     r.Title,
+				Code:      "LYRIC_OR_TRANSLATION_ERROR",
+				Message:   fmt.Sprintf("歌词错误 %d 条，译文错误 %d 条", r.LyricsErrors, r.TranslationsErrors),
+				RetryHint: hint,
+			})
+		}
+	}
+	return newDiagnosticReport("gallery enrich-batch", summary.DryRun, summary.ProcessedReleases, issues, now)
 }
 
 func isExternalArchiveSource(src string) bool {

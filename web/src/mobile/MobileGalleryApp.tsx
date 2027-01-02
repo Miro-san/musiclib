@@ -33,6 +33,7 @@ import { PopHallScreen } from "./components/PopHallScreen";
 import { ClassicalHallScreen } from "./components/ClassicalHallScreen";
 import { DetailLayer } from "./components/DetailLayers";
 import { BottomOverlays } from "./components/Overlays";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 
 const THEME_STORAGE_KEY = "musiclib_mobile_v5_theme";
 
@@ -371,88 +372,119 @@ export default function MobileGalleryApp({
 
       {/* Main Viewport */}
       <main className="ml-shell">
-        {loading ? (
-          <div className="min-h-[70dvh] flex items-center justify-center text-sm opacity-65">
-            正在载入移动唱片馆…
-          </div>
-        ) : view === "lobby" ? (
-          <LobbyScreen
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
-            dataSourceLabel={dataSourceLabel}
-            todayCards={todayCards}
-            todayIdx={todayIdx}
-            onTodayIdxChange={setTodayIdx}
-            popTotal={popAlbums.length}
-            classicalWorksTotal={classicalWorks.length}
-            classicalRecordingsTotal={classicalRecordingsTotal}
-            recentPop={popAlbums}
-            recentClassical={classicalWorks}
-            onEnterPop={() => setView("pop")}
-            onEnterClassical={() => setView("classical")}
-            onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-          />
-        ) : view === "pop" ? (
-          <PopHallScreen
-            mode={dataSource}
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
-            activeTab={popTab}
-            onTabChange={setPopTab}
-            albums={popAlbums}
-            artists={popArtists}
-            currentAlbumIdx={popAlbumIdx}
-            onCurrentAlbumIdxChange={setPopAlbumIdx}
-            onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-          />
-        ) : (
-          <ClassicalHallScreen
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
-            activeTab={classicalTab}
-            onTabChange={setClassicalTab}
-            works={classicalWorks}
-            composers={classicalComposers}
-            performers={classicalPerformers}
-            currentWorkIdx={classicalWorkIdx}
-            onCurrentWorkIdxChange={setClassicalWorkIdx}
-            onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-          />
-        )}
+        <ErrorBoundary
+          scope="section"
+          scopeLabel={
+            view === "lobby"
+              ? "移动馆大堂"
+              : view === "pop"
+                ? "移动流行馆"
+                : "移动古典馆"
+          }
+          appVersion={backendMeta?.version ?? "dev"}
+          resetKey={`${view}:${popTab}:${classicalTab}`}
+          homeHref="/m"
+        >
+          {loading ? (
+            <div className="min-h-[70dvh] flex items-center justify-center text-sm opacity-65">
+              正在载入移动唱片馆…
+            </div>
+          ) : view === "lobby" ? (
+            <LobbyScreen
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              dataSourceLabel={dataSourceLabel}
+              todayCards={todayCards}
+              todayIdx={todayIdx}
+              onTodayIdxChange={setTodayIdx}
+              popTotal={popAlbums.length}
+              classicalWorksTotal={classicalWorks.length}
+              classicalRecordingsTotal={classicalRecordingsTotal}
+              recentPop={popAlbums}
+              recentClassical={classicalWorks}
+              onEnterPop={() => setView("pop")}
+              onEnterClassical={() => setView("classical")}
+              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            />
+          ) : view === "pop" ? (
+            <PopHallScreen
+              mode={dataSource}
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              activeTab={popTab}
+              onTabChange={setPopTab}
+              albums={popAlbums}
+              artists={popArtists}
+              currentAlbumIdx={popAlbumIdx}
+              onCurrentAlbumIdxChange={setPopAlbumIdx}
+              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            />
+          ) : (
+            <ClassicalHallScreen
+              theme={theme}
+              onToggleTheme={handleToggleTheme}
+              activeTab={classicalTab}
+              onTabChange={setClassicalTab}
+              works={classicalWorks}
+              composers={classicalComposers}
+              performers={classicalPerformers}
+              currentWorkIdx={classicalWorkIdx}
+              onCurrentWorkIdxChange={setClassicalWorkIdx}
+              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            />
+          )}
+        </ErrorBoundary>
       </main>
 
       {/* Bottom 3-part Dock & Sheets (hidden while inside an elevated detail layer) */}
       {!activeDetail && (
-        <BottomOverlays
-          mode={dataSource}
-          view={view}
-          showNavigatorOrb={showNavigatorOrb}
-          intakeEnabled={Boolean(backendMeta?.intake_enabled)}
-          popAlbums={popAlbums}
-          classicalWorks={classicalWorks}
-          currentPopIdx={popAlbumIdx}
-          currentClassicalIdx={classicalWorkIdx}
-          onSelectView={(nextView) => setView(nextView)}
-          onJumpPopIdx={(idx) => setPopAlbumIdx(idx)}
-          onJumpClassicalIdx={(idx) => setClassicalWorkIdx(idx)}
-          onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-          onToast={showToast}
-          onIntakeCommitted={loadAll}
-        />
+        <ErrorBoundary
+          scope="overlay"
+          scopeLabel="移动馆底部弹层"
+          appVersion={backendMeta?.version ?? "dev"}
+          resetKey={view}
+          homeHref="/m"
+        >
+          <BottomOverlays
+            mode={dataSource}
+            view={view}
+            showNavigatorOrb={showNavigatorOrb}
+            intakeEnabled={Boolean(backendMeta?.intake_enabled)}
+            popAlbums={popAlbums}
+            classicalWorks={classicalWorks}
+            currentPopIdx={popAlbumIdx}
+            currentClassicalIdx={classicalWorkIdx}
+            onSelectView={(nextView) => setView(nextView)}
+            onJumpPopIdx={(idx) => setPopAlbumIdx(idx)}
+            onJumpClassicalIdx={(idx) => setClassicalWorkIdx(idx)}
+            onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            onToast={showToast}
+            onIntakeCommitted={loadAll}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Elevated Detail Layer */}
       {activeDetail && (
-        <DetailLayer
-          mode={dataSource}
-          galleryWritable={Boolean(backendMeta?.gallery_writable)}
-          entry={activeDetail}
-          stackDepth={navState.stack.length}
-          onPop={handlePopDetail}
-          onClearAll={handleClearDetail}
-          onPush={handleOpenDetail}
-          onToast={showToast}
-        />
+        <ErrorBoundary
+          scope="overlay"
+          scopeLabel="移动馆详情层"
+          appVersion={backendMeta?.version ?? "dev"}
+          resetKey={`${activeDetail.type}:${activeDetail.id}`}
+          homeHref="/m"
+          onReset={handlePopDetail}
+        >
+          <DetailLayer
+            mode={dataSource}
+            galleryWritable={Boolean(backendMeta?.gallery_writable)}
+            entry={activeDetail}
+            stackDepth={navState.stack.length}
+            onPop={handlePopDetail}
+            onClearAll={handleClearDetail}
+            onPush={handleOpenDetail}
+            onToast={showToast}
+          />
+        </ErrorBoundary>
       )}
 
       {/* Toast */}
