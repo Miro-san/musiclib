@@ -1,0 +1,339 @@
+name: Weekly Health Review
+
+on:
+  schedule:
+    # Every Monday at 02:00 UTC (10:00 CST)
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: health-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  health-review:
+    name: Weekly Health Review (Report Only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Prepare report workspace
+        run: |
+          mkdir -p /tmp/health-review/logs
+
+      # ------------------------------------------------------------------
+      # Go checks (non-blocking report mode)
+      # ------------------------------------------------------------------
+      - name: Install audio tools for Go tests
+        continue-on-error: true
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg flac atomicparsley
+
+      - name: Install Go health-check tools
+        id: go_tools
+        continue-on-error: true
+        run: |
+          go install golang.org/x/tools/cmd/deadcode@latest
+          go install honnef.co/go/tools/cmd/staticcheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Go deadcode check
+        id: go_deadcode
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          deadcode ./... 2>&1 | tee /tmp/health-review/logs/go-deadcode.log
+
+      - name: Go staticcheck
+        id: go_staticcheck
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          staticcheck ./... 2>&1 | tee /tmp/health-review/logs/go-staticcheck.log
+
+      - name: Go govulncheck
+        id: go_govulncheck
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          govulncheck ./... 2>&1 | tee /tmp/health-review/logs/go-govulncheck.log
+
+      - name: Go race tests
+        id: go_race
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          go test -race ./... 2>&1 | tee /tmp/health-review/logs/go-race.log
+
+      # ------------------------------------------------------------------
+      # Web checks (non-blocking report mode)
+      # ------------------------------------------------------------------
+      - name: Web install dependencies
+        id: web_ci
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm --prefix web ci 2>&1 | tee /tmp/health-review/logs/web-ci.log
+
+      - name: Web knip (unused files, exports & dependencies)
+        id: web_knip
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          (cd web && npx --yes knip --reporter compact) 2>&1 | tee /tmp/health-review/logs/web-knip.log
+
+      - name: Web build
+        id: web_build
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm --prefix web run build 2>&1 | tee /tmp/health-review/logs/web-build.log
+
+      - name: Web tests
+        id: web_test
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm --prefix web test 2>&1 | tee /tmp/health-review/logs/web-test.log
+
+      # ------------------------------------------------------------------
+      # Playwright Core User Journey Smoke Tests (Template — enable once scripts exist)
+      # ------------------------------------------------------------------
+      # - name: Install Playwright Chromium
+      #   id: pw_install
+      #   continue-on-error: true
+      #   run: npm --prefix web exec playwright install --with-deps chromium
+      #
+      # - name: Run Playwright core user journey smoke tests
+      #   id: pw_smoke
+      #   continue-on-error: true
+      #   env:
+      #     CI: "true"
+      #   run: |
+      #     set -o pipefail
+      #     # Example core journeys to cover once web/e2e/smoke.spec.ts is added:
+      #     # 1. Gallery wall load & album detail drawer/overlay
+      #     # 2. Cmd+K / FTS5 search & cross-hall navigation
+      #     # 3. Mobile /m stage carousel & intake queue view
+      #     npm --prefix web exec playwright test e2e/smoke.spec.ts --reporter=list 2>&1 | tee /tmp/health-review/logs/playwright-smoke.log
+      #
+      # - name: Upload Playwright report (on failure)
+      #   if: steps.pw_smoke.outcome == 'failure'
+      #   uses: actions/upload-artifact@v7
+      #   with:
+      #     name: musiclib-playwright-report
+      #     path: web/playwright-report/
+      #     retention-days: 14
+
+      # ------------------------------------------------------------------
+      # Generate Markdown Report & Job Summary
+      # ------------------------------------------------------------------
+      - name: Build Markdown health report
+        if: always()
+        env:
+          OUTCOME_GO_DEADCODE: ${{ steps.go_deadcode.outcome }}
+          OUTCOME_GO_STATICCHECK: ${{ steps.go_staticcheck.outcome }}
+          OUTCOME_GO_GOVULNCHECK: ${{ steps.go_govulncheck.outcome }}
+          OUTCOME_GO_RACE: ${{ steps.go_race.outcome }}
+          OUTCOME_WEB_CI: ${{ steps.web_ci.outcome }}
+          OUTCOME_WEB_KNIP: ${{ steps.web_knip.outcome }}
+          OUTCOME_WEB_BUILD: ${{ steps.web_build.outcome }}
+          OUTCOME_WEB_TEST: ${{ steps.web_test.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          REPORT="/tmp/health-review/health-report.md"
+          RUN_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          badge() {
+            case "$1" in
+              success) echo "✅ Pass" ;;
+              failure) echo "⚠️ Findings / Failed" ;;
+              skipped) echo "⏭️ Skipped" ;;
+              *) echo "ℹ️ ${1:-unknown}" ;;
+            esac
+          }
+
+          append_section() {
+            local title="$1"
+            local outcome="$2"
+            local logfile="$3"
+            local max_lines="${4:-120}"
+
+            {
+              echo "<details>"
+              echo "<summary><strong>${title}</strong> — $(badge "$outcome")</summary>"
+              echo ""
+              if [ -s "$logfile" ]; then
+                local total_lines
+                total_lines="$(wc -l < "$logfile" | tr -d ' ')"
+                echo '```text'
+                head -n "$max_lines" "$logfile"
+                echo '```'
+                if [ "$total_lines" -gt "$max_lines" ]; then
+                  echo "_Output truncated (${max_lines}/${total_lines} lines). See workflow artifact for full log._"
+                fi
+              else
+                echo "_No output (clean or not executed)._"
+              fi
+              echo ""
+              echo "</details>"
+              echo ""
+            } >> "$REPORT"
+          }
+
+          {
+            echo "# MusicLib Weekly Health Review"
+            echo ""
+            echo "- **Updated:** ${RUN_DATE}"
+            echo "- **Branch / Commit:** \`${REF_NAME}\` (\`${COMMIT_SHA:0:7}\`)"
+            echo "- **Workflow Run:** [View Run](${RUN_URL})"
+            echo "- **Mode:** Non-blocking report mode (\`continue-on-error: true\`)"
+            echo ""
+            echo "## Summary"
+            echo ""
+            echo "| Area | Check | Status |"
+            echo "| --- | --- | --- |"
+            echo "| Go | \`deadcode ./...\` | $(badge "$OUTCOME_GO_DEADCODE") |"
+            echo "| Go | \`staticcheck ./...\` | $(badge "$OUTCOME_GO_STATICCHECK") |"
+            echo "| Go | \`govulncheck ./...\` | $(badge "$OUTCOME_GO_GOVULNCHECK") |"
+            echo "| Go | \`go test -race ./...\` | $(badge "$OUTCOME_GO_RACE") |"
+            echo "| Web | \`npm --prefix web ci\` | $(badge "$OUTCOME_WEB_CI") |"
+            echo "| Web | \`knip\` (unused files/exports/deps) | $(badge "$OUTCOME_WEB_KNIP") |"
+            echo "| Web | \`npm --prefix web run build\` | $(badge "$OUTCOME_WEB_BUILD") |"
+            echo "| Web | \`npm --prefix web test\` | $(badge "$OUTCOME_WEB_TEST") |"
+            echo "| E2E | Playwright smoke journey | ⏸️ Placeholder (commented out) |"
+            echo ""
+            echo "## Details"
+            echo ""
+          } > "$REPORT"
+
+          append_section "Go: deadcode ./..." "$OUTCOME_GO_DEADCODE" "/tmp/health-review/logs/go-deadcode.log" 100
+          append_section "Go: staticcheck ./..." "$OUTCOME_GO_STATICCHECK" "/tmp/health-review/logs/go-staticcheck.log" 100
+          append_section "Go: govulncheck ./..." "$OUTCOME_GO_GOVULNCHECK" "/tmp/health-review/logs/go-govulncheck.log" 100
+          append_section "Go: go test -race ./..." "$OUTCOME_GO_RACE" "/tmp/health-review/logs/go-race.log" 120
+          append_section "Web: npm --prefix web ci" "$OUTCOME_WEB_CI" "/tmp/health-review/logs/web-ci.log" 60
+          append_section "Web: knip" "$OUTCOME_WEB_KNIP" "/tmp/health-review/logs/web-knip.log" 120
+          append_section "Web: npm --prefix web run build" "$OUTCOME_WEB_BUILD" "/tmp/health-review/logs/web-build.log" 80
+          append_section "Web: npm --prefix web test" "$OUTCOME_WEB_TEST" "/tmp/health-review/logs/web-test.log" 100
+
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Markdown report artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: musiclib-health-review-report
+          path: |
+            /tmp/health-review/health-report.md
+            /tmp/health-review/logs/
+          retention-days: 30
+
+      - name: Create or update pinned Health Review Issue
+        if: always()
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const fs = require("fs");
+            const reportPath = "/tmp/health-review/health-report.md";
+            const rawBody = fs.existsSync(reportPath)
+              ? fs.readFileSync(reportPath, "utf8")
+              : "Health report file was not generated.";
+            // Guard against GitHub Issue body length limit (65,536 chars)
+            const maxChars = 60000;
+            const body =
+              rawBody.length > maxChars
+                ? `${rawBody.slice(0, maxChars)}\n\n_Report truncated to fit GitHub Issue limit. Download the workflow artifact for full logs._`
+                : rawBody;
+
+            const issueTitle = "[Health Review] MusicLib Weekly Health Report";
+            const labelName = "health-review";
+            const { owner, repo } = context.repo;
+
+            // Ensure label exists (best-effort)
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: labelName });
+            } catch (err) {
+              if (err.status === 404) {
+                try {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name: labelName,
+                    color: "0e8a16",
+                    description: "Automated weekly repository health review report",
+                  });
+                } catch (_) {
+                  // Ignore if label creation fails due to permissions or race
+                }
+              }
+            }
+
+            const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+              owner,
+              repo,
+              state: "open",
+              per_page: 100,
+            });
+            const existing = openIssues.find(
+              (issue) => !issue.pull_request && issue.title === issueTitle
+            );
+
+            let issueNodeId = null;
+            if (existing) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: existing.number,
+                body,
+              });
+              issueNodeId = existing.node_id;
+              core.info(`Updated existing Health Review issue #${existing.number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner,
+                repo,
+                title: issueTitle,
+                body,
+                labels: [labelName],
+              });
+              issueNodeId = created.data.node_id;
+              core.info(`Created Health Review issue #${created.data.number}`);
+            }
+
+            // Best-effort pin (requires permissions & <3 pinned issues; never fail the run)
+            if (issueNodeId) {
+              try {
+                await github.graphql(
+                  `mutation($issueId: ID!) {
+                    pinIssue(input: { issueId: $issueId }) {
+                      issue { id }
+                    }
+                  }`,
+                  { issueId: issueNodeId }
+                );
+              } catch (err) {
+                core.info(`Pinning skipped or already pinned: ${err.message}`);
+              }
+            }
