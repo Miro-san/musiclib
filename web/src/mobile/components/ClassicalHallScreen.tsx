@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ClassicalComposerSummary,
   ClassicalPerformerSummaryDTO,
@@ -22,6 +22,7 @@ interface ClassicalHallScreenProps {
   composers: ClassicalComposerSummary[];
   performers: ClassicalPerformerSummaryDTO[];
   currentWorkIdx: number;
+  jumpToken?: number;
   onCurrentWorkIdxChange: (idx: number) => void;
   onOpenDetail: (type: NavEntryType, id: string) => void;
 }
@@ -38,6 +39,7 @@ export function ClassicalHallScreen({
   composers,
   performers,
   currentWorkIdx,
+  jumpToken = 0,
   onCurrentWorkIdxChange,
   onOpenDetail,
 }: ClassicalHallScreenProps) {
@@ -48,6 +50,8 @@ export function ClassicalHallScreen({
   const pagerRef = useRef<HTMLDivElement>(null);
   const stageScrollRef = useRef<HTMLDivElement>(null);
   const pagerLockUntil = useRef<number>(0);
+  const stageRestoredRef = useRef(false);
+  const lastJumpTokenRef = useRef(jumpToken);
 
   const safeIdx =
     works.length > 0 ? Math.max(0, Math.min(works.length - 1, currentWorkIdx)) : 0;
@@ -55,6 +59,23 @@ export function ClassicalHallScreen({
     () => new Set(getWindowedIndices(safeIdx, works.length, 1)),
     [safeIdx, works.length]
   );
+
+  // Silent synchronous restore on mount (and when list loads from 0 -> N) so
+  // returning from Lobby lands immediately on the remembered work with zero fly-scroll.
+  useLayoutEffect(() => {
+    const pager = pagerRef.current;
+    if (pager && activeTab > 0) {
+      const target = pager.children[activeTab] as HTMLElement | undefined;
+      if (target) {
+        pager.scrollLeft = target.offsetLeft;
+      }
+    }
+    const sc = stageScrollRef.current;
+    if (!sc || works.length === 0 || stageRestoredRef.current) return;
+    const h = sc.clientHeight || 1;
+    sc.scrollTop = safeIdx * h;
+    stageRestoredRef.current = true;
+  }, [works.length, safeIdx, activeTab]);
 
   // Sync horizontal pager when activeTab changes
   useEffect(() => {
@@ -68,16 +89,15 @@ export function ClassicalHallScreen({
     }
   }, [activeTab]);
 
-  // Sync vertical stage scroll when currentWorkIdx jumps via Quick Navigator
+  // Smooth vertical stage scroll ONLY when triggered explicitly via Quick Navigator jumpToken
   useEffect(() => {
+    if (jumpToken === lastJumpTokenRef.current) return;
+    lastJumpTokenRef.current = jumpToken;
     const sc = stageScrollRef.current;
     if (!sc || works.length === 0) return;
     const h = sc.clientHeight || 1;
-    const curVisIdx = Math.round(sc.scrollTop / h);
-    if (curVisIdx !== safeIdx) {
-      sc.scrollTo({ top: safeIdx * h, behavior: "smooth" });
-    }
-  }, [safeIdx, works.length]);
+    sc.scrollTo({ top: safeIdx * h, behavior: "smooth" });
+  }, [jumpToken, safeIdx, works.length]);
 
   useEffect(() => {
     setFlippedWorkId(null);
@@ -107,7 +127,17 @@ export function ClassicalHallScreen({
   };
 
   const handleTabClick = (idx: ClassicalTabIndex) => {
-    if (idx === activeTab) return;
+    if (idx === activeTab) {
+      if (idx === 0) {
+        if (safeIdx > 0) {
+          onCurrentWorkIdxChange(0);
+          stageScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        } else if (flippedWorkId) {
+          setFlippedWorkId(null);
+        }
+      }
+      return;
+    }
     pagerLockUntil.current = Date.now() + 380;
     const pager = pagerRef.current;
     const target = pager?.children[idx] as HTMLElement | undefined;

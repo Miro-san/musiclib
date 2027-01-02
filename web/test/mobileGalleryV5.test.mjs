@@ -10,6 +10,7 @@ import {
   navPush,
   navReplaceTop,
   navTop,
+  pickInitialStageIndex,
   resolveSearchHitTarget,
   stripMobileLrcTimestamps,
 } from "../src/mobile/navigation.ts";
@@ -92,6 +93,13 @@ test("buildAdaptivePalette generates valid day/night Silk tokens and falls back 
   assert.match(pal.day.bg, /^#[0-9a-f]{6}$/i);
   assert.match(pal.night.bg, /^#[0-9a-f]{6}$/i);
   assert.notEqual(pal.day.bg, pal.night.bg);
+
+  // Backend /api/v1/pop/albums returns dominant_rgb as CSV "R,G,B" (e.g. "211,234,172")
+  const csvPal = buildAdaptivePalette("211,234,172");
+  assert.notEqual(csvPal.day.bg, DEFAULT_POP_PALETTE.day.bg);
+  assert.match(csvPal.day.silk1, /rgba\(211, 234, 172,/);
+  assert.deepEqual(buildAdaptivePalette("300,0,0"), DEFAULT_POP_PALETTE);
+  assert.deepEqual(buildAdaptivePalette("rgb(3, 67, 155)").day.silk1, buildAdaptivePalette("#03439b").day.silk1);
   assert.match(pal.day.accent, /^#[0-9a-f]{6}$/i);
   assert.match(pal.night.accent, /^#[0-9a-f]{6}$/i);
   assert.match(pal.day.silk1, /radial-gradient/);
@@ -313,4 +321,32 @@ test("formatSearchHitSubtitle and formatCreditRole localize English role and era
   assert.equal(formatCreditRole("producer"), "制作人");
   assert.equal(formatCreditRole("arranger"), "编曲");
   assert.equal(formatCreditRole("混音师"), "混音师");
+});
+
+test("pickInitialStageIndex is deterministic with injected rng and bounds safely", () => {
+  assert.equal(pickInitialStageIndex(0, () => 0.9), 0);
+  assert.equal(pickInitialStageIndex(1, () => 0.9), 0);
+  assert.equal(pickInitialStageIndex(8, () => 0), 0);
+  assert.equal(pickInitialStageIndex(8, () => 0.49), 3);
+  assert.equal(pickInitialStageIndex(8, () => 0.9999), 7);
+  assert.equal(pickInitialStageIndex(8, () => 5), 7);
+  assert.equal(pickInitialStageIndex(8, () => -1), 0);
+});
+
+test("mobile motion polish, search header, and classical detail parity contracts are present", async () => {
+  const fs = await import("node:fs/promises");
+  const overlays = await fs.readFile(new URL("../src/mobile/components/Overlays.tsx", import.meta.url), "utf8");
+  assert.ok(overlays.includes('label: "专辑 / 发行"'));
+  assert.ok(!overlays.includes('label: "流行 · 专辑"'));
+
+  const css = await fs.readFile(new URL("../src/mobile/mobile.css", import.meta.url), "utf8");
+  assert.ok(css.includes(".ml-ambient-layer"));
+  assert.ok(css.includes(".ml-view-stage"));
+  assert.ok(css.includes("prefers-reduced-motion"));
+
+  const detail = await fs.readFile(new URL("../src/mobile/components/DetailLayers.tsx", import.meta.url), "utf8");
+  assert.ok(detail.includes("data.work.nickname"));
+  assert.ok(detail.includes("data.composer.bio_short"));
+  assert.ok(detail.includes("rel.tracks"));
+  assert.ok(detail.includes("ml-cl-track-row"));
 });

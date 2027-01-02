@@ -226,3 +226,17 @@ export function stripMobileLrcTimestamps(lrc: string): string {
     .join("\n")
     .trim();
 }
+
+/**
+ * Picks a cold-start initial stage index in [0, total - 1]. Accepts an
+ * optional rng in [0, 1) so unit tests remain fully deterministic.
+ */
+export function pickInitialStageIndex(
+  total: number,
+  rng: () => number = Math.random
+): number {
+  if (!Number.isFinite(total) || total <= 1) return 0;
+  const raw = rng();
+  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(0.9999999, raw)) : 0;
+  return Math.max(0, Math.min(total - 1, Math.floor(clamped * total)));
+}

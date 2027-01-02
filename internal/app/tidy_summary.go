@@ -94,6 +94,9 @@ func RenderTidyPlanSummary(plan tidy.TidyPlan) string {
 			if tr.ResizeEmbedCover {
 				ops = append(ops, fmt.Sprintf("内嵌封面瘦身≤%dpx", plan.MaxEmbedCoverPx))
 			}
+			if tr.EmbedExternalCover {
+				ops = append(ops, fmt.Sprintf("嵌入外置封面≤%dpx", plan.MaxEmbedCoverPx))
+			}
 			ops = append(ops, tr.TagDiff...)
 			opStr := "保持原标签"
 			if len(ops) > 0 {

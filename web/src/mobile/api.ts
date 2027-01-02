@@ -944,6 +944,7 @@ export const mobileApi = {
           recording_count: w.recording_count,
           has_live: w.has_live,
           has_excerpt_only: w.has_excerpt_only,
+          cover_url: w.cover_url,
         }));
       return {
         composer: {

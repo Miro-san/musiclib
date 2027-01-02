@@ -174,41 +174,79 @@
 }
 
 /* ==========================================================================
-   2-LAYER ANIMATED SILK AMBIENT CANVAS
+   DUAL-BUFFER CROSS-FADING SILK AMBIENT CANVAS & VIEW STAGE TRANSITION
    ========================================================================== */
 .ml-mobile-root .ml-ambient {
   position: absolute;
-  inset: -10%;
+  inset: 0;
   pointer-events: none;
   z-index: 0;
-  filter: blur(42px);
+  overflow: hidden;
+}
+
+.ml-mobile-root .ml-ambient-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--layer-shell-bg, var(--shell-bg));
+  opacity: 0;
+  transition: opacity 0.65s var(--ease-out);
+  will-change: opacity;
+}
+
+.ml-mobile-root .ml-ambient-layer.is-active {
+  opacity: 1;
+}
+
+.ml-mobile-root .ml-ambient-silk-wrap {
+  position: absolute;
+  inset: -14%;
+  pointer-events: none;
+  filter: blur(44px);
 }
 
 .ml-mobile-root .ml-silk {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 
 .ml-mobile-root .ml-silk-1 {
-  background: var(--silk-1);
-  animation: mlSilk1 20s ease-in-out infinite alternate;
+  background: var(--layer-silk-1, var(--silk-1));
+  animation: mlSilk1 14s ease-in-out infinite alternate;
 }
 
 .ml-mobile-root .ml-silk-2 {
-  background: var(--silk-2);
-  animation: mlSilk2 24s ease-in-out infinite alternate;
+  background: var(--layer-silk-2, var(--silk-2));
+  animation: mlSilk2 18s ease-in-out infinite alternate;
 }
 
 @keyframes mlSilk1 {
-  from { transform: translate(0, 0) scale(1); }
-  to { transform: translate(18px, 14px) scale(1.04); }
+  0% { transform: translate(-12px, -8px) scale(1) rotate(0deg); opacity: 0.9; }
+  100% { transform: translate(40px, 30px) scale(1.09) rotate(3deg); opacity: 1; }
 }
 
 @keyframes mlSilk2 {
-  from { transform: translate(0, 0) scale(1); }
-  to { transform: translate(-16px, -14px) scale(1.05); }
+  0% { transform: translate(10px, 12px) scale(1) rotate(0deg); opacity: 0.85; }
+  100% { transform: translate(-38px, -30px) scale(1.1) rotate(-3deg); opacity: 1; }
+}
+
+.ml-mobile-root .ml-view-stage {
+  width: 100%;
+  height: 100%;
+  animation: mlViewEnter 0.28s var(--ease-out) both;
+}
+
+@keyframes mlViewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* Viewport Shell (full-screen on mobile; centered 480px phone frame on wide desktop) */
@@ -2427,9 +2465,62 @@
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
+/* Classical Release Sheet Cover + Tracklist Highlight */
+.ml-mobile-root .ml-rel-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ml-mobile-root .ml-rel-sheet-cover {
+  width: 72px;
+  height: 72px;
+  border-radius: var(--r-cover);
+  overflow: hidden;
+  flex-shrink: 0;
+  background: var(--hero-grad);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+}
+
+.ml-mobile-root .ml-rel-sheet-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ml-mobile-root .ml-cl-track-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px;
+  border-radius: 8px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.ml-mobile-root .ml-cl-track-row.is-in-recording {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-bottom-color: transparent;
+  margin-bottom: 3px;
+}
+
+.ml-mobile-root .ml-cl-track-badge {
+  font-size: 10px;
+  font-weight: 620;
+  color: var(--cl-accent);
+  background: var(--glass-soft);
+  padding: 2px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .ml-mobile-root .ml-silk,
+  .ml-mobile-root .ml-view-stage,
   .ml-mobile-root .ml-gold-breathe {
     animation: none !important;
   }

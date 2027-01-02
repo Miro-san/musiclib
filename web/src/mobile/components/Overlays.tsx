@@ -357,7 +357,7 @@ export function BottomOverlays({
     label: string;
   }> = [
     { key: "works", label: "古典 · 作品" },
-    { key: "albums", label: "流行 · 专辑" },
+    { key: "albums", label: "专辑 / 发行" },
     { key: "people", label: "人物 · 艺人 / 作曲家 / 演绎者" },
     { key: "catalogs", label: "厂牌 · 目录号" },
   ];

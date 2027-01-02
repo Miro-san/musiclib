@@ -54,6 +54,7 @@
 - **外置封面去重（`H-004`）**：多张外置封面只保留最高清一张为 `cover.jpg`（分辨率 → 字节数 → 字典序）；舍弃清单写入日志与 manifest。
 - **缺失外置封面提取（`H-005`）**：若无外置封面但音频含内嵌封面，自动提取为 `cover.jpg`。
 - **内嵌封面规格（`H-006`）**：默认上限 `800px`、Baseline JPEG；`200 KB` 上限与 `yuvj420p` 强制转换待数播实测后决定。
+- **裸轨自动嵌入外置封面（`--embed-cover`，默认开启）**：当目录存在外置封面（`copy_best`）且音轨（FLAC / MP4(ALAC/AAC) / MP3）本身**不含**内嵌封面时，`tidy` 默认将规范化后的 Baseline JPEG（`≤ 800px`）自动嵌入暂存副本，并可显式传 `--embed-cover=false` 关闭；原音轨已有内嵌封面时绝不覆盖（仅按 `H-006` 缩图）；每次嵌入必经 `before.Verify` 与压缩音频字节级哈希零损校验。
 - **`yuvj444p` 提示（`H-007`）**：仅输出 `info` 提示，不标红、不阻断。
 - **按容器区分总数标签**：FLAC 用 `TRACKNUMBER`/`TRACKTOTAL`、`DISCNUMBER`/`DISCTOTAL`；M4A 用 `trkn`/`disk` 整数对；MP3 ID3v2.4 用 `TRCK`/`TPOS` `N/Total`。
 

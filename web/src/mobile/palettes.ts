@@ -4,15 +4,28 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
-function parseHexRgb(hex: string | null | undefined): [number, number, number] | null {
-  if (!hex) return null;
-  const cleaned = hex.trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return null;
-  return [
-    parseInt(cleaned.slice(0, 2), 16),
-    parseInt(cleaned.slice(2, 4), 16),
-    parseInt(cleaned.slice(4, 6), 16),
-  ];
+function parseHexRgb(input: string | null | undefined): [number, number, number] | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  const hex = trimmed.replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+    return [
+      parseInt(hex.slice(0, 2), 16),
+      parseInt(hex.slice(2, 4), 16),
+      parseInt(hex.slice(4, 6), 16),
+    ];
+  }
+  const csv = trimmed.replace(/^rgba?\(\s*|\s*\)$/gi, "");
+  const parts = csv.split(/\s*,\s*/);
+  if (parts.length >= 3 && parts.slice(0, 3).every((p) => /^\d{1,3}$/.test(p))) {
+    const r = Number(parts[0]);
+    const g = Number(parts[1]);
+    const b = Number(parts[2]);
+    if (r <= 255 && g <= 255 && b <= 255) {
+      return [r, g, b];
+    }
+  }
+  return null;
 }
 
 function mixRgb(
@@ -420,8 +433,8 @@ export const ROLE_LABELS: Record<string, string> = {
 
 /**
  * Generates a calm Day/Night Liquid Glass Silk palette from a cover's
- * dominant RGB hex string (e.g. "#325892"). Falls back to DEFAULT_POP_PALETTE
- * if the input is absent or malformed.
+ * dominant RGB hex ("#325892") or backend CSV ("50,88,146") / "rgb(...)"
+ * string. Falls back to DEFAULT_POP_PALETTE if absent or malformed.
  */
 export function buildAdaptivePalette(dominantRgb: string | null | undefined): AdaptivePalettePair {
   const rgb = parseHexRgb(dominantRgb);

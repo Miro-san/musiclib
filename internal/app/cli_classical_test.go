@@ -256,10 +256,12 @@ composers:
     era: classical
     birth_year: 1770
     death_year: 1827
+    bio_short: "德意志作曲家，维也纳古典乐派集大成者。"
 works:
   - id: w-beethoven-5
     composer_artist_id: art-beethoven
     title: C小调第五交响曲
+    nickname: 命运
     catalogue_system: Op.
     catalogue_number: "67"
 recordings:
@@ -379,6 +381,29 @@ release_contents:
 	}
 	if len(works.Works) != 1 || works.Works[0].WorkID != "w-beethoven-5" {
 		t.Fatalf("unexpected classical works: %+v", works.Works)
+	}
+	cw, err := cSvc.GetComposerWorks(ctx, "art-beethoven")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cw.Composer.BioShort == nil || *cw.Composer.BioShort != "德意志作曲家，维也纳古典乐派集大成者。" {
+		t.Fatalf("expected composer bio_short, got %+v", cw.Composer.BioShort)
+	}
+	if len(cw.Works) != 1 || cw.Works[0].CoverURL == nil || *cw.Works[0].CoverURL != "/api/v1/gallery/covers/cov-karajan" {
+		t.Fatalf("expected inherited work cover_url on composer works, got %+v", cw.Works)
+	}
+	wd, err := cSvc.GetWorkDetail(ctx, "w-beethoven-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wd.Work.Nickname == nil || *wd.Work.Nickname != "命运" {
+		t.Fatalf("expected work nickname 命运, got %+v", wd.Work.Nickname)
+	}
+	if len(wd.Recordings) != 1 || len(wd.Recordings[0].Releases) != 1 || len(wd.Recordings[0].Releases[0].Tracks) != 1 {
+		t.Fatalf("expected 1 release track on work detail, got %+v", wd.Recordings)
+	}
+	if wd.Recordings[0].Releases[0].Tracks[0].Title != "I. Allegro con brio" {
+		t.Fatalf("unexpected release track title: %+v", wd.Recordings[0].Releases[0].Tracks[0])
 	}
 }
 

@@ -89,6 +89,7 @@ type ClassicalComposerProfileDTO struct {
 	BirthYear     *int    `json:"birth_year"`
 	DeathYear     *int    `json:"death_year"`
 	HeroImageURL  *string `json:"hero_image_url"`
+	BioShort      *string `json:"bio_short,omitempty"`
 }
 
 // ClassicalComposerWorkDTO summarizes one composition on P2 (no release_count or item_count).
@@ -105,6 +106,7 @@ type ClassicalComposerWorkDTO struct {
 	RecordingCount      int     `json:"recording_count"`
 	HasLive             bool    `json:"has_live"`
 	HasExcerptOnly      bool    `json:"has_excerpt_only"`
+	CoverURL            *string `json:"cover_url,omitempty"`
 }
 
 // ClassicalComposerWorksResponse is the payload for GET /api/v1/classical/composers/{artist_id}/works.
@@ -171,6 +173,7 @@ type ClassicalRecordingReleaseDTO struct {
 	TrackStart    *int                         `json:"track_start"`
 	TrackEnd      *int                         `json:"track_end"`
 	CoverURL      *string                      `json:"cover_url"`
+	Tracks        []PopTrackDTO                `json:"tracks,omitempty"`
 	Items         []ClassicalCollectionItemDTO `json:"items"`
 }
 
@@ -379,6 +382,19 @@ func (s *ClassicalService) GetComposerWorks(ctx context.Context, artistID string
 	prof := batch.ArtistProfiles[artistID]
 
 	activeRecsByWork := activeRecordingsByWork(batch)
+	releaseCoverByWork := make(map[string]string)
+	for _, slot := range batch.Contents {
+		rec, exists := batch.Recordings[slot.RecordingID]
+		if !exists {
+			continue
+		}
+		if _, already := releaseCoverByWork[rec.WorkID]; already {
+			continue
+		}
+		if covID, ok := batch.ReleaseCovers[slot.ReleaseID]; ok && covID != "" {
+			releaseCoverByWork[rec.WorkID] = covID
+		}
+	}
 	works := make([]ClassicalComposerWorkDTO, 0)
 	for workID, recs := range activeRecsByWork {
 		if len(recs) == 0 {
@@ -399,6 +415,14 @@ func (s *ClassicalService) GetComposerWorks(ctx context.Context, artistID string
 				allExcerpt = false
 			}
 		}
+		var covURL *string
+		if covID, ok := batch.WorkCovers[workID]; ok && covID != "" {
+			u := coverURL(covID)
+			covURL = &u
+		} else if covID, ok := releaseCoverByWork[workID]; ok && covID != "" {
+			u := coverURL(covID)
+			covURL = &u
+		}
 		works = append(works, ClassicalComposerWorkDTO{
 			WorkID:              w.ID,
 			Title:               w.Title,
@@ -412,6 +436,7 @@ func (s *ClassicalService) GetComposerWorks(ctx context.Context, artistID string
 			RecordingCount:      len(recs),
 			HasLive:             hasLive,
 			HasExcerptOnly:      len(recs) > 0 && allExcerpt,
+			CoverURL:            covURL,
 		})
 	}
 
@@ -443,6 +468,7 @@ func (s *ClassicalService) GetComposerWorks(ctx context.Context, artistID string
 			BirthYear:     copyIntPtr(prof.BirthYear),
 			DeathYear:     copyIntPtr(prof.DeathYear),
 			HeroImageURL:  classicalHeroURL(art.ID, prof.HeroImageRelPath),
+			BioShort:      stringPtrOrNil(prof.BioShort),
 		},
 		Works: works,
 	}, nil
@@ -547,6 +573,14 @@ func (s *ClassicalService) GetWorkDetail(ctx context.Context, workID string) (Cl
 				})
 			}
 
+			var tracks []PopTrackDTO
+			if strings.TrimSpace(relWrap.TracklistJSON) != "" {
+				parsed := parseTracklistWithLyrics(relWrap.TracklistJSON, nil)
+				if len(parsed) > 0 {
+					tracks = parsed
+				}
+			}
+
 			releaseDTOs = append(releaseDTOs, ClassicalRecordingReleaseDTO{
 				ReleaseID:     rel.ID,
 				ContentID:     slot.ID,
@@ -567,6 +601,7 @@ func (s *ClassicalService) GetWorkDetail(ctx context.Context, workID string) (Cl
 				TrackStart:    copyIntPtr(slot.TrackStart),
 				TrackEnd:      copyIntPtr(slot.TrackEnd),
 				CoverURL:      covURL,
+				Tracks:        tracks,
 				Items:         itemDTOs,
 			})
 		}

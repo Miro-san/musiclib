@@ -387,6 +387,10 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		}
 	}
 
+	// Cover plan (H-004 / H-005) computed before tracks so coverless tracks
+	// know whether an external cover.jpg is available to embed.
+	ap.Cover = buildCoverPlan(src.Input.Covers, tracks)
+
 	// Build TrackPlan entries and detect target path collisions.
 	targetTrackSeen := map[string]string{}
 	trackStemBySrc := map[string]string{} // lowercase src stem -> sanitized target relpath (without ext)
@@ -517,9 +521,15 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		}
 
 		resizeEmbed := false
+		embedExternal := false
 		if len(tr.EmbeddedCovers) > 0 {
 			c := tr.EmbeddedCovers[0] // doctor projects the selected display cover
 			resizeEmbed = max(c.Width, c.Height) > cfg.MaxEmbeddedCoverPx || c.Progressive
+		} else if !ov.NoEmbedCover && ap.Cover.Action == "copy_best" {
+			switch strings.ToLower(path.Ext(tr.FileName)) {
+			case ".flac", ".m4a", ".mp4", ".alac", ".mp3":
+				embedExternal = true
+			}
 		}
 		ap.Tracks = append(ap.Tracks, TrackPlan{
 			SourceFileName:      tr.FileName,
@@ -535,12 +545,10 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			TagPatch:            patch,
 			StripFLACTrailing:   tr.FLACTrailingData != "" || tr.FLACLeadingTag != "",
 			ResizeEmbedCover:    resizeEmbed,
+			EmbedExternalCover:  embedExternal,
 			TagDiff:             diffs,
 		})
 	}
-
-	// Cover plan (H-004 / H-005).
-	ap.Cover = buildCoverPlan(src.Input.Covers, tracks)
 
 	// Sidecars plan (H-001 / H-008 / H-009 / orphan policy).
 	entries := append([]hygiene.EntryInput(nil), src.Input.Entries...)

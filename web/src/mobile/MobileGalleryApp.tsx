@@ -28,6 +28,7 @@ import {
   navPop,
   navPush,
   navTop,
+  pickInitialStageIndex,
 } from "./navigation";
 import { mobileApi } from "./api";
 import { LobbyScreen } from "./components/LobbyScreen";
@@ -70,7 +71,11 @@ export default function MobileGalleryApp({
   const [todayIdx, setTodayIdx] = useState(0);
   const [popAlbumIdx, setPopAlbumIdx] = useState(0);
   const [classicalWorkIdx, setClassicalWorkIdx] = useState(0);
+  const [popJumpToken, setPopJumpToken] = useState(0);
+  const [classicalJumpToken, setClassicalJumpToken] = useState(0);
   const [popActiveDecade, setPopActiveDecade] = useState<string>(DECADE_DATA[0].decade);
+  const popColdPickedRef = useRef(false);
+  const classicalColdPickedRef = useRef(false);
 
   // Unified NavigationController stack
   const [navState, setNavState] = useState(createInitialNavState);
@@ -147,6 +152,46 @@ export default function MobileGalleryApp({
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  const enterPopHall = useCallback(
+    (initialTab: PopTabIndex = 0) => {
+      if (!popColdPickedRef.current && popAlbums.length > 0) {
+        popColdPickedRef.current = true;
+        setPopAlbumIdx(pickInitialStageIndex(popAlbums.length));
+      }
+      setPopTab(initialTab);
+      setView("pop");
+    },
+    [popAlbums.length]
+  );
+
+  const enterClassicalHall = useCallback(
+    (initialTab: ClassicalTabIndex = 0) => {
+      if (!classicalColdPickedRef.current && classicalWorks.length > 0) {
+        classicalColdPickedRef.current = true;
+        setClassicalWorkIdx(pickInitialStageIndex(classicalWorks.length));
+      }
+      setClassicalTab(initialTab);
+      setView("classical");
+    },
+    [classicalWorks.length]
+  );
+
+  // If user navigated straight into a hall while initial data was still loading,
+  // pick its cold-start random item once data arrives.
+  useEffect(() => {
+    if (view === "pop" && !popColdPickedRef.current && popAlbums.length > 0) {
+      popColdPickedRef.current = true;
+      setPopAlbumIdx(pickInitialStageIndex(popAlbums.length));
+    } else if (
+      view === "classical" &&
+      !classicalColdPickedRef.current &&
+      classicalWorks.length > 0
+    ) {
+      classicalColdPickedRef.current = true;
+      setClassicalWorkIdx(pickInitialStageIndex(classicalWorks.length));
+    }
+  }, [view, popAlbums.length, classicalWorks.length]);
 
   const handleToggleTheme = () => {
     setTheme((prev) => {
@@ -391,6 +436,42 @@ export default function MobileGalleryApp({
     }
   }, [activePalette.bg]);
 
+  // A/B Dual-Buffer Silk Cross-Fade: CSS gradients cannot transition natively,
+  // so we write each new palette into the inactive buffer and cross-fade opacity.
+  const ambientKey = `${activePalette.shellBg}|${activePalette.silk1}|${activePalette.silk2}`;
+  const [ambientState, setAmbientState] = useState<{
+    active: 0 | 1;
+    key: string;
+    layers: [
+      { shellBg: string; silk1: string; silk2: string },
+      { shellBg: string; silk1: string; silk2: string },
+    ];
+  }>(() => ({
+    active: 0,
+    key: ambientKey,
+    layers: [
+      { shellBg: activePalette.shellBg, silk1: activePalette.silk1, silk2: activePalette.silk2 },
+      { shellBg: activePalette.shellBg, silk1: activePalette.silk1, silk2: activePalette.silk2 },
+    ],
+  }));
+
+  useEffect(() => {
+    setAmbientState((prev) => {
+      if (prev.key === ambientKey) return prev;
+      const nextActive: 0 | 1 = prev.active === 0 ? 1 : 0;
+      const nextLayers: [
+        { shellBg: string; silk1: string; silk2: string },
+        { shellBg: string; silk1: string; silk2: string },
+      ] = [prev.layers[0], prev.layers[1]];
+      nextLayers[nextActive] = {
+        shellBg: activePalette.shellBg,
+        silk1: activePalette.silk1,
+        silk2: activePalette.silk2,
+      };
+      return { active: nextActive, key: ambientKey, layers: nextLayers };
+    });
+  }, [ambientKey, activePalette.shellBg, activePalette.silk1, activePalette.silk2]);
+
   const rootStyle = {
     "--bg-base": activePalette.bg,
     "--shell-bg": activePalette.shellBg,
@@ -419,10 +500,30 @@ export default function MobileGalleryApp({
       data-mobile-theme={theme}
       style={rootStyle}
     >
-      {/* 2-Layer Animated Silk Ambient Canvas */}
+      {/* A/B Dual-Buffer Animated Silk Ambient Canvas */}
       <div className="ml-ambient" aria-hidden="true">
-        <div className="ml-silk ml-silk-1" />
-        <div className="ml-silk ml-silk-2" />
+        {[0, 1].map((slot) => {
+          const layer = ambientState.layers[slot];
+          const isActive = ambientState.active === slot;
+          return (
+            <div
+              key={slot}
+              className={`ml-ambient-layer ${isActive ? "is-active" : ""}`}
+              style={
+                {
+                  "--layer-shell-bg": layer.shellBg,
+                  "--layer-silk-1": layer.silk1,
+                  "--layer-silk-2": layer.silk2,
+                } as React.CSSProperties
+              }
+            >
+              <div className="ml-ambient-silk-wrap">
+                <div className="ml-silk ml-silk-1" />
+                <div className="ml-silk ml-silk-2" />
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Main Viewport */}
@@ -445,64 +546,61 @@ export default function MobileGalleryApp({
               <div className="ml-empty-rule" />
               <div className="ml-empty-sub">正在载入移动唱片馆…</div>
             </div>
-          ) : view === "lobby" ? (
-            <LobbyScreen
-              theme={theme}
-              onToggleTheme={handleToggleTheme}
-              dataSourceLabel={dataSourceLabel}
-              isSynthetic={dataSource === "synthetic"}
-              todayCards={todayCards}
-              todayIdx={todayIdx}
-              onTodayIdxChange={setTodayIdx}
-              popTotal={popAlbums.length}
-              popArtistsTotal={popArtists.length}
-              classicalWorksTotal={classicalWorks.length}
-              classicalRecordingsTotal={classicalRecordingsTotal}
-              recentPop={popAlbums}
-              recentClassical={classicalWorks}
-              onEnterPop={() => {
-                setPopTab(0);
-                setView("pop");
-              }}
-              onEnterPopRecent={() => {
-                setPopTab(3);
-                setView("pop");
-              }}
-              onEnterClassical={() => {
-                setClassicalTab(0);
-                setView("classical");
-              }}
-              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-              onToast={showToast}
-            />
-          ) : view === "pop" ? (
-            <PopHallScreen
-              mode={dataSource}
-              theme={theme}
-              onToggleTheme={handleToggleTheme}
-              activeTab={popTab}
-              onTabChange={setPopTab}
-              albums={popAlbums}
-              artists={popArtists}
-              currentAlbumIdx={popAlbumIdx}
-              onCurrentAlbumIdxChange={setPopAlbumIdx}
-              onActiveDecadeChange={setPopActiveDecade}
-              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-              onToast={showToast}
-            />
           ) : (
-            <ClassicalHallScreen
-              theme={theme}
-              onToggleTheme={handleToggleTheme}
-              activeTab={classicalTab}
-              onTabChange={setClassicalTab}
-              works={classicalWorks}
-              composers={classicalComposers}
-              performers={classicalPerformers}
-              currentWorkIdx={classicalWorkIdx}
-              onCurrentWorkIdxChange={setClassicalWorkIdx}
-              onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-            />
+            <div key={view} className="ml-view-stage">
+              {view === "lobby" ? (
+                <LobbyScreen
+                  theme={theme}
+                  onToggleTheme={handleToggleTheme}
+                  dataSourceLabel={dataSourceLabel}
+                  isSynthetic={dataSource === "synthetic"}
+                  todayCards={todayCards}
+                  todayIdx={todayIdx}
+                  onTodayIdxChange={setTodayIdx}
+                  popTotal={popAlbums.length}
+                  popArtistsTotal={popArtists.length}
+                  classicalWorksTotal={classicalWorks.length}
+                  classicalRecordingsTotal={classicalRecordingsTotal}
+                  recentPop={popAlbums}
+                  recentClassical={classicalWorks}
+                  onEnterPop={() => enterPopHall(0)}
+                  onEnterPopRecent={() => enterPopHall(3)}
+                  onEnterClassical={() => enterClassicalHall(0)}
+                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                  onToast={showToast}
+                />
+              ) : view === "pop" ? (
+                <PopHallScreen
+                  mode={dataSource}
+                  theme={theme}
+                  onToggleTheme={handleToggleTheme}
+                  activeTab={popTab}
+                  onTabChange={setPopTab}
+                  albums={popAlbums}
+                  artists={popArtists}
+                  currentAlbumIdx={popAlbumIdx}
+                  jumpToken={popJumpToken}
+                  onCurrentAlbumIdxChange={setPopAlbumIdx}
+                  onActiveDecadeChange={setPopActiveDecade}
+                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                  onToast={showToast}
+                />
+              ) : (
+                <ClassicalHallScreen
+                  theme={theme}
+                  onToggleTheme={handleToggleTheme}
+                  activeTab={classicalTab}
+                  onTabChange={setClassicalTab}
+                  works={classicalWorks}
+                  composers={classicalComposers}
+                  performers={classicalPerformers}
+                  currentWorkIdx={classicalWorkIdx}
+                  jumpToken={classicalJumpToken}
+                  onCurrentWorkIdxChange={setClassicalWorkIdx}
+                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                />
+              )}
+            </div>
           )}
         </ErrorBoundary>
       </main>
@@ -526,9 +624,19 @@ export default function MobileGalleryApp({
             classicalComposers={classicalComposers}
             currentPopIdx={popAlbumIdx}
             currentClassicalIdx={classicalWorkIdx}
-            onSelectView={(nextView) => setView(nextView)}
-            onJumpPopIdx={(idx) => setPopAlbumIdx(idx)}
-            onJumpClassicalIdx={(idx) => setClassicalWorkIdx(idx)}
+            onSelectView={(nextView) => {
+              if (nextView === "pop") enterPopHall(popTab);
+              else if (nextView === "classical") enterClassicalHall(classicalTab);
+              else setView(nextView);
+            }}
+            onJumpPopIdx={(idx) => {
+              setPopAlbumIdx(idx);
+              setPopJumpToken((t) => t + 1);
+            }}
+            onJumpClassicalIdx={(idx) => {
+              setClassicalWorkIdx(idx);
+              setClassicalJumpToken((t) => t + 1);
+            }}
             onOpenDetail={(type, id) => handleOpenDetail(type, id)}
             onToast={showToast}
             onIntakeCommitted={loadAll}
@@ -558,7 +666,9 @@ export default function MobileGalleryApp({
             onPush={handleOpenDetail}
             onSelectHall={(nextView) => {
               handleClearDetail();
-              setView(nextView);
+              if (nextView === "pop") enterPopHall(popTab);
+              else if (nextView === "classical") enterClassicalHall(classicalTab);
+              else setView(nextView);
             }}
             onToast={showToast}
           />

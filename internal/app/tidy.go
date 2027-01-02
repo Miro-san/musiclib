@@ -154,7 +154,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy plan", stderr)
 	var dataDir, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
 	var year int
-	var yearUnknown, acceptLookup, doLookup, stripPrivacy, claim, asJSON, skipQuality bool
+	var yearUnknown, acceptLookup, doLookup, stripPrivacy, embedCover, claim, asJSON, skipQuality bool
 	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, repertoire, reason, decidedBy string
 
 	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
@@ -173,6 +173,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&albumTitle, "album", "", "explicit album title override")
 	fs.BoolVar(&acceptLookup, "accept-lookup", false, "apply unique lookup suggestions to missing fields")
 	fs.BoolVar(&stripPrivacy, "strip-privacy", false, "remove MP4 buyer-PII atoms (apID, ownr, purd, xid ) from staged copies (H-109)")
+	fs.BoolVar(&embedCover, "embed-cover", true, "embed normalized external cover.jpg (<=800px Baseline JPEG) into tracks without embedded artwork")
 	fs.StringVar(&orphanPolicy, "orphan-policy", "", "how to handle orphan .lrc/unknown files: booklet|skip")
 	fs.StringVar(&allowWarnCSV, "allow-warn", "", "comma-separated warning rule IDs explicitly exempted (e.g. H-108)")
 	fs.BoolVar(&claim, "claim", false, "explicitly create new CollectionItem on apply (K1)")
@@ -376,6 +377,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 			Album:        albumTitle,
 			AcceptLookup: acceptLookup,
 			StripPrivacy: stripPrivacy,
+			NoEmbedCover: !embedCover,
 			OrphanPolicy: orphanPolicy,
 			AllowWarn:    allowWarn,
 		},
@@ -1011,6 +1013,37 @@ func stageAndCleanAlbum(
 	runner *ffmpeg.Runner,
 ) (map[string]sourceTrackSnapshot, error) {
 	snaps := make(map[string]sourceTrackSnapshot, len(ap.Tracks))
+	var normalizedExtCover []byte
+	for _, tr := range ap.Tracks {
+		if !tr.EmbedExternalCover {
+			continue
+		}
+		if ap.Cover.Action != "copy_best" {
+			return nil, fmt.Errorf("embed_external_cover requires copy_best cover plan: %s", tr.SourceRelPath)
+		}
+		covRel := ap.Cover.SourceRelPath
+		if covRel == "" {
+			covRel = ap.Cover.SourceFileName
+		}
+		srcCov := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(covRel))
+		data, err := os.ReadFile(srcCov)
+		if err != nil {
+			return nil, fmt.Errorf("read external cover for embedding %q: %w", covRel, err)
+		}
+		if ap.Cover.SourceSHA256 != "" {
+			got := fmt.Sprintf("%x", sha256.Sum256(data))
+			if !strings.EqualFold(got, ap.Cover.SourceSHA256) {
+				return nil, fmt.Errorf("source cover changed during staging: %s", covRel)
+			}
+		}
+		// Use returned jpegBytes even when changed == false (already <=maxPx Baseline JPEG).
+		extJPEG, _, err := tagger.NormalizeEmbeddedCover(data, plan.MaxEmbedCoverPx)
+		if err != nil {
+			return nil, fmt.Errorf("normalize external cover for embedding %q: %w", covRel, err)
+		}
+		normalizedExtCover = extJPEG
+		break
+	}
 	for _, tr := range ap.Tracks {
 		srcPath := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(tr.SourceRelPath))
 		dstPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
@@ -1058,6 +1091,11 @@ func stageAndCleanAlbum(
 				return nil, fmt.Errorf("selected cover no longer needs resizing: %s", tr.SourceRelPath)
 			}
 			normCover = resized
+		} else if tr.EmbedExternalCover {
+			if len(origRM.EmbeddedCovers) > 0 {
+				return nil, fmt.Errorf("track already has embedded cover; refusing to overwrite: %s", tr.SourceRelPath)
+			}
+			normCover = normalizedExtCover
 		}
 		patch := tagger.TagPatch{
 			Title:              tr.TagPatch.Title,
@@ -1075,7 +1113,7 @@ func stageAndCleanAlbum(
 		}
 		var before *rawmeta.Artwork
 		var digest [32]byte
-		if tr.ResizeEmbedCover || tr.StripFLACTrailing || len(origRM.EmbeddedCovers) > 1 {
+		if tr.ResizeEmbedCover || tr.EmbedExternalCover || tr.StripFLACTrailing || len(origRM.EmbeddedCovers) > 1 {
 			before, err = rawmeta.ReadArtwork(srcPath)
 			if err != nil {
 				return nil, err

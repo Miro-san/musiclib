@@ -1197,7 +1197,14 @@ function ClassicalWorkDetailView({
               )}
             </div>
             <div className="ml-detail-frozen-meta">
-              <div className="ml-detail-frozen-title ml-serif">{data.work.title}</div>
+              <div className="ml-detail-frozen-title ml-serif">
+                {data.work.title}
+                {data.work.nickname && (
+                  <span style={{ fontSize: 13, fontWeight: 500, color: "var(--cl-accent)", marginLeft: 6 }}>
+                    「{data.work.nickname}」
+                  </span>
+                )}
+              </div>
               {data.work.original_title && (
                 <div
                   style={{
@@ -1470,94 +1477,160 @@ function ClassicalWorkDetailView({
         </BottomSheet>
       )}
 
-      {/* Classical Release Detail Sheet (3-Group KV Parity) */}
-      {activeReleaseCtx && data && (
-        <BottomSheet onClose={() => setActiveReleaseCtx(null)} ariaLabel="馆藏版本详情">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
-            <div>
-              <div className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)" }}>
-                {[
-                  resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家"),
-                  cat,
-                  activeReleaseCtx.rec.recording_year_start,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+      {/* Classical Release Detail Sheet (Cover + 3-Group KV + Tracklist with Movement Highlight) */}
+      {activeReleaseCtx && data && (() => {
+        const rel = activeReleaseCtx.rel;
+        const sheetCover = rel.cover_url || firstCover;
+        const fmtDur = (ms?: number | null) => {
+          if (!ms || ms <= 0) return "";
+          const totalSec = Math.round(ms / 1000);
+          return `${Math.floor(totalSec / 60)}:${String(totalSec % 60).padStart(2, "0")}`;
+        };
+        const isTrackInRec = (discNum: number, trackNum: number) => {
+          if (rel.track_start == null && rel.track_end == null) return false;
+          const ds = rel.disc_start ?? discNum;
+          const de = rel.disc_end ?? ds;
+          if (discNum < ds || discNum > de) return false;
+          const ts = discNum === ds && rel.track_start != null ? rel.track_start : 1;
+          const te = discNum === de && rel.track_end != null ? rel.track_end : Number.MAX_SAFE_INTEGER;
+          return trackNum >= ts && trackNum <= te;
+        };
+        return (
+          <BottomSheet onClose={() => setActiveReleaseCtx(null)} ariaLabel="馆藏版本详情">
+            <div className="ml-rel-sheet-head">
+              <div className="ml-rel-sheet-cover">
+                {sheetCover ? (
+                  <img src={toCoverThumbUrl(sheetCover, 600) ?? undefined} alt={rel.title} />
+                ) : (
+                  <div className="ml-vinyl-empty" style={{ padding: 6 }} />
+                )}
               </div>
-              <div className="ml-serif" style={{ fontSize: 19, fontWeight: 720, marginTop: 3 }}>
-                {activeReleaseCtx.rel.title}
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="ml-mono" style={{ fontSize: 11, color: "var(--cl-accent)" }}>
+                  {[
+                    resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家"),
+                    cat,
+                    activeReleaseCtx.rec.recording_year_start,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+                <div className="ml-serif" style={{ fontSize: 17, fontWeight: 720, marginTop: 3, lineHeight: 1.28 }}>
+                  {rel.title}
+                </div>
+                {rel.edition_note && (
+                  <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 3 }}>
+                    {rel.edition_note}
+                  </div>
+                )}
               </div>
+              <button type="button" className="ml-md-btn is-quiet" onClick={() => setActiveReleaseCtx(null)}>
+                ✕
+              </button>
             </div>
-            <button type="button" className="ml-md-btn is-quiet" onClick={() => setActiveReleaseCtx(null)}>
-              ✕
-            </button>
-          </div>
 
-          <div className="ml-detail-meta-group is-first">
-            <div className="ml-detail-group-label">版本身份</div>
-            <div className="ml-kv-row">
-              <span className="ml-kv-k">介质规格</span>
-              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.format || "—"}</span>
-            </div>
-            <div className="ml-kv-row">
-              <span className="ml-kv-k">厂牌</span>
-              <span className="ml-kv-v">{activeReleaseCtx.rel.label || "—"}</span>
-            </div>
-            <div className="ml-kv-row">
-              <span className="ml-kv-k">目录号</span>
-              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.catalog_number || "—"}</span>
-            </div>
-            {activeReleaseCtx.rel.is_box_set && (
+            <div className="ml-detail-meta-group is-first">
+              <div className="ml-detail-group-label">版本身份</div>
               <div className="ml-kv-row">
-                <span className="ml-kv-k">盒装规模</span>
-                <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.disc_count ?? "?"} 碟</span>
+                <span className="ml-kv-k">介质规格</span>
+                <span className="ml-kv-v ml-mono">{rel.format || "—"}</span>
+              </div>
+              <div className="ml-kv-row">
+                <span className="ml-kv-k">厂牌</span>
+                <span className="ml-kv-v">{rel.label || "—"}</span>
+              </div>
+              <div className="ml-kv-row">
+                <span className="ml-kv-k">目录号</span>
+                <span className="ml-kv-v ml-mono">{rel.catalog_number || "—"}</span>
+              </div>
+              {rel.is_box_set && (
+                <div className="ml-kv-row">
+                  <span className="ml-kv-k">盒装规模</span>
+                  <span className="ml-kv-v ml-mono">{rel.disc_count ?? "?"} 碟</span>
+                </div>
+              )}
+            </div>
+
+            <div className="ml-detail-meta-group">
+              <div className="ml-detail-group-label">发行信息</div>
+              <div className="ml-kv-row">
+                <span className="ml-kv-k">本版年份</span>
+                <span className="ml-kv-v ml-mono">{rel.release_year ?? "—"}</span>
+              </div>
+              <div className="ml-kv-row">
+                <span className="ml-kv-k">发行地区</span>
+                <span className="ml-kv-v ml-mono">{rel.country || "—"}</span>
+              </div>
+            </div>
+
+            <div className="ml-detail-meta-group">
+              <div className="ml-detail-group-label">收藏状态</div>
+              {rel.items.map((it) => (
+                <div key={it.id}>
+                  <div className="ml-kv-row">
+                    <span className="ml-kv-k">{it.kind === "physical" ? "实体品相" : "数字状态"}</span>
+                    <span className="ml-kv-v ml-mono">{it.condition || it.status}</span>
+                  </div>
+                  {it.shelf_location && (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">柜位</span>
+                      <span className="ml-kv-v ml-mono">{it.shelf_location}</span>
+                    </div>
+                  )}
+                  {it.acquired_on && (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">入藏时间</span>
+                      <span className="ml-kv-v ml-mono">{formatAcquiredYM(it.acquired_on) || it.acquired_on}</span>
+                    </div>
+                  )}
+                  {it.notes && (
+                    <div className="ml-kv-row">
+                      <span className="ml-kv-k">备注</span>
+                      <span className="ml-kv-v">{it.notes}</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {rel.tracks && rel.tracks.length > 0 && (
+              <div className="ml-detail-meta-group">
+                <div className="ml-detail-group-label">
+                  专辑曲目（{rel.tracks.length} 轨
+                  {rel.track_start != null && rel.track_end != null
+                    ? ` · 本录音 ${rel.track_start}–${rel.track_end}`
+                    : ""}
+                  ）
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", marginTop: 4 }}>
+                  {rel.tracks.map((tr) => {
+                    const inRec = isTrackInRec(tr.disc_number || 1, tr.track_number);
+                    return (
+                      <div
+                        key={`${tr.disc_number}-${tr.track_number}`}
+                        className={`ml-cl-track-row ${inRec ? "is-in-recording" : ""}`}
+                      >
+                        <span className="ml-mono" style={{ width: 22, flexShrink: 0, fontSize: 11, color: "var(--text-3)" }}>
+                          {String(tr.track_number).padStart(2, "0")}
+                        </span>
+                        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {tr.title}
+                        </span>
+                        {inRec && <span className="ml-cl-track-badge">本录音</span>}
+                        {tr.duration_ms ? (
+                          <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
+                            {fmtDur(tr.duration_ms)}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
-          </div>
-
-          <div className="ml-detail-meta-group">
-            <div className="ml-detail-group-label">发行信息</div>
-            <div className="ml-kv-row">
-              <span className="ml-kv-k">本版年份</span>
-              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.release_year ?? "—"}</span>
-            </div>
-            <div className="ml-kv-row">
-              <span className="ml-kv-k">发行地区</span>
-              <span className="ml-kv-v ml-mono">{activeReleaseCtx.rel.country || "—"}</span>
-            </div>
-          </div>
-
-          <div className="ml-detail-meta-group">
-            <div className="ml-detail-group-label">收藏状态</div>
-            {activeReleaseCtx.rel.items.map((it) => (
-              <div key={it.id}>
-                <div className="ml-kv-row">
-                  <span className="ml-kv-k">{it.kind === "physical" ? "实体品相" : "数字状态"}</span>
-                  <span className="ml-kv-v ml-mono">{it.condition || it.status}</span>
-                </div>
-                {it.shelf_location && (
-                  <div className="ml-kv-row">
-                    <span className="ml-kv-k">柜位</span>
-                    <span className="ml-kv-v ml-mono">{it.shelf_location}</span>
-                  </div>
-                )}
-                {it.acquired_on && (
-                  <div className="ml-kv-row">
-                    <span className="ml-kv-k">入藏时间</span>
-                    <span className="ml-kv-v ml-mono">{formatAcquiredYM(it.acquired_on) || it.acquired_on}</span>
-                  </div>
-                )}
-                {it.notes && (
-                  <div className="ml-kv-row">
-                    <span className="ml-kv-k">备注</span>
-                    <span className="ml-kv-v">{it.notes}</span>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </BottomSheet>
-      )}
+          </BottomSheet>
+        );
+      })()}
 
       <DetailFloatingDock
         onPop={onPop}
@@ -1666,6 +1739,20 @@ function ClassicalComposerDetailView({
                 .filter(Boolean)
                 .join(" · ")}
             </div>
+            {data.composer.bio_short && (
+              <div
+                style={{
+                  fontSize: 13,
+                  lineHeight: 1.65,
+                  color: "var(--text-2)",
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: "1px solid var(--hairline)",
+                }}
+              >
+                {data.composer.bio_short}
+              </div>
+            )}
 
             <div className="ml-pop-grid-2" style={{ marginTop: 20 }}>
               {data.works.map((w) => {
@@ -1678,18 +1765,26 @@ function ClassicalComposerDetailView({
                     onClick={() => onPush("classical-work", w.work_id)}
                   >
                     <div className="ml-pop-tile-cover">
-                      <div className="ml-vinyl-empty" style={{ padding: 12 }}>
-                        <div className="ml-vinyl-empty-label">
-                          {cat && (
-                            <div className="ml-mono" style={{ fontSize: 10, color: "var(--cl-accent)" }}>
-                              {cat}
+                      {w.cover_url ? (
+                        <img
+                          src={toCoverThumbUrl(w.cover_url, 300) ?? undefined}
+                          alt={w.title}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="ml-vinyl-empty" style={{ padding: 12 }}>
+                          <div className="ml-vinyl-empty-label">
+                            {cat && (
+                              <div className="ml-mono" style={{ fontSize: 10, color: "var(--cl-accent)" }}>
+                                {cat}
+                              </div>
+                            )}
+                            <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
+                              {w.title}
                             </div>
-                          )}
-                          <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.25 }}>
-                            {w.title}
                           </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                     <div className="ml-pop-tile-title ml-serif">{w.title}</div>
                     <div className="ml-pop-tile-sub">{cat || w.original_title || "作品"}</div>

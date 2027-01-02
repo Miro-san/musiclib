@@ -74,6 +74,7 @@ export interface ClassicalComposerProfile {
   birth_year: number | null;
   death_year: number | null;
   hero_image_url: string | null;
+  bio_short?: string | null;
 }
 
 export interface ClassicalComposerWork {
@@ -89,6 +90,7 @@ export interface ClassicalComposerWork {
   recording_count: number;
   has_live: boolean;
   has_excerpt_only: boolean;
+  cover_url?: string | null;
 }
 
 export interface ClassicalComposerWorksResponse {
@@ -138,6 +140,15 @@ export interface ClassicalCollectionItem {
   digital_copies: ClassicalDigitalCopy[];
 }
 
+export interface ClassicalReleaseTrackDTO {
+  disc_number: number;
+  track_number: number;
+  title: string;
+  artist?: string;
+  duration_ms?: number | null;
+  has_lyrics?: boolean;
+}
+
 export interface ClassicalRecordingRelease {
   release_id: string;
   content_id: string;
@@ -151,11 +162,14 @@ export interface ClassicalRecordingRelease {
   notes: string | null;
   is_box_set: boolean;
   disc_count: number | null;
+  edition_note?: string | null;
+  review_badges?: string[];
   disc_start: number | null;
   disc_end: number | null;
   track_start: number | null;
   track_end: number | null;
   cover_url: string | null;
+  tracks?: ClassicalReleaseTrackDTO[];
   items: ClassicalCollectionItem[];
 }
 

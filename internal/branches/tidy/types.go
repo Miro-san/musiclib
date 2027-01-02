@@ -33,6 +33,7 @@ type DecisionOverrides struct {
 	Album        string   `json:"album,omitempty"`
 	AcceptLookup bool     `json:"accept_lookup,omitempty"`
 	StripPrivacy bool     `json:"strip_privacy,omitempty"`
+	NoEmbedCover bool     `json:"no_embed_cover,omitempty"`
 	OrphanPolicy string   `json:"orphan_policy,omitempty"` // "" | "booklet" | "skip"
 	AllowWarn    []string `json:"allow_warn,omitempty"`    // e.g. ["H-108"]
 }
@@ -95,6 +96,7 @@ type TrackPlan struct {
 	TagPatch            TagChanges `json:"tag_patch"`
 	StripFLACTrailing   bool       `json:"strip_flac_trailing,omitempty"`
 	ResizeEmbedCover    bool       `json:"resize_embed_cover,omitempty"`
+	EmbedExternalCover  bool       `json:"embed_external_cover,omitempty"`
 	TagDiff             []string   `json:"tag_diff,omitempty"`
 }
 

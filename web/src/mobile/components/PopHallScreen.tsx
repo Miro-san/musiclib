@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ApiPopAlbum,
   ApiPopArtist,
@@ -43,6 +43,7 @@ interface PopHallScreenProps {
   albums: ApiPopAlbum[];
   artists: ApiPopArtist[];
   currentAlbumIdx: number;
+  jumpToken?: number;
   onCurrentAlbumIdxChange: (idx: number) => void;
   onActiveDecadeChange: (decade: string) => void;
   onOpenDetail: (type: NavEntryType, id: string) => void;
@@ -60,6 +61,7 @@ export function PopHallScreen({
   albums,
   artists,
   currentAlbumIdx,
+  jumpToken = 0,
   onCurrentAlbumIdxChange,
   onActiveDecadeChange,
   onOpenDetail,
@@ -78,6 +80,8 @@ export function PopHallScreen({
   const pagerLockUntil = useRef<number>(0);
   const decadeLockUntil = useRef<number>(0);
   const decadeRefs = useRef<Record<string, HTMLElement | null>>({});
+  const stageRestoredRef = useRef(false);
+  const lastJumpTokenRef = useRef(jumpToken);
 
   const safeIdx =
     albums.length > 0 ? Math.max(0, Math.min(albums.length - 1, currentAlbumIdx)) : 0;
@@ -85,6 +89,23 @@ export function PopHallScreen({
     () => new Set(getWindowedIndices(safeIdx, albums.length, 1)),
     [safeIdx, albums.length]
   );
+
+  // Silent synchronous restore on mount (and when list loads from 0 -> N) so
+  // returning from Lobby lands immediately on the remembered album with zero fly-scroll.
+  useLayoutEffect(() => {
+    const pager = pagerRef.current;
+    if (pager && activeTab > 0) {
+      const target = pager.children[activeTab] as HTMLElement | undefined;
+      if (target) {
+        pager.scrollLeft = target.offsetLeft;
+      }
+    }
+    const sc = stageScrollRef.current;
+    if (!sc || albums.length === 0 || stageRestoredRef.current) return;
+    const h = sc.clientHeight || 1;
+    sc.scrollTop = safeIdx * h;
+    stageRestoredRef.current = true;
+  }, [albums.length, safeIdx, activeTab]);
 
   // Sync horizontal pager when activeTab changes from parent / tab tap
   useEffect(() => {
@@ -98,16 +119,15 @@ export function PopHallScreen({
     }
   }, [activeTab]);
 
-  // Sync vertical stage scroll when currentAlbumIdx jumps via Quick Navigator
+  // Smooth vertical stage scroll ONLY when triggered explicitly via Quick Navigator jumpToken
   useEffect(() => {
+    if (jumpToken === lastJumpTokenRef.current) return;
+    lastJumpTokenRef.current = jumpToken;
     const sc = stageScrollRef.current;
     if (!sc || albums.length === 0) return;
     const h = sc.clientHeight || 1;
-    const curVisIdx = Math.round(sc.scrollTop / h);
-    if (curVisIdx !== safeIdx) {
-      sc.scrollTo({ top: safeIdx * h, behavior: "smooth" });
-    }
-  }, [safeIdx, albums.length]);
+    sc.scrollTo({ top: safeIdx * h, behavior: "smooth" });
+  }, [jumpToken, safeIdx, albums.length]);
 
   // Clear flip state when moving to another album
   useEffect(() => {
@@ -135,7 +155,17 @@ export function PopHallScreen({
   };
 
   const handleTabClick = (idx: PopTabIndex) => {
-    if (idx === activeTab) return;
+    if (idx === activeTab) {
+      if (idx === 0) {
+        if (safeIdx > 0) {
+          onCurrentAlbumIdxChange(0);
+          stageScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        } else if (flippedId) {
+          setFlippedId(null);
+        }
+      }
+      return;
+    }
     pagerLockUntil.current = Date.now() + 380;
     const pager = pagerRef.current;
     const target = pager?.children[idx] as HTMLElement | undefined;
