@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Miro-san/musiclib/internal/adapters/intakequeue"
 	"github.com/Miro-san/musiclib/internal/adapters/lookup"
 	"github.com/Miro-san/musiclib/internal/branches/asset"
 	"github.com/Miro-san/musiclib/internal/branches/gallery"
@@ -45,30 +46,34 @@ const (
 // write access to Core ledger tables; IntakeEnabled independently opts in to
 // the physical intake endpoints (/api/v1/intake/*).
 type ServeOptions struct {
-	StaticFS         fs.FS
-	AppVersion       string
-	CoverDir         string
-	GalleryWritable  bool
-	GalleryWriteDB   *sql.DB
-	IntakeEnabled    bool
-	IntakeWriteDB    *sql.DB
-	IntakeDeps       IntakeServiceDeps
-	PostIntakeWorker *PostIntakeWorker
-	CORSOrigins      []string
-	Logger           *ServerLogger
-	Now              func() time.Time
+	StaticFS          fs.FS
+	AppVersion        string
+	CoverDir          string
+	GalleryWritable   bool
+	GalleryWriteDB    *sql.DB
+	IntakeEnabled     bool
+	IntakeWriteDB     *sql.DB
+	IntakeDeps        IntakeServiceDeps
+	IntakeQueueURL    string
+	IntakeQueueToken  string
+	IntakeQueueClient *intakequeue.Client
+	PostIntakeWorker  *PostIntakeWorker
+	CORSOrigins       []string
+	Logger            *ServerLogger
+	Now               func() time.Time
 }
 
 // API DTOs — snake_case JSON, non-nil slices, honest B2 status passthrough.
 
 type apiMetaResponse struct {
-	Mode            string `json:"mode"`
-	ReadOnly        bool   `json:"readonly"`
-	GalleryWritable bool   `json:"gallery_writable"`
-	IntakeEnabled   bool   `json:"intake_enabled"`
-	App             string `json:"app"`
-	Version         string `json:"version"`
-	SchemaVersion   int    `json:"schema_version"`
+	Mode                  string `json:"mode"`
+	ReadOnly              bool   `json:"readonly"`
+	GalleryWritable       bool   `json:"gallery_writable"`
+	IntakeEnabled         bool   `json:"intake_enabled"`
+	IntakeQueueConfigured bool   `json:"intake_queue_configured"`
+	App                   string `json:"app"`
+	Version               string `json:"version"`
+	SchemaVersion         int    `json:"schema_version"`
 }
 
 type apiErrorEnvelope struct {
@@ -436,6 +441,14 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		intakeSvc = NewIntakeServiceWithWriter(ledger.db, intakeWriteDB, intakeDeps)
 	}
 
+	queueURL := strings.TrimSpace(opts.IntakeQueueURL)
+	queueToken := strings.TrimSpace(opts.IntakeQueueToken)
+	queueConfigured := queueURL != "" && queueToken != ""
+	queueClient := opts.IntakeQueueClient
+	if queueClient == nil {
+		queueClient = intakequeue.NewClient(intakequeue.ClientOptions{})
+	}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/api/v1/meta", func(w http.ResponseWriter, r *http.Request) {
@@ -445,13 +458,14 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 			return
 		}
 		writeHTTPJSON(w, http.StatusOK, apiMetaResponse{
-			Mode:            "live",
-			ReadOnly:        !opts.IntakeEnabled,
-			GalleryWritable: opts.GalleryWritable,
-			IntakeEnabled:   opts.IntakeEnabled,
-			App:             defaultAppName,
-			Version:         appVer,
-			SchemaVersion:   schemaVer,
+			Mode:                  "live",
+			ReadOnly:              !opts.IntakeEnabled,
+			GalleryWritable:       opts.GalleryWritable,
+			IntakeEnabled:         opts.IntakeEnabled,
+			IntakeQueueConfigured: queueConfigured,
+			App:                   defaultAppName,
+			Version:               appVer,
+			SchemaVersion:         schemaVer,
 		})
 	})
 
@@ -1372,6 +1386,75 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		writeIntakeResult(w, http.StatusOK, res, err)
 	})
 
+	mux.HandleFunc("/api/v1/intake/pull-preview", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		if !queueConfigured {
+			writeHTTPError(w, http.StatusBadRequest, "QUEUE_NOT_CONFIGURED",
+				"云端待入库队列未配置",
+				"请配置 --queue-url/MUSICLIB_INTAKE_QUEUE_URL 与 --queue-token/MUSICLIB_INTAKE_QUEUE_TOKEN")
+			return
+		}
+		pending, err := queueClient.FetchPending(r.Context(), queueURL, queueToken)
+		if err != nil {
+			writeQueueHTTPError(w, err)
+			return
+		}
+		pv := previewPendingRawItems(r.Context(), intakeSvc, pending.Items)
+		writeHTTPJSON(w, http.StatusOK, pv)
+	})
+
+	mux.HandleFunc("/api/v1/intake/pull-commit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeHTTPError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST", "")
+			return
+		}
+		if !queueConfigured {
+			writeHTTPError(w, http.StatusBadRequest, "QUEUE_NOT_CONFIGURED",
+				"云端待入库队列未配置",
+				"请配置 --queue-url/MUSICLIB_INTAKE_QUEUE_URL 与 --queue-token/MUSICLIB_INTAKE_QUEUE_TOKEN")
+			return
+		}
+		pending, err := queueClient.FetchPending(r.Context(), queueURL, queueToken)
+		if err != nil {
+			writeQueueHTTPError(w, err)
+			return
+		}
+		cr := commitPendingRawItems(r.Context(), intakeSvc, pending.Items, false)
+		resp := struct {
+			Total      int                     `json:"total"`
+			Committed  int                     `json:"committed"`
+			Replayed   int                     `json:"replayed"`
+			Blocked    int                     `json:"blocked"`
+			Failed     int                     `json:"failed"`
+			Acked      int                     `json:"acked"`
+			AckWarning string                  `json:"ack_warning,omitempty"`
+			Results    []IntakeBatchCommitItem `json:"results"`
+		}{
+			Total:     cr.Total,
+			Committed: cr.Committed,
+			Replayed:  cr.Replayed,
+			Blocked:   cr.Blocked,
+			Failed:    cr.Failed,
+			Results:   cr.Results,
+		}
+		if len(cr.AckableKeys) > 0 {
+			ackStart := time.Now()
+			ackRes, aerr := queueClient.Ack(r.Context(), queueURL, queueToken, cr.AckableKeys)
+			if aerr != nil {
+				resp.AckWarning = fmt.Sprintf("云端队列 ack 失败（本地账本已提交，不会回滚；下次拉取将幂等重放后再 ack）: %v", aerr)
+				opts.Logger.LogBackgroundEvent("warn", "intake_pull_ack", "", "", "QUEUE_ACK_FAILED", aerr.Error(), time.Since(ackStart))
+			} else {
+				resp.Acked = ackRes.Acked
+			}
+		}
+		writeHTTPJSON(w, http.StatusOK, resp)
+	})
+
 	// Unknown /api/* routes always return JSON 404 (never SPA index.html).
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeHTTPError(w, http.StatusNotFound, "NOT_FOUND", "endpoint not found", "")
@@ -1693,7 +1776,28 @@ func writeThumbBytes(w http.ResponseWriter, r *http.Request, data []byte, conten
 func isIntakeRoute(urlPath string) bool {
 	return urlPath == "/api/v1/intake/preview" ||
 		urlPath == "/api/v1/intake/commit" ||
-		urlPath == "/api/v1/intake/search"
+		urlPath == "/api/v1/intake/search" ||
+		urlPath == "/api/v1/intake/pull-preview" ||
+		urlPath == "/api/v1/intake/pull-commit"
+}
+
+func writeQueueHTTPError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		markResponseClientCanceled(w)
+		return
+	}
+	switch {
+	case errors.Is(err, intakequeue.ErrInvalidConfig):
+		writeHTTPError(w, http.StatusBadRequest, "INVALID_QUEUE_CONFIG", err.Error(), "检查 --queue-url（须为 https://）与 --queue-token")
+	case errors.Is(err, intakequeue.ErrUnauthorized):
+		writeHTTPError(w, http.StatusBadGateway, "QUEUE_AUTH_FAILED", err.Error(), "检查 --queue-token / MUSICLIB_INTAKE_QUEUE_TOKEN")
+	case errors.Is(err, intakequeue.ErrUnavailable):
+		writeHTTPError(w, http.StatusServiceUnavailable, "QUEUE_UNAVAILABLE", err.Error(), "稍后重试或检查云端队列服务")
+	case errors.Is(err, intakequeue.ErrResponseTooLarge):
+		writeHTTPError(w, http.StatusBadGateway, "QUEUE_RESPONSE_TOO_LARGE", err.Error(), "云端队列响应超过 15 MiB 上限")
+	default:
+		writeHTTPError(w, http.StatusBadGateway, "QUEUE_BAD_RESPONSE", err.Error(), "确认 --queue-url 指向正确的队列服务")
+	}
 }
 
 func readBodyWithLimit(r *http.Request, maxBytes int64) (data []byte, errStatus int, errCode, errMsg string) {
@@ -1889,11 +1993,11 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
+// RunServe implements `musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--queue-url <url>] [--queue-token <tok>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dataDir, dbPath, addr, staticDir, coverDir, logFile, corsOrigin, discogsToken, cacheDir string
+	var dataDir, dbPath, addr, staticDir, coverDir, logFile, corsOrigin, queueURL, queueToken, discogsToken, cacheDir string
 	var galleryState, enableIntake, offline bool
 	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (defaults to <data-dir>/ledger.db)")
@@ -1904,10 +2008,12 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
 	fsFlags.BoolVar(&enableIntake, "enable-intake", false, "enable physical intake endpoints (/api/v1/intake/*); Core writes go through LedgerService")
 	fsFlags.StringVar(&corsOrigin, "cors-origin", "", "optional comma-separated exact http(s) Origin allowlist for /api/v1/intake/* (default disabled; '*' forbidden)")
+	fsFlags.StringVar(&queueURL, "queue-url", "", "optional cloud intake queue base URL (defaults to MUSICLIB_INTAKE_QUEUE_URL)")
+	fsFlags.StringVar(&queueToken, "queue-token", "", "optional cloud intake queue X-Scout-Token (defaults to MUSICLIB_INTAKE_QUEUE_TOKEN)")
 	fsFlags.StringVar(&discogsToken, "discogs-token", "", "optional Discogs personal token for intake search/enrich (defaults to MUSICLIB_DISCOGS_TOKEN)")
 	fsFlags.StringVar(&cacheDir, "cache-dir", "", "optional B4 lookup cache directory override")
 	fsFlags.BoolVar(&offline, "offline", false, "skip external network calls during intake cover fetch/search/enrich")
-	const serveUsage = "用法: musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
+	const serveUsage = "用法: musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--queue-url <url>] [--queue-token <tok>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -2032,6 +2138,8 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 		defer postIntakeWorker.Stop()
 	}
 
+	qCfg := resolveIntakeQueueConfig(queueURL, queueToken)
+
 	srv := &http.Server{
 		Addr: addr,
 		Handler: NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
@@ -2042,6 +2150,8 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 			GalleryWriteDB:   galleryWriteDB,
 			IntakeEnabled:    enableIntake,
 			IntakeWriteDB:    intakeWriteDB,
+			IntakeQueueURL:   qCfg.URL,
+			IntakeQueueToken: qCfg.Token,
 			PostIntakeWorker: postIntakeWorker,
 			CORSOrigins:      parsedCORS,
 			IntakeDeps: IntakeServiceDeps{

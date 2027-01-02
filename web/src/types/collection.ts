@@ -178,6 +178,7 @@ export type ApiMeta = {
   readonly: boolean;
   gallery_writable?: boolean;
   intake_enabled?: boolean;
+  intake_queue_configured?: boolean;
   app: string;
   version: string;
   schema_version: number;

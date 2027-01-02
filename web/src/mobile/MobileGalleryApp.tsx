@@ -887,6 +887,7 @@ export default function MobileGalleryApp({
             view={view}
             showNavigatorOrb={showNavigatorOrb}
             intakeEnabled={Boolean(backendMeta?.intake_enabled)}
+            intakeQueueConfigured={Boolean(backendMeta?.intake_queue_configured)}
             popAlbums={visiblePopAlbums}
             classicalWorks={classicalWorks}
             classicalComposers={classicalComposers}

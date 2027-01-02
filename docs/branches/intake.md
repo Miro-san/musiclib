@@ -48,14 +48,20 @@
 
 ## HTTP API 与极薄 CLI
 
-- **HTTP**（`musiclib serve --enable-intake`，可选 `--discogs-token`、`--cache-dir`、`--offline`、`--cors-origin <origins>`）：
+- **HTTP**（`musiclib serve --enable-intake`，可选 `--discogs-token`、`--cache-dir`、`--offline`、`--cors-origin <origins>`、`--queue-url <url>`、`--queue-token <tok>`；队列参数也回退读 `MUSICLIB_INTAKE_QUEUE_URL` / `MUSICLIB_INTAKE_QUEUE_TOKEN`）：
+  - `GET /api/v1/meta` 透出只读布尔字段 `intake_queue_configured`
   - `POST /api/v1/intake/preview`：只读预检（请求体上限 15 MiB；当条目携带已提交过的 `idempotency_key` 且载荷一致时返回 `replayed: true`，同键不同载荷返回 `IDEMPOTENCY_CONFLICT`）
   - `POST /api/v1/intake/commit`：提交入库（单条阻断返回 `409`，批量返回逐项状态）
   - `GET /api/v1/intake/search`：手工兜底搜索（`barcode` | `catno`+`label` | `artist`+`title`）
+  - `POST /api/v1/intake/pull-preview`：拉取云端待入库队列并运行批量只读预检（零 DB 写入、零云端 `ack`；关闭 `--enable-intake` 返回 `403 FORBIDDEN`，未配置队列返回 `400 QUEUE_NOT_CONFIGURED`）
+  - `POST /api/v1/intake/pull-commit`：拉取云端待入库队列并幂等提交，仅对 `committed` / `replayed` 条目调用云端 `ack`，阻断项不出队；`ack` 失败时返回 `ack_warning` 且不回滚已提交账本
   - `--cors-origin <origins>`：默认关闭（空）；接受逗号分隔的精确 `http://` 或 `https://` Origin 白名单（无路径、无查询参数、严禁 `*` 通配符，非法值直接返回退出码 `2`）。仅对 `/api/v1/intake/*` 生效：命中白名单的响应附加 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Allow-Methods: GET, POST, OPTIONS`、`Access-Control-Allow-Headers: Content-Type`；`--enable-intake` 开启时对命中白名单的 `OPTIONS` 预检返回 `204 No Content`，关闭时仍返回 `403`；未命中白名单的跨源请求与非 intake 路由依旧严格拒绝。
-- **移动馆 `/m` 导入体验**：在「JSON / NDJSON 导入」Tab 支持本地 `.ndjson` / `.json` 文件直选填充（含 iOS Safari 无 `accept` 限制兜底按钮）、实时检测行数/记录数，以及「先预览」（调用 `POST /api/v1/intake/preview` 汇总将新增 / 重复重放 / 阻断）后再提交。
+- **移动馆 `/m` 入库体验**：右下角非导航态入口图标改为「云端同步 / 收碟入库」，入库弹窗提供「云端同步」「条码检索」「JSON 导入」三 Tab（`intake_queue_configured` 为真时默认进入「云端同步」）；「JSON 导入」保留本地 `.ndjson` / `.json` 文件直选填充（含 iOS Safari 无 `accept` 限制兜底按钮）与先预览后提交。
 - **CLI**（默认只读预检，加 `--apply` 才落库）：
 
 ```bash
 musiclib intake import --db <db> --file <items.json> [--cover-dir <dir>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json]
+musiclib intake pull [--data-dir <dir>] [--db <db>] [--cover-dir <dir>] [--queue-url <url>] [--queue-token <tok>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json]
 ```
+
+> 云端队列客户端适配器位于 `internal/adapters/intakequeue`（仅使用 Go 标准库 `net/http`，15s 超时、15 MiB 响应上限、默认强制 HTTPS 并拒绝跨域名重定向与 HTTPS→HTTP 降级）。`--apply` 时退出前 drain `PostIntakeWorker`，仅对 `committed`/`replayed` 条目调用 `ack`。

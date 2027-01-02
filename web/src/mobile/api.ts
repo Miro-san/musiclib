@@ -13,6 +13,8 @@ import type {
   DataSourceMode,
   IntakeCommitResponse,
   IntakePreviewResponse,
+  IntakePullCommitResponse,
+  IntakePullPreviewResponse,
   IntakeSearchResponse,
   SearchHitDTO,
   SearchResponseDTO,
@@ -1302,6 +1304,24 @@ export const mobileApi = {
       method: "POST",
       headers: { "Content-Type": typeof rawBody === "string" ? "text/plain" : "application/json" },
       body,
+    });
+  },
+
+  async intakePullPreview(mode: DataSourceMode): Promise<IntakePullPreviewResponse> {
+    if (mode === "synthetic") {
+      throw new Error("合成样本模式为只读，无法拉取云端待入库队列");
+    }
+    return fetchJSON<IntakePullPreviewResponse>("/api/v1/intake/pull-preview", {
+      method: "POST",
+    });
+  },
+
+  async intakePullCommit(mode: DataSourceMode): Promise<IntakePullCommitResponse> {
+    if (mode === "synthetic") {
+      throw new Error("合成样本模式为只读，无法同步云端入库队列");
+    }
+    return fetchJSON<IntakePullCommitResponse>("/api/v1/intake/pull-commit", {
+      method: "POST",
     });
   },
 };

@@ -4,6 +4,8 @@ import type {
   ClassicalComposerSummary,
   ClassicalWorkSummaryDTO,
   DataSourceMode,
+  IntakePullPreviewItem,
+  IntakePullPreviewResponse,
   IntakeSearchCandidate,
   MobileViewId,
   NavEntryType,
@@ -22,8 +24,12 @@ import {
 import {
   MAX_INTAKE_FILE_BYTES,
   countIntakeTextRecords,
+  formatCloudPullCommitSummary,
+  formatCloudPullPreviewSummary,
+  resolveDefaultIntakeTab,
   summarizeIntakePreview,
   type IntakePreviewSummary,
+  type IntakeTabId,
 } from "../intakeHelpers";
 import { getArtistInitialChar } from "./shared";
 import { formatSearchHitSubtitle, resolveDisplayName } from "../artistFallback";
@@ -33,6 +39,7 @@ interface BottomDockProps {
   view: MobileViewId;
   showNavigatorOrb: boolean;
   intakeEnabled: boolean;
+  intakeQueueConfigured: boolean;
   popAlbums: ApiPopAlbum[];
   classicalWorks: ClassicalWorkSummaryDTO[];
   classicalComposers: ClassicalComposerSummary[];
@@ -60,6 +67,7 @@ export function BottomOverlays({
   view,
   showNavigatorOrb,
   intakeEnabled,
+  intakeQueueConfigured,
   popAlbums,
   classicalWorks,
   classicalComposers,
@@ -87,7 +95,10 @@ export function BottomOverlays({
   const [scrubIdx, setScrubIdx] = useState(0);
 
   // Intake form state
-  const [intakeTab, setIntakeTab] = useState<"lookup" | "ndjson">("lookup");
+  const [intakeTab, setIntakeTab] = useState<IntakeTabId>(() =>
+    resolveDefaultIntakeTab(intakeQueueConfigured)
+  );
+  const [cloudPreview, setCloudPreview] = useState<IntakePullPreviewResponse | null>(null);
   const [barcode, setBarcode] = useState("");
   const [artist, setArtist] = useState("");
   const [title, setTitle] = useState("");
@@ -105,6 +116,15 @@ export function BottomOverlays({
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const canWriteIntake = mode === "live" && intakeEnabled;
+
+  // Reset default intake tab when opening the sheet
+  useEffect(() => {
+    if (!intakeSheetOpen) return;
+    setIntakeTab(resolveDefaultIntakeTab(intakeQueueConfigured));
+    setIntakeFeedback(null);
+  }, [intakeSheetOpen, intakeQueueConfigured]);
 
   // Sync navigator scrubber when opening
   useEffect(() => {
@@ -184,9 +204,69 @@ export function BottomOverlays({
     }
   };
 
-  const handleIntakeLookupAndPreview = async () => {
+  const handleCloudPullPreview = async () => {
+    if (mode === "synthetic") {
+      setIntakeFeedback("当前为合成样本只读模式，连接真实账本服务后可拉取云端队列。");
+      return;
+    }
     if (!intakeEnabled) {
-      setIntakeFeedback("当前服务器以只读模式运行，请使用 --enable-intake 启动后再提交入库。");
+      setIntakeFeedback("当前服务器以只读模式运行，请使用 --enable-intake 启动后再拉取云端队列。");
+      return;
+    }
+    if (!intakeQueueConfigured) {
+      setIntakeFeedback("尚未配置云端队列地址或密钥（MUSICLIB_INTAKE_QUEUE_URL / MUSICLIB_INTAKE_QUEUE_TOKEN）。");
+      return;
+    }
+    setIntakeBusy(true);
+    setIntakeFeedback(null);
+    setCloudPreview(null);
+    try {
+      const res = await mobileApi.intakePullPreview(mode);
+      setCloudPreview(res);
+      setIntakeFeedback(formatCloudPullPreviewSummary(res));
+    } catch (err) {
+      setIntakeFeedback(`拉取失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  const handleCloudPullCommit = async () => {
+    if (!canWriteIntake) {
+      setIntakeFeedback(
+        mode === "synthetic"
+          ? "当前为合成样本只读模式，无法写入真实账本。"
+          : "当前服务器未开启 --enable-intake，无法写入真实账本。"
+      );
+      return;
+    }
+    if (!intakeQueueConfigured) {
+      setIntakeFeedback("尚未配置云端队列地址或密钥（MUSICLIB_INTAKE_QUEUE_URL / MUSICLIB_INTAKE_QUEUE_TOKEN）。");
+      return;
+    }
+    setIntakeBusy(true);
+    setIntakeFeedback(null);
+    try {
+      const res = await mobileApi.intakePullCommit(mode);
+      const summary = formatCloudPullCommitSummary(res);
+      setIntakeFeedback(summary);
+      setCloudPreview(null);
+      onToast(summary);
+      onIntakeCommitted();
+    } catch (err) {
+      setIntakeFeedback(`云端同步受阻：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  const handleIntakeLookupAndPreview = async () => {
+    if (!canWriteIntake) {
+      setIntakeFeedback(
+        mode === "synthetic"
+          ? "当前为合成样本只读模式，请连接真实账本并开启 --enable-intake。"
+          : "当前服务器以只读模式运行，请使用 --enable-intake 启动后再提交入库。"
+      );
       return;
     }
     const built = buildIntakeSearchParams({ barcode, catno, label, artist, title });
@@ -253,8 +333,12 @@ export function BottomOverlays({
   };
 
   const handleNdjsonPreview = async () => {
-    if (!intakeEnabled) {
-      setIntakeFeedback("当前服务器以只读模式运行，请使用 --enable-intake 启动后再预览入库。");
+    if (!canWriteIntake) {
+      setIntakeFeedback(
+        mode === "synthetic"
+          ? "当前为合成样本只读模式，无法预览真实入库。"
+          : "当前服务器以只读模式运行，请使用 --enable-intake 启动后再预览入库。"
+      );
       return;
     }
     const raw = ndjsonText.trim();
@@ -278,8 +362,12 @@ export function BottomOverlays({
   };
 
   const handleIntakeCommit = async () => {
-    if (!intakeEnabled) {
-      setIntakeFeedback("当前服务器未开启 --enable-intake，无法写入真实账本。");
+    if (!canWriteIntake) {
+      setIntakeFeedback(
+        mode === "synthetic"
+          ? "当前为合成样本只读模式，无法写入真实账本。"
+          : "当前服务器未开启 --enable-intake，无法写入真实账本。"
+      );
       return;
     }
     if (intakeTab === "lookup" && (!artist.trim() || !title.trim())) {
@@ -656,7 +744,7 @@ export function BottomOverlays({
           )}
         </div>
 
-        {/* RIGHT ORB: Quick Navigator (Stage) / Camera Intake (Elsewhere) */}
+        {/* RIGHT ORB: Quick Navigator (Stage) / Cloud Sync Intake (Elsewhere) */}
         <button
           type="button"
           className={`ml-dock-orb ${showNavigatorOrb ? "is-navi-mode" : ""}`}
@@ -664,8 +752,8 @@ export function BottomOverlays({
             if (showNavigatorOrb) setNavSheetOpen(true);
             else setIntakeSheetOpen(true);
           }}
-          aria-label={showNavigatorOrb ? "快速导航" : "登记实体唱片与入库"}
-          title={showNavigatorOrb ? "快速导航" : "实体唱片入库"}
+          aria-label={showNavigatorOrb ? "快速导航" : "收碟入库与云端同步"}
+          title={showNavigatorOrb ? "快速导航" : "收碟入库 / 云端同步"}
         >
           {showNavigatorOrb ? (
             <svg
@@ -696,8 +784,9 @@ export function BottomOverlays({
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
-              <circle cx="12" cy="12" r="3.2" />
+              <path d="M6.5 16.5a4 4 0 0 1-.4-7.98 5.5 5.5 0 0 1 10.6-1.36 3.75 3.75 0 0 1 .8 7.42" />
+              <path d="M12 11.5v8" />
+              <path d="M8.8 16.3L12 19.5l3.2-3.2" />
             </svg>
           )}
         </button>
@@ -968,10 +1057,14 @@ export function BottomOverlays({
       >
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
             <div>
-              <div style={{ fontSize: 16.5, fontWeight: 700 }}>实体唱片入库</div>
+              <div style={{ fontSize: 16.5, fontWeight: 700 }}>收碟入库 / 云端同步</div>
               <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                {intakeEnabled
-                  ? "已连接 /api/v1/intake/*，提交将正式写入收藏账本"
+                {mode === "synthetic"
+                  ? "合成样本只读模式（连接本地服务后可正式入库）"
+                  : intakeEnabled
+                  ? intakeQueueConfigured
+                    ? "已连接入库接口与云端待入库队列"
+                    : "已开启 /api/v1/intake/*（未配置云端队列）"
                   : "当前服务为只读模式（需 --enable-intake 开启写入）"}
               </div>
             </div>
@@ -980,39 +1073,121 @@ export function BottomOverlays({
             </button>
           </div>
 
-          <div
-            style={{
-              padding: "10px 12px",
-              borderRadius: "var(--r-md)",
-              background: "var(--glass-soft)",
-              fontSize: 12,
-              lineHeight: 1.55,
-              color: "var(--text-2)",
-            }}
-          >
-            <strong>CrateScout 拍照识碟（M1 独立伴侣）</strong>：当前阶段请先在 CrateScout 中完成现场识碟与查价；导出 <code>intake_item/v1</code> 后可直接在下方批量导入账本。
-          </div>
-
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="ml-intake-tabs" role="tablist" aria-label="入库方式">
             <button
               type="button"
-              className={`ml-md-btn ${intakeTab === "lookup" ? "is-active" : "is-quiet"}`}
-              style={{ flex: 1 }}
+              role="tab"
+              aria-selected={intakeTab === "cloud"}
+              className={`ml-md-btn ml-intake-tab-btn ${intakeTab === "cloud" ? "is-active" : "is-quiet"}`}
+              onClick={() => setIntakeTab("cloud")}
+            >
+              云端同步
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={intakeTab === "lookup"}
+              className={`ml-md-btn ml-intake-tab-btn ${intakeTab === "lookup" ? "is-active" : "is-quiet"}`}
               onClick={() => setIntakeTab("lookup")}
             >
-              条码 / 手动检索
+              条码检索
             </button>
             <button
               type="button"
-              className={`ml-md-btn ${intakeTab === "ndjson" ? "is-active" : "is-quiet"}`}
-              style={{ flex: 1 }}
+              role="tab"
+              aria-selected={intakeTab === "ndjson"}
+              className={`ml-md-btn ml-intake-tab-btn ${intakeTab === "ndjson" ? "is-active" : "is-quiet"}`}
               onClick={() => setIntakeTab("ndjson")}
             >
-              JSON / NDJSON 导入
+              JSON 导入
             </button>
           </div>
 
-          {intakeTab === "lookup" ? (
+          {intakeTab === "cloud" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              {!intakeQueueConfigured && (
+                <div className="ml-cloud-config-note">
+                  尚未配置云端队列。请在启动 <code>musiclib serve</code> 时设置{" "}
+                  <code>MUSICLIB_INTAKE_QUEUE_URL</code> 与{" "}
+                  <code>MUSICLIB_INTAKE_QUEUE_TOKEN</code>（或传 <code>--queue-url</code> /{" "}
+                  <code>--queue-token</code>）。
+                </div>
+              )}
+              {cloudPreview && (
+                <div className={`ml-ndjson-preview-box ${cloudPreview.blocked + cloudPreview.failed > 0 ? "has-blocked" : ""}`}>
+                  <div className="ml-ndjson-preview-counts">
+                    <span>共 <strong>{cloudPreview.total}</strong> 条</span>
+                    <span>将新增 <strong>{cloudPreview.will_add}</strong></span>
+                    <span>重放 <strong>{cloudPreview.replayed}</strong></span>
+                    <span>阻断 <strong>{cloudPreview.blocked + cloudPreview.failed}</strong></span>
+                  </div>
+                  {(cloudPreview.linked_existing_work ?? 0) > 0 && (
+                    <div className="ml-ndjson-preview-note">
+                      其中 {cloudPreview.linked_existing_work} 条将自动关联已有专辑
+                    </div>
+                  )}
+                </div>
+              )}
+              {cloudPreview && cloudPreview.items.length > 0 && (
+                <div className="ml-cloud-preview-list" role="list" aria-label="云端待入库唱片预览">
+                  {cloudPreview.items.map((item) => {
+                    const badge = resolveCloudPreviewBadge(item);
+                    const metaBits = [
+                      item.format,
+                      item.release_year ? String(item.release_year) : "",
+                      item.label,
+                      item.catalog_no,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <div key={`${item.index}-${item.idempotency_key ?? item.title ?? ""}`} className="ml-cloud-preview-row" role="listitem">
+                        <div className="ml-cloud-preview-main">
+                          <div className="ml-cloud-preview-title">
+                            {item.artist ? `${item.artist} — ` : ""}
+                            {item.title || "（未命名唱片）"}
+                          </div>
+                          {metaBits && <div className="ml-cloud-preview-meta ml-mono">{metaBits}</div>}
+                          {item.error?.message && (
+                            <div className="ml-cloud-preview-err">{item.error.message}</div>
+                          )}
+                        </div>
+                        <span className={`ml-cloud-status-tag ${badge.tone}`}>{badge.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 8, paddingTop: 2 }}>
+                <button
+                  type="button"
+                  className="ml-md-btn is-quiet"
+                  style={{ flex: 1, height: 40 }}
+                  disabled={intakeBusy || !canWriteIntake || !intakeQueueConfigured}
+                  onClick={handleCloudPullPreview}
+                >
+                  拉取云端待入库
+                </button>
+                <button
+                  type="button"
+                  className="ml-md-btn is-active"
+                  style={{ flex: 1.15, height: 40 }}
+                  disabled={
+                    intakeBusy ||
+                    !canWriteIntake ||
+                    !intakeQueueConfigured ||
+                    (cloudPreview !== null && cloudPreview.will_add + cloudPreview.replayed === 0)
+                  }
+                  onClick={handleCloudPullCommit}
+                >
+                  确认同步入账
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: "var(--text-3)", lineHeight: 1.45 }}>
+                预检零写入、不出队；仅在确认同步且落账或幂等重放成功后才通知云端出队，阻断项会保留在队列中。
+              </div>
+            </div>
+          ) : intakeTab === "lookup" ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
               <div style={{ fontSize: 11, color: "var(--text-3)" }}>
                 检索时请三选一：条码、艺人+标题，或厂牌+目录编号。
@@ -1100,7 +1275,7 @@ export function BottomOverlays({
                   type="button"
                   className="ml-md-btn is-active"
                   style={{ flex: 1, height: 40 }}
-                  disabled={intakeBusy || !intakeEnabled}
+                  disabled={intakeBusy || !canWriteIntake}
                   onClick={handleIntakeCommit}
                 >
                   确认入库
@@ -1186,7 +1361,7 @@ export function BottomOverlays({
                   type="button"
                   className="ml-md-btn is-quiet"
                   style={{ flex: 1, height: 40 }}
-                  disabled={intakeBusy || !intakeEnabled || !ndjsonText.trim()}
+                  disabled={intakeBusy || !canWriteIntake || !ndjsonText.trim()}
                   onClick={handleNdjsonPreview}
                 >
                   先预览
@@ -1195,7 +1370,7 @@ export function BottomOverlays({
                   type="button"
                   className="ml-md-btn is-active"
                   style={{ flex: 1.4, height: 40 }}
-                  disabled={intakeBusy || !intakeEnabled || !ndjsonText.trim()}
+                  disabled={intakeBusy || !canWriteIntake || !ndjsonText.trim()}
                   onClick={handleIntakeCommit}
                 >
                   提交导入账本
@@ -1221,4 +1396,23 @@ export function BottomOverlays({
       </BottomSheet>
     </>
   );
+}
+
+function resolveCloudPreviewBadge(item: IntakePullPreviewItem): {
+  label: string;
+  tone: "is-add" | "is-replay" | "is-block";
+} {
+  if (item.replayed || item.status === "replayed" || item.preview?.replayed) {
+    return { label: "重复重放", tone: "is-replay" };
+  }
+  if (item.status === "error" || item.error) {
+    return { label: "阻断", tone: "is-block" };
+  }
+  if (item.preview?.conflict_kind === "existing_work_match") {
+    return { label: "关联已有", tone: "is-add" };
+  }
+  if (item.status === "needs_decision" || item.preview?.status === "needs_decision") {
+    return { label: "需确认", tone: "is-block" };
+  }
+  return { label: "将新增", tone: "is-add" };
 }

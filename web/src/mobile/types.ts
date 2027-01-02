@@ -241,6 +241,65 @@ export interface IntakeCommitResponse {
   failed?: number;
 }
 
+export interface IntakePullPreviewItem {
+  index: number;
+  idempotency_key?: string;
+  artist?: string;
+  title?: string;
+  format?: string;
+  release_year?: number | null;
+  label?: string;
+  catalog_no?: string;
+  status: string;
+  replayed?: boolean;
+  preview?: {
+    status: string;
+    replayed?: boolean;
+    conflict_kind?: string;
+    recommended_resolution?: string;
+    warnings?: string[];
+  };
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+export interface IntakePullPreviewResponse {
+  total: number;
+  will_add: number;
+  ready: number;
+  replayed: number;
+  needs_decision: number;
+  blocked: number;
+  failed: number;
+  linked_existing_work?: number;
+  items: IntakePullPreviewItem[];
+}
+
+export interface IntakePullCommitItem {
+  index: number;
+  idempotency_key?: string;
+  artist?: string;
+  title?: string;
+  status: string;
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+export interface IntakePullCommitResponse {
+  total: number;
+  committed: number;
+  replayed: number;
+  blocked: number;
+  failed: number;
+  acked: number;
+  ack_warning?: string;
+  results: IntakePullCommitItem[];
+}
+
 // ── Unified Navigation Stack ────────────────────────────────────────────────
 
 export type NavEntryType =
@@ -286,7 +345,7 @@ export interface TodayCurationCard {
 
 export interface MobileAppProps {
   dataSource: DataSourceMode;
-  backendMeta: (ApiMeta & { intake_enabled?: boolean }) | null;
+  backendMeta: (ApiMeta & { intake_enabled?: boolean; intake_queue_configured?: boolean }) | null;
   onDataSourceChange?: (next: DataSourceMode) => void;
   onRetryBackend?: () => Promise<boolean>;
 }

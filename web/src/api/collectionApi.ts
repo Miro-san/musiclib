@@ -668,6 +668,7 @@ export function createCollectionApi(deps?: {
             readonly: Boolean(meta.readonly),
             gallery_writable: Boolean(meta.gallery_writable),
             intake_enabled: Boolean(meta.intake_enabled),
+            intake_queue_configured: Boolean(meta.intake_queue_configured),
             app: meta.app ?? "MusicLib",
             version: meta.version ?? "dev",
             schema_version: meta.schema_version,

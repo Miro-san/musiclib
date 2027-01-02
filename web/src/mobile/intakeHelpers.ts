@@ -1,4 +1,8 @@
-import type { IntakePreviewResponse } from "./types";
+import type {
+  IntakePreviewResponse,
+  IntakePullCommitResponse,
+  IntakePullPreviewResponse,
+} from "./types";
 
 export const MAX_INTAKE_FILE_BYTES = 15 * 1024 * 1024;
 
@@ -134,4 +138,31 @@ export function summarizeIntakePreview(res: IntakePreviewResponse): IntakePrevie
     reasons,
     text,
   };
+}
+
+export type IntakeTabId = "cloud" | "lookup" | "ndjson";
+
+export function resolveDefaultIntakeTab(intakeQueueConfigured: boolean): IntakeTabId {
+  return intakeQueueConfigured ? "cloud" : "lookup";
+}
+
+export function formatCloudPullPreviewSummary(res: IntakePullPreviewResponse): string {
+  if (res.total === 0) {
+    return "云端待入库队列为空。";
+  }
+  const blockedTotal = res.blocked + res.failed;
+  let text = `已拉取 ${res.total} 条待入库：将新增 ${res.will_add} / 重复重放 ${res.replayed} / 阻断 ${blockedTotal}`;
+  if ((res.linked_existing_work ?? 0) > 0) {
+    text += `（含 ${res.linked_existing_work} 条将自动关联已有专辑）`;
+  }
+  return text;
+}
+
+export function formatCloudPullCommitSummary(res: IntakePullCommitResponse): string {
+  const blockedTotal = res.blocked + res.failed;
+  let text = `云端同步完成：新增 ${res.committed}，重放 ${res.replayed}，阻断 ${blockedTotal}，已出队 ${res.acked}`;
+  if (res.ack_warning) {
+    text += `（${res.ack_warning}）`;
+  }
+  return text;
 }

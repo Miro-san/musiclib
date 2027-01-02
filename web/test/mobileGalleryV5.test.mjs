@@ -49,6 +49,9 @@ import {
 } from "../src/mobile/copyStatus.ts";
 import {
   countIntakeTextRecords,
+  formatCloudPullCommitSummary,
+  formatCloudPullPreviewSummary,
+  resolveDefaultIntakeTab,
   summarizeIntakePreview,
 } from "../src/mobile/intakeHelpers.ts";
 
@@ -616,4 +619,67 @@ test("intakeHelpers counts NDJSON/JSON records and summarizes preview responses"
   assert.equal(singleReplay.replayed, 1);
   assert.equal(singleReplay.willAdd, 0);
   assert.equal(singleReplay.blocked, 0);
+});
+
+test("cloud intake queue helpers and Mobile /m contracts are wired", async () => {
+  assert.equal(resolveDefaultIntakeTab(true), "cloud");
+  assert.equal(resolveDefaultIntakeTab(false), "lookup");
+
+  assert.equal(
+    formatCloudPullPreviewSummary({
+      total: 0,
+      will_add: 0,
+      ready: 0,
+      replayed: 0,
+      needs_decision: 0,
+      blocked: 0,
+      failed: 0,
+      items: [],
+    }),
+    "云端待入库队列为空。"
+  );
+
+  const pvText = formatCloudPullPreviewSummary({
+    total: 4,
+    will_add: 2,
+    ready: 1,
+    replayed: 1,
+    needs_decision: 2,
+    blocked: 1,
+    failed: 0,
+    linked_existing_work: 1,
+    items: [],
+  });
+  assert.ok(pvText.includes("已拉取 4 条待入库"));
+  assert.ok(pvText.includes("将新增 2 / 重复重放 1 / 阻断 1"));
+  assert.ok(pvText.includes("自动关联已有专辑"));
+
+  const cmText = formatCloudPullCommitSummary({
+    total: 3,
+    committed: 1,
+    replayed: 1,
+    blocked: 1,
+    failed: 0,
+    acked: 0,
+    ack_warning: "ack failed",
+    results: [],
+  });
+  assert.ok(cmText.includes("新增 1，重放 1，阻断 1，已出队 0"));
+  assert.ok(cmText.includes("ack failed"));
+
+  const fs = await import("node:fs/promises");
+  const collectionApi = await fs.readFile(new URL("../src/api/collectionApi.ts", import.meta.url), "utf8");
+  assert.ok(collectionApi.includes("intake_queue_configured: Boolean(meta.intake_queue_configured)"));
+
+  const mobileApiSrc = await fs.readFile(new URL("../src/mobile/api.ts", import.meta.url), "utf8");
+  assert.ok(mobileApiSrc.includes('"/api/v1/intake/pull-preview"'));
+  assert.ok(mobileApiSrc.includes('"/api/v1/intake/pull-commit"'));
+
+  const overlays = await fs.readFile(new URL("../src/mobile/components/Overlays.tsx", import.meta.url), "utf8");
+  assert.ok(overlays.includes("云端同步"));
+  assert.ok(overlays.includes("拉取云端待入库"));
+  assert.ok(overlays.includes("确认同步入账"));
+  assert.ok(overlays.includes("MUSICLIB_INTAKE_QUEUE_URL"));
+  // Camera viewfinder path must be replaced with cloud-sync icon.
+  assert.ok(!overlays.includes("M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2"));
 });
