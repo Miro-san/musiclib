@@ -21,7 +21,7 @@ import (
 var migrationFiles embed.FS
 
 // LatestSchemaVersion is the highest schema migration version embedded in this build.
-const LatestSchemaVersion = 8
+const LatestSchemaVersion = 9
 
 // SchemaVersion returns the current applied schema version (0 when empty).
 func SchemaVersion(ctx context.Context, db *sql.DB) (int, error) {
@@ -252,6 +252,7 @@ var requiredTablesByVersion = map[int][]string{
 	8: {
 		"gallery_search_fts",
 	},
+	9: nil, // 009_gallery_artist_discography.sql alters gallery_artist_profiles.
 }
 
 func requiredTablesForVersion(version int) ([]string, error) {

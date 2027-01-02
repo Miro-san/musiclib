@@ -196,12 +196,37 @@ type ArtistWorkBadgeInput struct {
 	BackupStatus   string      `json:"backup_status"`
 }
 
-// ArtistBadgeInput bundles an artist's known works and optional studio album
-// count override.
+// ArtistBadgeInput bundles an artist's known works, optional studio album
+// count override, and count of studio-type wishlist entries.
 type ArtistBadgeInput struct {
 	ArtistID            string                 `json:"artist_id"`
 	StudioTotalOverride int                    `json:"studio_total_override"`
+	StudioWishlistCount int                    `json:"studio_wishlist_count,omitempty"`
 	Works               []ArtistWorkBadgeInput `json:"works"`
+}
+
+// CachedStudioAlbum represents one normalized MusicBrainz studio album entry
+// stored inside gallery_artist_profiles.studio_discography_json.
+type CachedStudioAlbum struct {
+	MBID             string `json:"mbid"`
+	Title            string `json:"title"`
+	FirstReleaseYear *int   `json:"first_release_year,omitempty"`
+	FirstReleaseDate string `json:"first_release_date,omitempty"`
+}
+
+// MissingStudioAlbum is a read-only discography entry returned on pop artist
+// detail responses after excluding owned albums and wishlist items.
+type MissingStudioAlbum struct {
+	Title            string `json:"title"`
+	FirstReleaseYear *int   `json:"first_release_year"`
+	MBID             string `json:"mbid"`
+}
+
+// WishlistMatchInput carries the identifiers used to exclude wishlisted albums
+// from missing_studio_albums.
+type WishlistMatchInput struct {
+	WorkTitle    string
+	ExternalMBID string
 }
 
 // ArtistBadgeState is the evaluated state of the three artist completion badges.

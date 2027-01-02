@@ -141,26 +141,46 @@ func runIntakeImport(args []string, stdout, stderr io.Writer, deps intakeCLIDeps
 	}
 	defer readDB.Close()
 
+	var postIntakeWorker *PostIntakeWorker
 	if applyChanges {
 		writeDB, err = storage.OpenGalleryWriter(ctx, dbPath)
 		if err != nil {
 			return mapLedgerError(stderr, asJSON, err)
 		}
 		defer writeDB.Close()
+
+		postIntakeWorker = NewPostIntakeWorker(readDB, writeDB, PostIntakeWorkerOptions{
+			Offline:        offline,
+			DiscogsToken:   strings.TrimSpace(discogsToken),
+			CacheDir:       strings.TrimSpace(cacheDir),
+			DiscogsBaseURL: deps.discogsBaseURL,
+			MBBaseURL:      deps.mbBaseURL,
+			HTTPClient:     deps.httpClient,
+			MinInterval:    deps.minInterval,
+			RetryBase:      deps.retryBase,
+			Now:            deps.now,
+		})
+		postIntakeWorker.Start(ctx)
+		defer postIntakeWorker.Stop()
 	}
 
+	var enqueuer PostIntakeEnqueuer
+	if postIntakeWorker != nil {
+		enqueuer = postIntakeWorker
+	}
 	svc := NewIntakeServiceWithWriter(readDB, writeDB, IntakeServiceDeps{
-		CoverDir:       strings.TrimSpace(coverDir),
-		Offline:        offline,
-		DiscogsToken:   strings.TrimSpace(discogsToken),
-		CacheDir:       strings.TrimSpace(cacheDir),
-		DiscogsBaseURL: deps.discogsBaseURL,
-		MBBaseURL:      deps.mbBaseURL,
-		HTTPClient:     deps.httpClient,
-		CoverFetcher:   deps.coverFetcher,
-		MinInterval:    deps.minInterval,
-		RetryBase:      deps.retryBase,
-		Now:            deps.now,
+		CoverDir:           strings.TrimSpace(coverDir),
+		Offline:            offline,
+		DiscogsToken:       strings.TrimSpace(discogsToken),
+		CacheDir:           strings.TrimSpace(cacheDir),
+		DiscogsBaseURL:     deps.discogsBaseURL,
+		MBBaseURL:          deps.mbBaseURL,
+		HTTPClient:         deps.httpClient,
+		CoverFetcher:       deps.coverFetcher,
+		PostIntakeEnqueuer: enqueuer,
+		MinInterval:        deps.minInterval,
+		RetryBase:          deps.retryBase,
+		Now:                deps.now,
 	})
 
 	report := intakeImportReport{
@@ -227,6 +247,12 @@ func runIntakeImport(args []string, stdout, stderr io.Writer, deps intakeCLIDeps
 			report.Committed++
 		}
 		report.Items = append(report.Items, entry)
+	}
+
+	if postIntakeWorker != nil {
+		drainCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		_ = postIntakeWorker.DrainAndStop(drainCtx)
+		cancel()
 	}
 
 	exitCode := ExitOK

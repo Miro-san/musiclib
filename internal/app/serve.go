@@ -45,17 +45,18 @@ const (
 // write access to Core ledger tables; IntakeEnabled independently opts in to
 // the physical intake endpoints (/api/v1/intake/*).
 type ServeOptions struct {
-	StaticFS        fs.FS
-	AppVersion      string
-	CoverDir        string
-	GalleryWritable bool
-	GalleryWriteDB  *sql.DB
-	IntakeEnabled   bool
-	IntakeWriteDB   *sql.DB
-	IntakeDeps      IntakeServiceDeps
-	CORSOrigins     []string
-	Logger          *ServerLogger
-	Now             func() time.Time
+	StaticFS         fs.FS
+	AppVersion       string
+	CoverDir         string
+	GalleryWritable  bool
+	GalleryWriteDB   *sql.DB
+	IntakeEnabled    bool
+	IntakeWriteDB    *sql.DB
+	IntakeDeps       IntakeServiceDeps
+	PostIntakeWorker *PostIntakeWorker
+	CORSOrigins      []string
+	Logger           *ServerLogger
+	Now              func() time.Time
 }
 
 // API DTOs — snake_case JSON, non-nil slices, honest B2 status passthrough.
@@ -428,6 +429,9 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		}
 		if intakeDeps.Now == nil {
 			intakeDeps.Now = opts.Now
+		}
+		if opts.PostIntakeWorker != nil && intakeDeps.PostIntakeEnqueuer == nil {
+			intakeDeps.PostIntakeEnqueuer = opts.PostIntakeWorker
 		}
 		intakeSvc = NewIntakeServiceWithWriter(ledger.db, intakeWriteDB, intakeDeps)
 	}
@@ -1104,6 +1108,15 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 
 	mux.HandleFunc("/api/v1/classical/search-index", func(w http.ResponseWriter, r *http.Request) {
 		res, err := classicalSvc.GetSearchIndex(r.Context())
+		if err != nil {
+			writeReadError(w, err)
+			return
+		}
+		writeHTTPJSON(w, http.StatusOK, res)
+	})
+
+	mux.HandleFunc("/api/v1/classical/uncatalogued", func(w http.ResponseWriter, r *http.Request) {
+		res, err := classicalSvc.ListUncatalogued(r.Context())
 		if err != nil {
 			writeReadError(w, err)
 			return
@@ -2004,21 +2017,33 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	if galleryState {
 		galleryWriteDB = writeDB
 	}
+	var postIntakeWorker *PostIntakeWorker
 	if enableIntake {
 		intakeWriteDB = writeDB
+		postIntakeWorker = NewPostIntakeWorker(readDB, writeDB, PostIntakeWorkerOptions{
+			Offline:      offline,
+			DiscogsToken: strings.TrimSpace(discogsToken),
+			CacheDir:     resolvedCacheDir,
+			Logger:       serverLogger,
+		})
+		postIntakeWorker.Start(ctx)
+		// Registered AFTER writeDB.Close() and readDB.Close() so LIFO defer stops
+		// the background worker before closing SQLite pools.
+		defer postIntakeWorker.Stop()
 	}
 
 	srv := &http.Server{
 		Addr: addr,
 		Handler: NewReadOnlyAPIHandler(ledger, assets, ServeOptions{
-			StaticFS:        staticFS,
-			AppVersion:      defaultAppVer,
-			CoverDir:        coverDir,
-			GalleryWritable: galleryState,
-			GalleryWriteDB:  galleryWriteDB,
-			IntakeEnabled:   enableIntake,
-			IntakeWriteDB:   intakeWriteDB,
-			CORSOrigins:     parsedCORS,
+			StaticFS:         staticFS,
+			AppVersion:       defaultAppVer,
+			CoverDir:         coverDir,
+			GalleryWritable:  galleryState,
+			GalleryWriteDB:   galleryWriteDB,
+			IntakeEnabled:    enableIntake,
+			IntakeWriteDB:    intakeWriteDB,
+			PostIntakeWorker: postIntakeWorker,
+			CORSOrigins:      parsedCORS,
 			IntakeDeps: IntakeServiceDeps{
 				CoverDir:     coverDir,
 				Offline:      offline,
@@ -2064,6 +2089,9 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
+		if postIntakeWorker != nil {
+			postIntakeWorker.Stop()
+		}
 		return ExitOK
 	}
 }

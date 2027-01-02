@@ -148,14 +148,37 @@ func (w *RotatingFileWriter) Close() error {
 type ServerLogEntry struct {
 	Time       string `json:"time"`
 	Level      string `json:"level"` // warn | error
-	Event      string `json:"event"` // http_error | slow_request | panic
+	Event      string `json:"event"` // http_error | slow_request | panic | post_intake_*
 	Method     string `json:"method"`
 	Path       string `json:"path"`
 	Status     int    `json:"status"`
 	DurationMS int64  `json:"duration_ms"`
 	ErrorCode  string `json:"error_code,omitempty"`
+	ReleaseID  string `json:"release_id,omitempty"`
+	ArtistID   string `json:"artist_id,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 	Panic      string `json:"panic,omitempty"`
 	Stack      string `json:"stack,omitempty"`
+}
+
+// LogBackgroundEvent writes a structured diagnostic entry for asynchronous
+// background work (such as the post-intake enrichment worker). Safe on nil receiver.
+func (l *ServerLogger) LogBackgroundEvent(level, event, releaseID, artistID, code, detail string, dur time.Duration) {
+	if l == nil || l.out == nil {
+		return
+	}
+	if dur < 0 {
+		dur = 0
+	}
+	l.logEntry(ServerLogEntry{
+		Level:      level,
+		Event:      event,
+		DurationMS: dur.Milliseconds(),
+		ErrorCode:  code,
+		ReleaseID:  releaseID,
+		ArtistID:   artistID,
+		Detail:     detail,
+	})
 }
 
 // ServerLogger writes structured JSON Lines diagnostics for 4xx/5xx responses,

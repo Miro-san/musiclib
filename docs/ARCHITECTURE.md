@@ -45,7 +45,7 @@ flowchart TD
 
 ## 3. 数据与迁移
 
-- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql` + `004_asset_tables.sql` + `005_gallery_tables.sql` + `006_gallery_lyric_translations.sql` + `007_classical_gallery.sql` + `008_gallery_search_fts.sql`（**v8**：28 业务表 + 6 FTS5 表（`gallery_search_fts` 及其影子表）、34 显式索引、25 触发器；`gallery_release_profiles` 新增 `edition_note` / `review_badges_json`，不改动内核表）。
+- 当前 schema：`internal/storage/migrations/001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql` + `004_asset_tables.sql` + `005_gallery_tables.sql` + `006_gallery_lyric_translations.sql` + `007_classical_gallery.sql` + `008_gallery_search_fts.sql` + `009_gallery_artist_discography.sql`（**v9**：28 业务表 + 6 FTS5 表（`gallery_search_fts` 及其影子表）、34 显式索引、25 触发器；`gallery_artist_profiles` 新增 `studio_total_source` / `musicbrainz_artist_id` / `studio_discography_json` / `discography_synced_at`，不改动内核表）。
 - 迁移 forward-only：按序、单事务、SHA-256 checksum、迁移前备份；无自动 DOWN；未知提交结果 fail-closed。撤销迁移用迁移前备份恢复（需人工批准）或前向补偿迁移。
 - 迁移文件命名：内核 `NNN_<描述>.sql`；分支 `NNN_<分支>_<描述>.sql`，分支表名带分支前缀。
 - 跨分支只读依赖（现状）：内核表（`001`～`003`）不引用任何分支表，移除 B3 Gallery 不影响内核 / B1 / B2；但 `gallery sync`（`internal/storage/gallery_batch.go`）、古典馆批量查询（`internal/storage/classical_batch.go`）与 `export-catalog`（`internal/storage/catalog.go`）当前对 B2 的 `asset_*` 表存在只读 `JOIN` / `LEFT JOIN`（仅在单独移除 B2 表时需同步调整这三处查询）。

@@ -4,10 +4,15 @@
 
 ## 边界与不变量
 
-- **零 Schema 变更**：复用 Schema v8（Core `001`–`003` + Gallery `005`–`008`），不新增迁移、不修改内核表或内核包；实体入库提交成功后自动尽力刷新 `008` 的 FTS5 全库搜索索引。
+- **复用 Gallery Schema v9（零 Core 变更）**：复用 `001`–`003` Core 表与 `005`–`009` Gallery 分支表，不修改内核表或内核包；实体入库提交成功后自动刷新 `008` 的 FTS5 全库搜索索引，并投递异步 Post-Intake Enrichment Hook。
 - **纯分支逻辑**：`internal/branches/intake` 只含纯规则，不 import `database/sql`、`internal/storage`、`internal/app`、`net/http` 或 `os`。
 - **Core 写入唯一入口**：所有账本写入严格经由 `LedgerService`（`CreateArtist`、`CreateRelease`、`ConfirmRelease`、`AddItem`、`RecordEvidence`、`LinkExternalIdentity`）。
 - **展厅联动尽最大努力**：`gallery_*` 绑定、封面缓存与可选 B4 `enrich` 失败仅写入 `warnings`，不阻断或回滚已提交的 Core 事实。
+- **Post-Intake 异步补全 Hook（不阻塞响应）**：`POST /api/v1/intake/commit`（非重放的新提交）与 `musiclib intake import --apply` 落账后投递进程内有界、按 `release_id` 去重的后台 worker 队列（`serve` 模式共享唯一 `MaxOpenConns(1)` 写池并随 server context 优雅退出；CLI `--apply` 退出前 drain 完成）：
+  1. 复用 B4 补全该 release 的曲目表、时长与 Credits（优先级：Discogs ID → MBID → 保守自动匹配，绝不自动写入 Core `external_identities`）；
+  2. 对流行艺人触发 B4 `GetArtistStudioDiscography` 全集目录发现与缓存（7 天内已同步则跳过；仅在 `studio_total_override` 为空或来源为 `musicbrainz` 时回写总张数，绝不覆盖人工或既有未知来源的显式设定值）；
+  3. 仅当发生数据变更时重建 FTS5 搜索索引（含新补全曲目标题与 Credits）；
+  4. `--offline` 或外网失败时静默降级并记录结构化 JSONL 日志（`logs/server.log`），绝不影响已落账事实。
 - **读写开关解耦**：`musiclib serve --gallery-state` 仍保持 Core 账本只读；实体入库接口由独立的 `--enable-intake` 控制（默认关闭，关闭时全部 `/api/v1/intake/*` 返回 HTTP `403 FORBIDDEN`）。
 
 ## 输入契约：`intake_item/v1`

@@ -120,6 +120,8 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 		repertoire       string
 		editionNote      string
 		reviewBadgesJSON string
+		tracklistJSON    string
+		creditsJSON      string
 	}
 	type releaseArtistInfo struct {
 		releaseID    string
@@ -175,7 +177,7 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 	relRows, err := exec.QueryContext(ctx,
 		`SELECT r.id, r.title, r.label, r.catalog_number, r.barcode, r.release_year,
 		        r.country, r.format, COALESCE(p.repertoire, 'pop'),
-		        p.edition_note, p.review_badges_json
+		        p.edition_note, p.review_badges_json, p.tracklist_json, p.credits_json
 		   FROM releases r
 		   LEFT JOIN gallery_release_profiles p ON p.release_id = r.id
 		  WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = r.id AND ci.status = 'active')
@@ -185,11 +187,11 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 	}
 	for relRows.Next() {
 		var ri releaseInfo
-		var label, catNo, barcode, country, format, editionNote, reviewBadges sql.NullString
+		var label, catNo, barcode, country, format, editionNote, reviewBadges, tracklistJSON, creditsJSON sql.NullString
 		var year sql.NullInt64
 		if err := relRows.Scan(
 			&ri.id, &ri.title, &label, &catNo, &barcode, &year,
-			&country, &format, &ri.repertoire, &editionNote, &reviewBadges,
+			&country, &format, &ri.repertoire, &editionNote, &reviewBadges, &tracklistJSON, &creditsJSON,
 		); err != nil {
 			_ = relRows.Close()
 			return GallerySearchRebuildStats{}, fmt.Errorf("storage: scan active release for search index: %w", err)
@@ -205,6 +207,8 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 		}
 		ri.editionNote = editionNote.String
 		ri.reviewBadgesJSON = reviewBadges.String
+		ri.tracklistJSON = tracklistJSON.String
+		ri.creditsJSON = creditsJSON.String
 		releases[ri.id] = ri
 		relOrder = append(relOrder, ri.id)
 	}
@@ -665,6 +669,8 @@ func (s *GalleryStore) rebuildSearchIndexConn(ctx context.Context, exec DBTX) (G
 		}
 		extraParts := []string{ri.label, ri.format, ri.country, ri.editionNote}
 		extraParts = append(extraParts, parseAliases(ri.reviewBadgesJSON)...)
+		extraParts = append(extraParts, extractSearchTrackTitles(ri.tracklistJSON)...)
+		extraParts = append(extraParts, extractSearchCreditValues(ri.creditsJSON)...)
 		if ri.releaseYear != nil {
 			extraParts = append(extraParts, strconv.Itoa(*ri.releaseYear))
 		}
@@ -1100,6 +1106,72 @@ func foldSearchDiacritics(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+func extractSearchTrackTitles(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var entries []struct {
+		Title  string `json:"title"`
+		Artist string `json:"artist"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(entries)*2)
+	for _, e := range entries {
+		if t := strings.TrimSpace(e.Title); t != "" {
+			out = append(out, t)
+		}
+		if a := strings.TrimSpace(e.Artist); a != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func extractSearchCreditValues(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var entries []struct {
+			Role  string `json:"role"`
+			Value string `json:"value"`
+			Name  string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if v := strings.TrimSpace(e.Value); v != "" {
+				out = append(out, v)
+			} else if n := strings.TrimSpace(e.Name); n != "" {
+				out = append(out, n)
+			}
+		}
+		return out
+	case '{':
+		var m map[string]string
+		if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+			return nil
+		}
+		out := make([]string, 0, len(m))
+		for _, v := range m {
+			if tv := strings.TrimSpace(v); tv != "" {
+				out = append(out, tv)
+			}
+		}
+		sort.Strings(out)
+		return out
+	default:
+		return nil
+	}
 }
 
 func joinSearchText(parts ...string) string {

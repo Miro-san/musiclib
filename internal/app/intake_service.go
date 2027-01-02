@@ -24,17 +24,18 @@ import (
 
 // IntakeServiceDeps configures external/filesystem dependencies for IntakeService.
 type IntakeServiceDeps struct {
-	CoverDir       string
-	Offline        bool
-	DiscogsToken   string
-	CacheDir       string
-	DiscogsBaseURL string
-	MBBaseURL      string
-	HTTPClient     *http.Client
-	CoverFetcher   *lookup.CoverFetcher
-	Now            func() time.Time
-	MinInterval    time.Duration
-	RetryBase      time.Duration
+	CoverDir           string
+	Offline            bool
+	DiscogsToken       string
+	CacheDir           string
+	DiscogsBaseURL     string
+	MBBaseURL          string
+	HTTPClient         *http.Client
+	CoverFetcher       *lookup.CoverFetcher
+	PostIntakeEnqueuer PostIntakeEnqueuer
+	Now                func() time.Time
+	MinInterval        time.Duration
+	RetryBase          time.Duration
 }
 
 // IntakeService orchestrates read-only preview, Core-ledger-safe physical intake
@@ -150,6 +151,7 @@ type IntakeCommitResult struct {
 	EnrichedSource      string             `json:"enriched_source,omitempty"`
 	EnrichedTracks      int                `json:"enriched_tracks,omitempty"`
 	EnrichedCredits     int                `json:"enriched_credits,omitempty"`
+	EnrichmentQueued    bool               `json:"enrichment_queued,omitempty"`
 	Warnings            []string           `json:"warnings"`
 }
 
@@ -862,6 +864,18 @@ func (s *IntakeService) Commit(ctx context.Context, item intake.IntakeItem) (Int
 
 	// 5. Best-effort Gallery immediate visibility linkage.
 	s.linkGalleryBestEffort(ctx, clean, release, artistID, effectiveRes, preview, &out)
+
+	// 6. Non-blocking async Post-Intake Enrichment Hook (new commits only).
+	if s.deps.PostIntakeEnqueuer != nil {
+		out.EnrichmentQueued = s.deps.PostIntakeEnqueuer.Enqueue(PostIntakeJob{
+			ReleaseID:        release.ID,
+			ArtistID:         artistID,
+			Repertoire:       out.Repertoire,
+			DiscogsReleaseID: clean.DiscogsReleaseID,
+			MBID:             clean.MBID,
+			AlreadyEnriched:  out.EnrichedTracks > 0,
+		})
+	}
 	return out, nil
 }
 

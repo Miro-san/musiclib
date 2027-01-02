@@ -215,7 +215,9 @@ func (s *GalleryStore) LoadPopGalleryBatch(ctx context.Context, opts PopGalleryB
 	// 7. Optional gallery_artist_profiles.
 	if opts.IncludeArtistProfiles {
 		apRows, err := tx.QueryContext(ctx,
-			`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short,
+			`SELECT artist_id, studio_total_override, studio_total_source, musicbrainz_artist_id,
+			        studio_discography_json, discography_synced_at,
+			        hero_image_rel_path, bio_short,
 			        era, birth_year, death_year,
 			        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
 			   FROM gallery_artist_profiles`)
@@ -225,12 +227,18 @@ func (s *GalleryStore) LoadPopGalleryBatch(ctx context.Context, opts PopGalleryB
 		for apRows.Next() {
 			var r GalleryArtistProfileRow
 			var override, birthYear, deathYear sql.NullInt64
+			var totalSource, mbid, discogJSON, syncedAt sql.NullString
 			var hero, bio, era, cStudio, cVinyl, cLossless sql.NullString
-			if err := apRows.Scan(&r.ArtistID, &override, &hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
+			if err := apRows.Scan(&r.ArtistID, &override, &totalSource, &mbid, &discogJSON, &syncedAt,
+				&hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
 				_ = apRows.Close()
 				return PopGalleryBatch{}, fmt.Errorf("storage: scan gallery_artist_profile batch: %w", err)
 			}
 			r.StudioTotalOverride = intPtrFromNull(override)
+			r.StudioTotalSource = totalSource.String
+			r.MusicBrainzArtistID = mbid.String
+			r.StudioDiscographyJSON = discogJSON.String
+			r.DiscographySyncedAt = syncedAt.String
 			r.HeroImageRelPath = hero.String
 			r.BioShort = bio.String
 			r.Era = era.String

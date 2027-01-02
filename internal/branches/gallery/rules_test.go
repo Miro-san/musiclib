@@ -28,8 +28,8 @@ func TestEvaluateArtistBadges(t *testing.T) {
 				{WorkID: "ost1", ReleaseType: ReleaseTypeSoundtrack, Owned: false, VinylAvailable: true, HasVinylCopy: false},
 			},
 		})
-		if !got.StudioComplete || got.StudioOwned != 1 || got.StudioTotal != 1 {
-			t.Fatalf("studio badge = (%d/%d complete=%v), want 1/1 true", got.StudioOwned, got.StudioTotal, got.StudioComplete)
+		if got.StudioComplete || got.StudioOwned != 1 || got.StudioTotal != 0 {
+			t.Fatalf("studio badge without override/wishlist = (%d/%d complete=%v), want 1/0 false", got.StudioOwned, got.StudioTotal, got.StudioComplete)
 		}
 		if !got.VinylComplete || got.VinylOwned != 1 || got.VinylTotal != 1 {
 			t.Fatalf("vinyl badge = (%d/%d complete=%v), want 1/1 true", got.VinylOwned, got.VinylTotal, got.VinylComplete)
@@ -39,7 +39,7 @@ func TestEvaluateArtistBadges(t *testing.T) {
 		}
 	})
 
-	t.Run("studioTotalOverride > 0 overrides known count, 0 falls back", func(t *testing.T) {
+	t.Run("studioTotalOverride > 0 determines completion, unset uses wishlist or returns 0/false", func(t *testing.T) {
 		base := []ArtistWorkBadgeInput{
 			{WorkID: "s1", ReleaseType: ReleaseTypeStudio, Owned: true},
 			{WorkID: "s2", ReleaseType: ReleaseTypeStudio, Owned: true},
@@ -52,9 +52,23 @@ func TestEvaluateArtistBadges(t *testing.T) {
 		if met.StudioTotal != 2 || !met.StudioComplete {
 			t.Fatalf("met got %+v, want 2/2 true", met)
 		}
-		zero := EvaluateArtistBadges(ArtistBadgeInput{ArtistID: "a1", StudioTotalOverride: 0, Works: base})
-		if zero.StudioTotal != 2 || !zero.StudioComplete {
-			t.Fatalf("zero override got %+v, want fallback 2/2 true", zero)
+		zeroNoWish := EvaluateArtistBadges(ArtistBadgeInput{ArtistID: "a1", StudioTotalOverride: 0, Works: base})
+		if zeroNoWish.StudioTotal != 0 || zeroNoWish.StudioOwned != 2 || zeroNoWish.StudioComplete {
+			t.Fatalf("zero override without wishlist got %+v, want 2/0 false", zeroNoWish)
+		}
+		zeroWithWish := EvaluateArtistBadges(ArtistBadgeInput{ArtistID: "a1", StudioTotalOverride: 0, StudioWishlistCount: 2, Works: base})
+		if zeroWithWish.StudioTotal != 4 || zeroWithWish.StudioOwned != 2 || zeroWithWish.StudioComplete {
+			t.Fatalf("zero override with wishlist=2 got %+v, want 2/4 false", zeroWithWish)
+		}
+		unownedKnown := EvaluateArtistBadges(ArtistBadgeInput{
+			ArtistID: "a1",
+			Works: []ArtistWorkBadgeInput{
+				{WorkID: "s1", ReleaseType: ReleaseTypeStudio, Owned: true},
+				{WorkID: "s2", ReleaseType: ReleaseTypeStudio, Owned: false},
+			},
+		})
+		if unownedKnown.StudioTotal != 2 || unownedKnown.StudioOwned != 1 || unownedKnown.StudioComplete {
+			t.Fatalf("unowned known studio work got %+v, want 1/2 false", unownedKnown)
 		}
 	})
 
@@ -96,7 +110,8 @@ func TestEvaluateArtistBadges(t *testing.T) {
 
 	t.Run("composition works are excluded from pop studio badges", func(t *testing.T) {
 		got := EvaluateArtistBadges(ArtistBadgeInput{
-			ArtistID: "a1",
+			ArtistID:            "a1",
+			StudioTotalOverride: 1,
 			Works: []ArtistWorkBadgeInput{
 				{WorkID: "s1", Kind: WorkKindAlbum, ReleaseType: ReleaseTypeStudio, Owned: true, VinylAvailable: true, HasVinylCopy: true, PlaybackStatus: "playable", BackupStatus: "backed_up"},
 				{WorkID: "comp-bwv988", Kind: WorkKindComposition, ReleaseType: ReleaseTypeStudio, Owned: false, VinylAvailable: true, HasVinylCopy: false},

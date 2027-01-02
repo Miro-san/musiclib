@@ -580,6 +580,69 @@ func classicalPerformerKey(p gallery.Performer) string {
 	return "name:" + norm
 }
 
+// ClassicalUncataloguedReleaseDTO describes an active classical release that
+// has not yet been linked to any gallery_release_contents / gallery_recordings row.
+type ClassicalUncataloguedReleaseDTO struct {
+	ReleaseID     string  `json:"release_id"`
+	Title         string  `json:"title"`
+	ArtistDisplay string  `json:"artist_display"`
+	Label         *string `json:"label"`
+	CatalogNumber *string `json:"catalog_number"`
+	Format        *string `json:"format"`
+	ReleaseYear   *int    `json:"release_year"`
+	CoverURL      *string `json:"cover_url"`
+	CopyCount     int     `json:"copy_count"`
+	HasDigital    bool    `json:"has_digital"`
+	AddedAt       string  `json:"added_at"`
+}
+
+// ClassicalUncataloguedResponse is the payload for GET /api/v1/classical/uncatalogued.
+type ClassicalUncataloguedResponse struct {
+	UncataloguedReleases []ClassicalUncataloguedReleaseDTO `json:"uncatalogued_releases"`
+	Total                int                               `json:"total"`
+}
+
+// ListUncatalogued serves GET /api/v1/classical/uncatalogued.
+func (s *ClassicalService) ListUncatalogued(ctx context.Context) (ClassicalUncataloguedResponse, error) {
+	items, err := s.loadUncataloguedDTOs(ctx)
+	if err != nil {
+		return ClassicalUncataloguedResponse{}, err
+	}
+	return ClassicalUncataloguedResponse{
+		UncataloguedReleases: items,
+		Total:                len(items),
+	}, nil
+}
+
+func (s *ClassicalService) loadUncataloguedDTOs(ctx context.Context) ([]ClassicalUncataloguedReleaseDTO, error) {
+	rows, artists, err := s.readStore.LoadUncataloguedClassicalReleases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ClassicalUncataloguedReleaseDTO, 0, len(rows))
+	for _, row := range rows {
+		var covURL *string
+		if row.CoverID != "" {
+			u := coverURL(row.CoverID)
+			covURL = &u
+		}
+		out = append(out, ClassicalUncataloguedReleaseDTO{
+			ReleaseID:     row.ReleaseID,
+			Title:         row.Title,
+			ArtistDisplay: releaseArtistDisplayFromMap(row.Artists, artists),
+			Label:         stringPtrOrNil(row.Label),
+			CatalogNumber: stringPtrOrNil(row.CatalogNumber),
+			Format:        stringPtrOrNil(row.Format),
+			ReleaseYear:   copyIntPtr(row.ReleaseYear),
+			CoverURL:      covURL,
+			CopyCount:     row.CopyCount,
+			HasDigital:    row.HasDigital,
+			AddedAt:       row.AddedAt,
+		})
+	}
+	return out, nil
+}
+
 func activeReleasesByRecording(batch storage.ClassicalBatch) map[string][]string {
 	seen := make(map[string]map[string]bool)
 	out := make(map[string][]string)

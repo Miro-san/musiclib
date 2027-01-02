@@ -75,9 +75,10 @@ type ClassicalComposerDTO struct {
 
 // ClassicalComposersResponse is the payload for GET /api/v1/classical/composers.
 type ClassicalComposersResponse struct {
-	Summary       ClassicalSummaryDTO        `json:"summary"`
-	CurationWorks []ClassicalCurationWorkDTO `json:"curation_works"`
-	Composers     []ClassicalComposerDTO     `json:"composers"`
+	Summary              ClassicalSummaryDTO               `json:"summary"`
+	CurationWorks        []ClassicalCurationWorkDTO        `json:"curation_works"`
+	Composers            []ClassicalComposerDTO            `json:"composers"`
+	UncataloguedReleases []ClassicalUncataloguedReleaseDTO `json:"uncatalogued_releases"`
 }
 
 // ClassicalComposerProfileDTO describes the composer header on P2.
@@ -354,14 +355,20 @@ func (s *ClassicalService) ListComposers(ctx context.Context) (ClassicalComposer
 		return composers[i].ArtistID < composers[j].ArtistID
 	})
 
+	uncatalogued, err := s.loadUncataloguedDTOs(ctx)
+	if err != nil {
+		return ClassicalComposersResponse{}, err
+	}
+
 	return ClassicalComposersResponse{
 		Summary: ClassicalSummaryDTO{
 			ComposerCount:  len(composers),
 			WorkCount:      totalWorks,
 			RecordingCount: totalRecordings,
 		},
-		CurationWorks: curation,
-		Composers:     composers,
+		CurationWorks:        curation,
+		Composers:            composers,
+		UncataloguedReleases: uncatalogued,
 	}, nil
 }
 

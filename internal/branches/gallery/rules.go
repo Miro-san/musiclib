@@ -36,13 +36,19 @@ func EvaluateArtistBadges(input ArtistBadgeInput) ArtistBadgeState {
 		}
 	}
 
+	unownedStudio := studioKnown - state.StudioOwned
+	wishlistStudio := max(input.StudioWishlistCount, 0)
 	if input.StudioTotalOverride > 0 {
 		state.StudioTotal = input.StudioTotalOverride
+		state.StudioComplete = state.StudioOwned >= state.StudioTotal
+	} else if wishlistStudio > 0 || unownedStudio > 0 {
+		state.StudioTotal = studioKnown + wishlistStudio
+		state.StudioComplete = false
 	} else {
-		state.StudioTotal = studioKnown
+		state.StudioTotal = 0
+		state.StudioComplete = false
 	}
 
-	state.StudioComplete = state.StudioTotal > 0 && state.StudioOwned >= state.StudioTotal
 	state.VinylComplete = state.VinylTotal > 0 && state.VinylOwned == state.VinylTotal
 	state.LosslessVerified = state.StudioOwned > 0 && state.LosslessVerifiedCount == state.StudioOwned
 	return state

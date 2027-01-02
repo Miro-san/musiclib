@@ -388,3 +388,113 @@ func TestMobileV5PopAlbumsQueryAndDetail(t *testing.T) {
 		t.Fatalf("GET missing album = %d, want 404", miss.Code)
 	}
 }
+
+func TestClassicalUncataloguedReleases(t *testing.T) {
+	db, handler := setupClassicalTestEnv(t)
+	ctx := context.Background()
+	ledger := NewLedgerService(db)
+	gStore := storage.NewGalleryStore(db)
+
+	createClassical := func(title, label, catNo, format string, year int, kind core.CollectionKind, artistName string) (relID, itemID string) {
+		t.Helper()
+		artRes, err := ledger.CreateArtist(ctx, CreateArtistRequest{CanonicalName: artistName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		y := year
+		relRes, err := ledger.CreateRelease(ctx, CreateReleaseRequest{
+			Input: core.CreateReleaseInput{
+				Title:         title,
+				Label:         label,
+				CatalogNumber: catNo,
+				Format:        format,
+				ReleaseYear:   &y,
+				Artists:       []core.CreateReleaseArtistInput{{ArtistID: artRes.Value.ID, Position: 1, Role: core.RoleMain, CreditedName: artistName}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		itemRes, err := ledger.AddItem(ctx, AddItemRequest{
+			Input: core.AddItemInput{ReleaseID: relRes.Value.ID, Kind: kind, Reason: "owner", DecidedBy: "owner"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gStore.SetReleaseRepertoire(ctx, relRes.Value.ID, "classical"); err != nil {
+			t.Fatal(err)
+		}
+		return relRes.Value.ID, itemRes.Value.Item.ID
+	}
+
+	// Older physical-only uncatalogued classical release.
+	relPhys, _ := createClassical("Brahms Symphonies", "DG", "419 233-2", "CD", 1986, core.KindPhysical, "Karajan")
+	_, _ = db.ExecContext(ctx, `UPDATE collection_items SET created_at = '2026-12-01T00:00:00Z' WHERE release_id = ?`, relPhys)
+
+	// Newer digital uncatalogued classical release.
+	relDig, _ := createClassical("Mahler Symphony No. 5", "Decca", "478 001", "FLAC", 2008, core.KindDigital, "Solti")
+	_, _ = db.ExecContext(ctx, `UPDATE collection_items SET created_at = '2026-12-10T00:00:00Z' WHERE release_id = ?`, relDig)
+
+	// Revoked uncatalogued classical release (must NOT appear).
+	_, itemRev := createClassical("Revoked Classical", "EMI", "CDM 7", "CD", 1990, core.KindPhysical, "Klemperer")
+	if _, err := ledger.RevokeItem(ctx, RevokeItemRequest{
+		Input: core.RevokeItemInput{ItemID: itemRev, Reason: "sold", DecidedBy: "owner"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Standalone endpoint returns both active uncatalogued releases ordered by added_at DESC.
+	rec, _ := doJSONGet(t, handler, "/api/v1/classical/uncatalogued")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/classical/uncatalogued = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp ClassicalUncataloguedResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Total != 2 || len(resp.UncataloguedReleases) != 2 {
+		t.Fatalf("uncatalogued total=%d len=%d, want 2/2: %+v", resp.Total, len(resp.UncataloguedReleases), resp.UncataloguedReleases)
+	}
+	if resp.UncataloguedReleases[0].ReleaseID != relDig || !resp.UncataloguedReleases[0].HasDigital {
+		t.Fatalf("expected digital Mahler first with has_digital=true, got %+v", resp.UncataloguedReleases[0])
+	}
+	if resp.UncataloguedReleases[1].ReleaseID != relPhys || resp.UncataloguedReleases[1].HasDigital || resp.UncataloguedReleases[1].CopyCount != 1 {
+		t.Fatalf("expected physical Brahms second with has_digital=false, got %+v", resp.UncataloguedReleases[1])
+	}
+	if resp.UncataloguedReleases[1].Label == nil || *resp.UncataloguedReleases[1].Label != "DG" || resp.UncataloguedReleases[1].CatalogNumber == nil || *resp.UncataloguedReleases[1].CatalogNumber != "419 233-2" {
+		t.Fatalf("missing label/catalog_number on Brahms: %+v", resp.UncataloguedReleases[1])
+	}
+
+	// 2. Also exposed on GET /api/v1/classical/composers.
+	compRec, _ := doJSONGet(t, handler, "/api/v1/classical/composers")
+	if compRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/classical/composers = %d body=%s", compRec.Code, compRec.Body.String())
+	}
+	var compResp ClassicalComposersResponse
+	if err := json.Unmarshal(compRec.Body.Bytes(), &compResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(compResp.UncataloguedReleases) != 2 || compResp.UncataloguedReleases[0].ReleaseID != relDig {
+		t.Fatalf("composers.uncatalogued_releases = %+v", compResp.UncataloguedReleases)
+	}
+
+	// 3. Once linked to a composition recording, it disappears from uncatalogued.
+	if _, err := gStore.UpsertReleaseContent(ctx, storage.GalleryReleaseContentRow{
+		ID: "rc-link-brahms", ReleaseID: relPhys, RecordingID: "rec-gould-1955", Position: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recAfter, _ := doJSONGet(t, handler, "/api/v1/classical/uncatalogued")
+	var respAfter ClassicalUncataloguedResponse
+	_ = json.Unmarshal(recAfter.Body.Bytes(), &respAfter)
+	if respAfter.Total != 1 || respAfter.UncataloguedReleases[0].ReleaseID != relDig {
+		t.Fatalf("expected Brahms removed after linking, got %+v", respAfter)
+	}
+
+	// 4. POST must return 405.
+	postRec := httptest.NewRecorder()
+	handler.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/api/v1/classical/uncatalogued", nil))
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /api/v1/classical/uncatalogued = %d, want 405", postRec.Code)
+	}
+}

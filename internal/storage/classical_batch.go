@@ -904,3 +904,127 @@ func (s *GalleryStore) ApplyClassicalSeed(ctx context.Context, input ClassicalSe
 	inTx = false
 	return nil
 }
+
+// UncataloguedClassicalReleaseRow represents an active classical release that
+// has not yet been linked to any gallery_release_contents / gallery_recordings row.
+type UncataloguedClassicalReleaseRow struct {
+	ReleaseID     string
+	Title         string
+	Label         string
+	CatalogNumber string
+	Format        string
+	ReleaseYear   *int
+	CoverID       string
+	CopyCount     int
+	HasDigital    bool
+	AddedAt       string
+	Artists       []core.ReleaseArtist
+}
+
+// LoadUncataloguedClassicalReleases loads active classical releases
+// (gallery_release_profiles.repertoire = 'classical') that have no rows in
+// gallery_release_contents joining gallery_recordings, ordered by latest active
+// collection_item creation time descending.
+func (s *GalleryStore) LoadUncataloguedClassicalReleases(ctx context.Context) ([]UncataloguedClassicalReleaseRow, map[string]ArtistDisplayRow, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("storage: begin read-only tx for uncatalogued classical releases: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx,
+		`SELECT r.id, r.title, r.label, r.catalog_number, r.format, r.release_year,
+		        COALESCE((SELECT c.id FROM gallery_covers c WHERE c.release_id = r.id ORDER BY c.created_at ASC, c.id ASC LIMIT 1), ''),
+		        COUNT(ci.id) AS copy_count,
+		        MAX(CASE WHEN ci.kind = 'digital'
+		                   OR EXISTS (SELECT 1 FROM asset_digital_copies dc WHERE dc.collection_item_id = ci.id)
+		                 THEN 1 ELSE 0 END) AS has_digital,
+		        MAX(ci.created_at) AS added_at
+		   FROM releases r
+		   JOIN gallery_release_profiles p ON p.release_id = r.id AND p.repertoire = 'classical'
+		   JOIN collection_items ci ON ci.release_id = r.id AND ci.status = 'active'
+		  WHERE NOT EXISTS (
+		      SELECT 1
+		        FROM gallery_release_contents rc
+		        JOIN gallery_recordings gr ON gr.id = rc.recording_id
+		       WHERE rc.release_id = r.id
+		  )
+		  GROUP BY r.id
+		  ORDER BY added_at DESC, r.created_at DESC, r.id ASC`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("storage: query uncatalogued classical releases: %w", err)
+	}
+	out := []UncataloguedClassicalReleaseRow{}
+	idxByID := make(map[string]int)
+	for rows.Next() {
+		var row UncataloguedClassicalReleaseRow
+		var label, catNo, format sql.NullString
+		var year sql.NullInt64
+		var hasDig int
+		if err := rows.Scan(
+			&row.ReleaseID, &row.Title, &label, &catNo, &format, &year,
+			&row.CoverID, &row.CopyCount, &hasDig, &row.AddedAt,
+		); err != nil {
+			_ = rows.Close()
+			return nil, nil, fmt.Errorf("storage: scan uncatalogued classical release: %w", err)
+		}
+		row.Label = label.String
+		row.CatalogNumber = catNo.String
+		row.Format = format.String
+		row.ReleaseYear = intPtrFromNull(year)
+		row.HasDigital = hasDig != 0
+		idxByID[row.ReleaseID] = len(out)
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, nil, fmt.Errorf("storage: iterate uncatalogued classical releases: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("storage: close uncatalogued classical releases: %w", err)
+	}
+	if len(out) == 0 {
+		return out, map[string]ArtistDisplayRow{}, nil
+	}
+
+	raRows, err := tx.QueryContext(ctx,
+		`SELECT ra.release_id, ra.artist_id, ra.position, ra.role, ra.credited_name
+		   FROM release_artists ra
+		   JOIN gallery_release_profiles p ON p.release_id = ra.release_id AND p.repertoire = 'classical'
+		  WHERE EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = ra.release_id AND ci.status = 'active')
+		    AND NOT EXISTS (
+		        SELECT 1
+		          FROM gallery_release_contents rc
+		          JOIN gallery_recordings gr ON gr.id = rc.recording_id
+		         WHERE rc.release_id = ra.release_id
+		    )
+		  ORDER BY ra.release_id ASC, ra.position ASC, ra.artist_id ASC`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("storage: load uncatalogued classical release_artists: %w", err)
+	}
+	for raRows.Next() {
+		var ra core.ReleaseArtist
+		var role string
+		if err := raRows.Scan(&ra.ReleaseID, &ra.ArtistID, &ra.Position, &role, &ra.CreditedName); err != nil {
+			_ = raRows.Close()
+			return nil, nil, fmt.Errorf("storage: scan uncatalogued classical release_artist: %w", err)
+		}
+		ra.Role = core.ArtistRole(role)
+		if idx, ok := idxByID[ra.ReleaseID]; ok {
+			out[idx].Artists = append(out[idx].Artists, ra)
+		}
+	}
+	if err := raRows.Err(); err != nil {
+		_ = raRows.Close()
+		return nil, nil, fmt.Errorf("storage: iterate uncatalogued classical release_artists: %w", err)
+	}
+	if err := raRows.Close(); err != nil {
+		return nil, nil, fmt.Errorf("storage: close uncatalogued classical release_artists: %w", err)
+	}
+
+	artists, err := loadArtistDisplayMapTx(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, artists, nil
+}

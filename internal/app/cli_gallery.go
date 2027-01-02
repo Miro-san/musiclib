@@ -43,7 +43,7 @@ type galleryCLIDeps struct {
 	now              func() time.Time
 }
 
-// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex>`.
+// RunGallery dispatches `musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile>`.
 func RunGallery(args []string, stdout, stderr io.Writer) int {
 	return runGalleryWithDeps(args, stdout, stderr, galleryCLIDeps{})
 }
@@ -52,7 +52,7 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
 		return writeCLIError(stderr, false, "USAGE_ERROR", "missing gallery subcommand",
-			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> ...", ExitUsage)
+			"用法: musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex|artist-profile> ...", ExitUsage)
 	}
 	switch args[0] {
 	case "cover-register":
@@ -69,9 +69,11 @@ func runGalleryWithDeps(args []string, stdout, stderr io.Writer, deps galleryCLI
 		return runGalleryStatus(args[1:], stdout, stderr)
 	case "search-reindex":
 		return runGallerySearchReindex(args[1:], stdout, stderr)
+	case "artist-profile":
+		return runGalleryArtistProfile(args[1:], stdout, stderr, deps)
 	default:
 		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown gallery subcommand %q", args[0]),
-			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status, search-reindex", ExitUsage)
+			"可用子命令: cover-register, lyrics-import, enrich, enrich-batch, sync, status, search-reindex, artist-profile", ExitUsage)
 	}
 }
 

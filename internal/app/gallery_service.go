@@ -177,11 +177,13 @@ type PopArtistDTO struct {
 	BioShort             string                       `json:"bio_short,omitempty"`
 	HeroImageURL         string                       `json:"hero_image_url,omitempty"`
 	StudioTotalOverride  *int                         `json:"studio_total_override"`
+	StudioTotalSource    string                       `json:"studio_total_source,omitempty"`
 	Badges               gallery.ArtistBadgeState     `json:"badges"`
 	CelebratedStudioAt   *string                      `json:"celebrated_studio_at"`
 	CelebratedVinylAt    *string                      `json:"celebrated_vinyl_at"`
 	CelebratedLosslessAt *string                      `json:"celebrated_lossless_at"`
 	Wishlist             []storage.GalleryWishlistRow `json:"wishlist"`
+	MissingStudioAlbums  []gallery.MissingStudioAlbum `json:"missing_studio_albums"`
 	Works                []PopArtistWorkDTO           `json:"works"`
 }
 
@@ -1097,11 +1099,52 @@ func buildPopArtistDTO(
 	if prof.StudioTotalOverride != nil && *prof.StudioTotalOverride > 0 {
 		override = *prof.StudioTotalOverride
 	}
+	studioWishlistCount := 0
+	wlInputs := make([]gallery.WishlistMatchInput, 0, len(wishlist))
+	for _, wl := range wishlist {
+		rt := strings.TrimSpace(wl.ReleaseType)
+		if rt == "" || rt == string(gallery.ReleaseTypeStudio) {
+			studioWishlistCount++
+		}
+		wlInputs = append(wlInputs, gallery.WishlistMatchInput{
+			WorkTitle:    wl.WorkTitle,
+			ExternalMBID: wl.ExternalMBID,
+		})
+	}
 	badges := gallery.EvaluateArtistBadges(gallery.ArtistBadgeInput{
 		ArtistID:            art.ID,
 		StudioTotalOverride: override,
+		StudioWishlistCount: studioWishlistCount,
 		Works:               badgeWorks,
 	})
+
+	ownedTitles := make([]string, 0, len(artistWorks)+len(artistAlbums)*2)
+	for _, w := range artistWorks {
+		if w.Owned {
+			ownedTitles = append(ownedTitles, w.Title)
+		}
+	}
+	for _, w := range artistGalleryWorks {
+		if a, ok := ownedAlbumsByWork[w.ID]; ok && a.CopyCount > 0 {
+			ownedTitles = append(ownedTitles, w.Title)
+			if strings.TrimSpace(w.TitleAliasesJSON) != "" {
+				var aliases []string
+				if err := json.Unmarshal([]byte(w.TitleAliasesJSON), &aliases); err == nil {
+					ownedTitles = append(ownedTitles, aliases...)
+				}
+			}
+		}
+	}
+	for _, a := range artistAlbums {
+		if a.CopyCount > 0 {
+			ownedTitles = append(ownedTitles, a.Title)
+			for _, rel := range a.Releases {
+				ownedTitles = append(ownedTitles, rel.Release.Title)
+			}
+		}
+	}
+	discog, _ := gallery.ParseStudioDiscographyJSON(prof.StudioDiscographyJSON)
+	missingAlbums := gallery.ComputeMissingStudioAlbums(discog, ownedTitles, wlInputs)
 
 	heroURL := ""
 	if strings.TrimSpace(prof.HeroImageRelPath) != "" {
@@ -1115,11 +1158,13 @@ func buildPopArtistDTO(
 		BioShort:             prof.BioShort,
 		HeroImageURL:         heroURL,
 		StudioTotalOverride:  prof.StudioTotalOverride,
+		StudioTotalSource:    prof.StudioTotalSource,
 		Badges:               badges,
 		CelebratedStudioAt:   stringPtrOrNil(prof.CelebratedStudioAt),
 		CelebratedVinylAt:    stringPtrOrNil(prof.CelebratedVinylAt),
 		CelebratedLosslessAt: stringPtrOrNil(prof.CelebratedLosslessAt),
 		Wishlist:             wishlist,
+		MissingStudioAlbums:  missingAlbums,
 		Works:                artistWorks,
 	}
 }

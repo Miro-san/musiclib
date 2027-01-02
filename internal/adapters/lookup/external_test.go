@@ -356,3 +356,54 @@ func TestMusicBrainzSharedPacing(t *testing.T) {
 		}
 	})
 }
+
+func TestSearchArtistsAndGraphArtistCredits(t *testing.T) {
+	var hits atomic.Int32
+	graphWithCredits := `{"id":"e3544b10-99b6-44e3-9378-a29656a71234","title":"Album","date":"1997","artist-credit":[{"name":"David Tao","artist":{"id":"11111111-1111-4111-8111-111111111111","name":"David Tao"}}],"media":[{"position":1,"track-count":1,"tracks":[{"id":"t1","position":1,"number":"1","title":"Track 1","recording":{"id":"r1","title":"Track 1","relations":[]}}]}]}`
+	artistSearchResp := `{"artists":[{"id":"11111111-1111-4111-8111-111111111111","name":"David Tao","sort-name":"Tao, David","disambiguation":"Taiwanese singer","score":100,"aliases":[{"name":"陶喆"}]}]}`
+	o := fixtureOptions(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch r.URL.Path {
+		case "/ws/2/release/" + testMBID:
+			fmt.Fprint(w, graphWithCredits)
+		case "/ws/2/artist/":
+			if !strings.Contains(r.URL.Query().Get("query"), `artist:"David Tao"`) {
+				t.Errorf("unexpected query: %s", r.URL.Query().Get("query"))
+			}
+			fmt.Fprint(w, artistSearchResp)
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+	})
+	c, err := NewMusicBrainzClient(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.limiter = &rateLimiter{}
+
+	g, err := c.GetReleaseGraph(t.Context(), testMBID)
+	if err != nil {
+		t.Fatalf("GetReleaseGraph: %v", err)
+	}
+	if len(g.Artists) != 1 || g.Artists[0].MBID != "11111111-1111-4111-8111-111111111111" || g.Artists[0].Name != "David Tao" {
+		t.Fatalf("unexpected graph artists: %+v", g.Artists)
+	}
+
+	cands, ev, err := c.SearchArtists(t.Context(), "David Tao")
+	if err != nil {
+		t.Fatalf("SearchArtists: %v", err)
+	}
+	if len(cands) != 1 || cands[0].Score != 100 || len(cands[0].Aliases) != 1 || cands[0].Aliases[0] != "陶喆" || ev.FromCache {
+		t.Fatalf("unexpected artist search: cands=%+v ev=%+v", cands, ev)
+	}
+
+	o.Offline = true
+	offlineClient, _ := NewMusicBrainzClient(o)
+	cachedCands, cachedEv, err := offlineClient.SearchArtists(t.Context(), "David Tao")
+	if err != nil || !cachedEv.FromCache || len(cachedCands) != 1 || hits.Load() != 2 {
+		t.Fatalf("offline cached SearchArtists: cands=%+v ev=%+v err=%v hits=%d", cachedCands, cachedEv, err, hits.Load())
+	}
+	if _, _, err := offlineClient.SearchArtists(t.Context(), "Missing Artist"); !errors.Is(err, ErrOfflineOrUnavailable) {
+		t.Fatalf("offline miss err = %v, want ErrOfflineOrUnavailable", err)
+	}
+}

@@ -1683,3 +1683,85 @@ func TestMigration007ConstraintsAndCRUD(t *testing.T) {
 		t.Fatalf("archive cache fields were clobbered: %+v", rp)
 	}
 }
+
+func TestGalleryArtistDiscographyCacheAndOverridePrecedence(t *testing.T) {
+	db, _ := openFixtureDB(t)
+	ctx := context.Background()
+	insertArtist(t, db, fixtureArtistID, "Legacy Artist")
+	insertArtist(t, db, fixtureArtist2ID, "Auto Artist")
+	store := NewGalleryStore(db)
+
+	// 1. Legacy row with non-NULL studio_total_override and NULL studio_total_source
+	// MUST be treated as manual and never overwritten by MusicBrainz cache sync.
+	mustExec(t, db,
+		`INSERT INTO gallery_artist_profiles (artist_id, studio_total_override, updated_at)
+		 VALUES (?, 12, ?)`, fixtureArtistID, fixtureTimestamp)
+	total5 := 5
+	prof, updated, err := store.UpsertArtistDiscographyCache(ctx, GalleryArtistDiscographyPatch{
+		ArtistID:              fixtureArtistID,
+		MusicBrainzArtistID:   "mb-legacy",
+		StudioTotal:           &total5,
+		StudioDiscographyJSON: `[{"mbid":"a1","title":"Album 1","first_release_year":1999}]`,
+		SyncedAt:              fixtureTimestamp,
+	})
+	if err != nil {
+		t.Fatalf("UpsertArtistDiscographyCache legacy: %v", err)
+	}
+	if updated || prof.StudioTotalOverride == nil || *prof.StudioTotalOverride != 12 || prof.StudioTotalSource != "" {
+		t.Fatalf("legacy manual override was overwritten: updated=%v prof=%+v", updated, prof)
+	}
+	if prof.MusicBrainzArtistID != "mb-legacy" || prof.DiscographySyncedAt != fixtureTimestamp {
+		t.Fatalf("discography cache not written alongside preserved override: %+v", prof)
+	}
+
+	// 2. Empty override is populated by MusicBrainz and can be refreshed by MusicBrainz.
+	prof2, updated2, err := store.UpsertArtistDiscographyCache(ctx, GalleryArtistDiscographyPatch{
+		ArtistID:              fixtureArtist2ID,
+		MusicBrainzArtistID:   "mb-auto",
+		StudioTotal:           &total5,
+		StudioDiscographyJSON: `[{"mbid":"a1","title":"A1","first_release_year":2000}]`,
+		SyncedAt:              fixtureTimestamp,
+	})
+	if err != nil || !updated2 || prof2.StudioTotalOverride == nil || *prof2.StudioTotalOverride != 5 || prof2.StudioTotalSource != "musicbrainz" {
+		t.Fatalf("auto insert failed: updated=%v prof=%+v err=%v", updated2, prof2, err)
+	}
+	total6 := 6
+	prof2b, updated2b, err := store.UpsertArtistDiscographyCache(ctx, GalleryArtistDiscographyPatch{
+		ArtistID:              fixtureArtist2ID,
+		MusicBrainzArtistID:   "mb-auto",
+		StudioTotal:           &total6,
+		StudioDiscographyJSON: `[{"mbid":"a1","title":"A1","first_release_year":2000}]`,
+		SyncedAt:              fixtureTimestamp,
+	})
+	if err != nil || !updated2b || prof2b.StudioTotalOverride == nil || *prof2b.StudioTotalOverride != 6 || prof2b.StudioTotalSource != "musicbrainz" {
+		t.Fatalf("auto refresh failed: updated=%v prof=%+v err=%v", updated2b, prof2b, err)
+	}
+
+	// 3. Explicit manual edit marks source='manual' and blocks subsequent MusicBrainz overwrite.
+	manual9 := 9
+	prof2c, err := store.UpsertArtistManualProfile(ctx, GalleryArtistProfileManualPatch{
+		ArtistID:            fixtureArtist2ID,
+		StudioTotalOverride: &manual9,
+	})
+	if err != nil || prof2c.StudioTotalOverride == nil || *prof2c.StudioTotalOverride != 9 || prof2c.StudioTotalSource != "manual" {
+		t.Fatalf("manual patch failed: prof=%+v err=%v", prof2c, err)
+	}
+	prof2d, updated2d, err := store.UpsertArtistDiscographyCache(ctx, GalleryArtistDiscographyPatch{
+		ArtistID:              fixtureArtist2ID,
+		StudioTotal:           &total5,
+		StudioDiscographyJSON: `[{"mbid":"a2","title":"A2","first_release_year":2001}]`,
+		SyncedAt:              fixtureTimestamp,
+	})
+	if err != nil || updated2d || prof2d.StudioTotalOverride == nil || *prof2d.StudioTotalOverride != 9 || prof2d.StudioTotalSource != "manual" {
+		t.Fatalf("musicbrainz overwrote manual override: updated=%v prof=%+v err=%v", updated2d, prof2d, err)
+	}
+
+	// 4. Clearing manual override resets both override and source to empty/nil.
+	prof2e, err := store.UpsertArtistManualProfile(ctx, GalleryArtistProfileManualPatch{
+		ArtistID:         fixtureArtist2ID,
+		ClearStudioTotal: true,
+	})
+	if err != nil || prof2e.StudioTotalOverride != nil || prof2e.StudioTotalSource != "" {
+		t.Fatalf("clear studio total failed: prof=%+v err=%v", prof2e, err)
+	}
+}

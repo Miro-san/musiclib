@@ -492,7 +492,7 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 		t.Fatalf("expected pending_confirmation album degraded to minimal, got %+v", pend)
 	}
 
-	// 4. GET /api/v1/pop/artists/{id}: strict verified_backed_up mapping.
+	// 4. GET /api/v1/pop/artists/{id}: strict verified_backed_up mapping & no false 1/1 StudioComplete.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/artists/"+artPop.Value.ID, nil))
 	if rec.Code != http.StatusOK {
@@ -500,11 +500,17 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 	}
 	var popArt PopArtistDTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &popArt)
-	if !popArt.Badges.StudioComplete || !popArt.Badges.VinylComplete || !popArt.Badges.LosslessVerified {
-		t.Fatalf("expected all 3 badges true for artPop, got %+v", popArt.Badges)
+	if popArt.Badges.StudioOwned != 1 || popArt.Badges.StudioTotal != 2 || popArt.Badges.StudioComplete {
+		t.Fatalf("expected studio 1/2 incomplete while wishlist has 1 studio item, got %+v", popArt.Badges)
+	}
+	if !popArt.Badges.VinylComplete || !popArt.Badges.LosslessVerified {
+		t.Fatalf("expected vinyl & lossless badges true for artPop, got %+v", popArt.Badges)
 	}
 	if len(popArt.Wishlist) != 1 || popArt.Wishlist[0].WorkTitle != "Black Tangerine" {
 		t.Fatalf("unexpected wishlist: %+v", popArt.Wishlist)
+	}
+	if popArt.MissingStudioAlbums == nil || len(popArt.MissingStudioAlbums) != 0 {
+		t.Fatalf("expected non-nil empty missing_studio_albums, got %#v", popArt.MissingStudioAlbums)
 	}
 
 	rec = httptest.NewRecorder()
@@ -515,11 +521,18 @@ func TestServeGalleryPopIntegrationAndWritableEndpoints(t *testing.T) {
 		t.Fatalf("single_copy_only playable release must NOT light lossless_verified: %+v", popArt2.Badges)
 	}
 
-	// Delete wishlist item.
+	// Delete wishlist item -> with no override and empty wishlist, studio_total=0 & studio_complete=false.
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/pop/wishlist/wl-1", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/pop/wishlist/wl-1 = %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/pop/artists/"+artPop.Value.ID, nil))
+	var popArtAfterDel PopArtistDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &popArtAfterDel)
+	if popArtAfterDel.Badges.StudioOwned != 1 || popArtAfterDel.Badges.StudioTotal != 0 || popArtAfterDel.Badges.StudioComplete {
+		t.Fatalf("expected studio 1/0 incomplete after deleting wishlist without override, got %+v", popArtAfterDel.Badges)
 	}
 
 	// 5. GET /api/v1/pop/today reflects real anniversary & celebration.

@@ -14,8 +14,8 @@ func TestMigrationV8EditionBadgesAndFTS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SchemaVersion: %v", err)
 	}
-	if ver != 8 {
-		t.Fatalf("schema version = %d, want 8", ver)
+	if ver != LatestSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", ver, LatestSchemaVersion)
 	}
 
 	insertArtist(t, db, fixtureArtistID, "Beethoven")
@@ -114,12 +114,12 @@ func TestUpgradeV7ToV8PreservesData(t *testing.T) {
 		 VALUES (?, 'classical', 0, ?, ?)`,
 		fixtureRelease1ID, fixtureTimestamp, fixtureTimestamp)
 
-	// Migrate to v8.
+	// Migrate to latest schema version.
 	if err := Migrate(ctx, db, EmbeddedMigrations()); err != nil {
-		t.Fatalf("Migrate v7->v8: %v", err)
+		t.Fatalf("Migrate v7->latest: %v", err)
 	}
 	ver, err := SchemaVersion(ctx, db)
-	if err != nil || ver != 8 {
+	if err != nil || ver != LatestSchemaVersion {
 		t.Fatalf("post-migrate version = %d, err = %v", ver, err)
 	}
 
@@ -261,5 +261,41 @@ func TestSearchGalleryFTSLikeEmptyGroupAndSynonymScoring(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Score != -10.0 {
 		t.Fatalf("expected primary_text score -10.0 for synonym match, got %+v", rows)
+	}
+}
+
+func TestSearchGalleryFTSIndexesTracklistAndCredits(t *testing.T) {
+	db, _ := openFixtureDB(t)
+	ctx := context.Background()
+
+	insertArtist(t, db, fixtureArtistID, "Test Band")
+	insertRelease(t, db, fixtureRelease1ID, "Outer Title", 2001)
+	insertCollectionItem(t, db, fixtureItem1ID, fixtureRelease1ID, "physical")
+	mustExec(t, db, `INSERT INTO release_artists (release_id, artist_id, position, role, credited_name) VALUES (?, ?, 1, 'main', 'Test Band')`,
+		fixtureRelease1ID, fixtureArtistID)
+
+	gs := NewGalleryStore(db)
+	tl := `[{"disc_number":1,"track_number":1,"title":"Secret Track Melody"}]`
+	cr := `[{"role":"Producer","value":"Legendary Producer"}]`
+	src := "musicbrainz:mb-1"
+	if _, err := gs.UpsertReleaseArchiveCache(ctx, GalleryReleaseArchiveCachePatch{
+		ReleaseID:     fixtureRelease1ID,
+		TracklistJSON: &tl,
+		CreditsJSON:   &cr,
+		ArchiveSource: &src,
+	}); err != nil {
+		t.Fatalf("UpsertReleaseArchiveCache: %v", err)
+	}
+	if _, err := gs.RebuildSearchIndex(ctx); err != nil {
+		t.Fatalf("RebuildSearchIndex: %v", err)
+	}
+
+	trackHits, err := gs.SearchGalleryFTS(ctx, "albums", true, `"Melody"`, nil, 10)
+	if err != nil || len(trackHits) != 1 || trackHits[0].EntityID != fixtureRelease1ID {
+		t.Fatalf("track title search = %+v err=%v, want %s", trackHits, err, fixtureRelease1ID)
+	}
+	creditHits, err := gs.SearchGalleryFTS(ctx, "albums", true, `"Legendary"`, nil, 10)
+	if err != nil || len(creditHits) != 1 || creditHits[0].EntityID != fixtureRelease1ID {
+		t.Fatalf("credit search = %+v err=%v, want %s", creditHits, err, fixtureRelease1ID)
 	}
 }

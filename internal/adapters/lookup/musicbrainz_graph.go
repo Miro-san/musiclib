@@ -78,12 +78,27 @@ func (c *MusicBrainzClient) GetArtistStudioDiscography(ctx context.Context, arti
 	}
 }
 
+type ArtistCredit struct {
+	MBID string `json:"mbid"`
+	Name string `json:"name"`
+}
+
+type ArtistCandidate struct {
+	MBID           string   `json:"mbid"`
+	Name           string   `json:"name"`
+	SortName       string   `json:"sort_name,omitempty"`
+	Disambiguation string   `json:"disambiguation,omitempty"`
+	Score          int      `json:"score"`
+	Aliases        []string `json:"aliases,omitempty"`
+}
+
 type ReleaseGraph struct {
-	MBID     string       `json:"mbid"`
-	Title    string       `json:"title"`
-	Date     string       `json:"date,omitempty"`
-	Tracks   []GraphTrack `json:"tracks"`
-	Evidence Evidence     `json:"evidence"`
+	MBID     string         `json:"mbid"`
+	Title    string         `json:"title"`
+	Date     string         `json:"date,omitempty"`
+	Artists  []ArtistCredit `json:"artists,omitempty"`
+	Tracks   []GraphTrack   `json:"tracks"`
+	Evidence Evidence       `json:"evidence"`
 }
 type GraphTrack struct {
 	Disc      int       `json:"disc"`
@@ -132,7 +147,14 @@ type mbRelation struct {
 }
 type mbRelease struct {
 	ID, Title, Date string
-	Media           []struct {
+	ArtistCredit    []struct {
+		Name   string `json:"name"`
+		Artist struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"artist"`
+	} `json:"artist-credit"`
+	Media []struct {
 		Position   int
 		TrackCount *int `json:"track-count"`
 		Tracks     []struct {
@@ -162,6 +184,18 @@ func (c *MusicBrainzClient) GetReleaseGraph(ctx context.Context, releaseMBID str
 			return fmt.Errorf("missing or mismatched release")
 		}
 		g.MBID, g.Title, g.Date = r.ID, r.Title, r.Date
+		for _, ac := range r.ArtistCredit {
+			name := strings.TrimSpace(ac.Name)
+			if name == "" {
+				name = strings.TrimSpace(ac.Artist.Name)
+			}
+			if ac.Artist.ID != "" || name != "" {
+				g.Artists = append(g.Artists, ArtistCredit{
+					MBID: strings.TrimSpace(ac.Artist.ID),
+					Name: name,
+				})
+			}
+		}
 		for _, m := range r.Media {
 			if m.Tracks == nil || (m.TrackCount != nil && *m.TrackCount != len(m.Tracks)) {
 				return fmt.Errorf("incomplete track list on medium %d", m.Position)
@@ -246,4 +280,64 @@ func canonicalSystem(s string) string {
 	default:
 		return "BWV"
 	}
+}
+
+type mbArtistSearchResponse struct {
+	Artists []struct {
+		ID             string `json:"id"`
+		Name           string `json:"name"`
+		SortName       string `json:"sort-name"`
+		Disambiguation string `json:"disambiguation"`
+		Score          int    `json:"score"`
+		Aliases        []struct {
+			Name string `json:"name"`
+		} `json:"aliases"`
+	} `json:"artists"`
+}
+
+// SearchArtists queries MusicBrainz artists read-only through the shared rate
+// limiter and 7-day file cache. Callers must apply conservative matching rules
+// and never auto-merge ambiguous same-name artists.
+func (c *MusicBrainzClient) SearchArtists(ctx context.Context, name string) ([]ArtistCandidate, Evidence, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, Evidence{Provider: ProviderMusicBrainz, FetchedAt: c.now().UTC()}, nil
+	}
+	lucene := `artist:"` + escapeLucenePhrase(trimmed) + `"`
+	endpoint := c.baseURL + "/ws/2/artist/?query=" + url.QueryEscape(lucene) + "&fmt=json&limit=10"
+	var out []ArtistCandidate
+	ev, err := c.fetch(ctx, endpoint, func(raw []byte) error {
+		var parsed mbArtistSearchResponse
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return err
+		}
+		if parsed.Artists == nil {
+			return fmt.Errorf("missing artists")
+		}
+		out = make([]ArtistCandidate, 0, len(parsed.Artists))
+		for _, a := range parsed.Artists {
+			if strings.TrimSpace(a.ID) == "" || strings.TrimSpace(a.Name) == "" {
+				continue
+			}
+			var aliases []string
+			for _, al := range a.Aliases {
+				if an := strings.TrimSpace(al.Name); an != "" {
+					aliases = append(aliases, an)
+				}
+			}
+			out = append(out, ArtistCandidate{
+				MBID:           strings.TrimSpace(a.ID),
+				Name:           strings.TrimSpace(a.Name),
+				SortName:       strings.TrimSpace(a.SortName),
+				Disambiguation: strings.TrimSpace(a.Disambiguation),
+				Score:          a.Score,
+				Aliases:        aliases,
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, Evidence{}, err
+	}
+	return out, ev, nil
 }

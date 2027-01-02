@@ -154,17 +154,47 @@ type GalleryCoverRow struct {
 
 // GalleryArtistProfileRow mirrors one row of gallery_artist_profiles.
 type GalleryArtistProfileRow struct {
-	ArtistID             string `json:"artist_id"`
-	StudioTotalOverride  *int   `json:"studio_total_override,omitempty"`
-	HeroImageRelPath     string `json:"hero_image_rel_path,omitempty"`
-	BioShort             string `json:"bio_short,omitempty"`
-	Era                  string `json:"era,omitempty"`
-	BirthYear            *int   `json:"birth_year,omitempty"`
-	DeathYear            *int   `json:"death_year,omitempty"`
-	CelebratedStudioAt   string `json:"celebrated_studio_at,omitempty"`
-	CelebratedVinylAt    string `json:"celebrated_vinyl_at,omitempty"`
-	CelebratedLosslessAt string `json:"celebrated_lossless_at,omitempty"`
-	UpdatedAt            string `json:"updated_at"`
+	ArtistID              string `json:"artist_id"`
+	StudioTotalOverride   *int   `json:"studio_total_override,omitempty"`
+	StudioTotalSource     string `json:"studio_total_source,omitempty"`
+	MusicBrainzArtistID   string `json:"musicbrainz_artist_id,omitempty"`
+	StudioDiscographyJSON string `json:"studio_discography_json,omitempty"`
+	DiscographySyncedAt   string `json:"discography_synced_at,omitempty"`
+	HeroImageRelPath      string `json:"hero_image_rel_path,omitempty"`
+	BioShort              string `json:"bio_short,omitempty"`
+	Era                   string `json:"era,omitempty"`
+	BirthYear             *int   `json:"birth_year,omitempty"`
+	DeathYear             *int   `json:"death_year,omitempty"`
+	CelebratedStudioAt    string `json:"celebrated_studio_at,omitempty"`
+	CelebratedVinylAt     string `json:"celebrated_vinyl_at,omitempty"`
+	CelebratedLosslessAt  string `json:"celebrated_lossless_at,omitempty"`
+	UpdatedAt             string `json:"updated_at"`
+}
+
+// GalleryArtistProfileManualPatch updates Pop/general artist profile fields
+// explicitly supplied by the owner. Nil pointers preserve existing values.
+// Setting StudioTotalOverride marks studio_total_source='manual'; ClearStudioTotal
+// clears both studio_total_override and studio_total_source to NULL.
+type GalleryArtistProfileManualPatch struct {
+	ArtistID            string
+	StudioTotalOverride *int
+	ClearStudioTotal    bool
+	HeroImageRelPath    *string
+	BioShort            *string
+	MusicBrainzArtistID *string
+}
+
+// GalleryArtistDiscographyPatch persists MusicBrainz studio discography cache
+// fields. StudioTotal only overwrites studio_total_override when the existing
+// value is NULL or previously written with studio_total_source='musicbrainz'.
+// Legacy rows with non-NULL override and NULL source are treated as manual and
+// never overwritten.
+type GalleryArtistDiscographyPatch struct {
+	ArtistID              string
+	MusicBrainzArtistID   string
+	StudioTotal           *int
+	StudioDiscographyJSON string
+	SyncedAt              string
 }
 
 // GalleryArtistClassicalPatch updates classical composer profile columns
@@ -1998,34 +2028,318 @@ func scanGalleryCovers(rows *sql.Rows) ([]GalleryCoverRow, error) {
 
 // UpsertArtistProfile inserts or updates an artist's gallery profile. Existing
 // celebrated_*_at timestamps are preserved whenever the incoming value is empty
-// so metadata updates never erase recorded celebrations.
+// so metadata updates never erase recorded celebrations. Discography cache
+// columns are also preserved when omitted.
 func (s *GalleryStore) UpsertArtistProfile(ctx context.Context, row GalleryArtistProfileRow) (GalleryArtistProfileRow, error) {
 	now := s.nowRFC3339()
 	row.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO gallery_artist_profiles
-		    (artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
+		    (artist_id, studio_total_override, studio_total_source, musicbrainz_artist_id,
+		     studio_discography_json, discography_synced_at,
+		     hero_image_rel_path, bio_short, era, birth_year, death_year,
 		     celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(artist_id) DO UPDATE SET
-		    studio_total_override  = excluded.studio_total_override,
-		    hero_image_rel_path    = excluded.hero_image_rel_path,
-		    bio_short              = excluded.bio_short,
-		    era                    = excluded.era,
-		    birth_year             = excluded.birth_year,
-		    death_year             = excluded.death_year,
-		    celebrated_studio_at   = COALESCE(NULLIF(gallery_artist_profiles.celebrated_studio_at, ''), excluded.celebrated_studio_at),
-		    celebrated_vinyl_at    = COALESCE(NULLIF(gallery_artist_profiles.celebrated_vinyl_at, ''), excluded.celebrated_vinyl_at),
-		    celebrated_lossless_at = COALESCE(NULLIF(gallery_artist_profiles.celebrated_lossless_at, ''), excluded.celebrated_lossless_at),
-		    updated_at             = excluded.updated_at`,
-		row.ArtistID, nullInt(row.StudioTotalOverride), nullString(row.HeroImageRelPath),
-		nullString(row.BioShort), nullString(row.Era), nullInt(row.BirthYear), nullInt(row.DeathYear),
+		    studio_total_override   = excluded.studio_total_override,
+		    studio_total_source     = COALESCE(NULLIF(excluded.studio_total_source, ''), gallery_artist_profiles.studio_total_source),
+		    musicbrainz_artist_id   = COALESCE(NULLIF(excluded.musicbrainz_artist_id, ''), gallery_artist_profiles.musicbrainz_artist_id),
+		    studio_discography_json = COALESCE(NULLIF(excluded.studio_discography_json, ''), gallery_artist_profiles.studio_discography_json),
+		    discography_synced_at   = COALESCE(NULLIF(excluded.discography_synced_at, ''), gallery_artist_profiles.discography_synced_at),
+		    hero_image_rel_path     = excluded.hero_image_rel_path,
+		    bio_short               = excluded.bio_short,
+		    era                     = excluded.era,
+		    birth_year              = excluded.birth_year,
+		    death_year              = excluded.death_year,
+		    celebrated_studio_at    = COALESCE(NULLIF(gallery_artist_profiles.celebrated_studio_at, ''), excluded.celebrated_studio_at),
+		    celebrated_vinyl_at     = COALESCE(NULLIF(gallery_artist_profiles.celebrated_vinyl_at, ''), excluded.celebrated_vinyl_at),
+		    celebrated_lossless_at  = COALESCE(NULLIF(gallery_artist_profiles.celebrated_lossless_at, ''), excluded.celebrated_lossless_at),
+		    updated_at              = excluded.updated_at`,
+		row.ArtistID, nullInt(row.StudioTotalOverride), nullString(row.StudioTotalSource),
+		nullString(row.MusicBrainzArtistID), nullString(row.StudioDiscographyJSON), nullString(row.DiscographySyncedAt),
+		nullString(row.HeroImageRelPath), nullString(row.BioShort), nullString(row.Era),
+		nullInt(row.BirthYear), nullInt(row.DeathYear),
 		nullString(row.CelebratedStudioAt), nullString(row.CelebratedVinylAt), nullString(row.CelebratedLosslessAt),
 		row.UpdatedAt)
 	if err != nil {
 		return GalleryArtistProfileRow{}, fmt.Errorf("storage: upsert gallery_artist_profile %q: %w", row.ArtistID, err)
 	}
 	return s.GetArtistProfile(ctx, row.ArtistID)
+}
+
+// UpsertArtistManualProfile applies explicit owner edits to an artist profile,
+// marking manual studio_total_override writes with studio_total_source='manual'
+// (or clearing both columns when ClearStudioTotal is true) while preserving
+// classical metadata, celebrations, and discography cache columns.
+func (s *GalleryStore) UpsertArtistManualProfile(ctx context.Context, patch GalleryArtistProfileManualPatch) (GalleryArtistProfileRow, error) {
+	artistID := strings.TrimSpace(patch.ArtistID)
+	if artistID == "" {
+		return GalleryArtistProfileRow{}, fmt.Errorf("%w: artist_id is required", core.ErrInvalidInput)
+	}
+	if patch.StudioTotalOverride != nil && *patch.StudioTotalOverride < 0 {
+		return GalleryArtistProfileRow{}, fmt.Errorf("%w: studio_total_override must be >= 0", core.ErrInvalidInput)
+	}
+	setStudio := 0
+	var valStudio any
+	var valSource any
+	if patch.ClearStudioTotal {
+		setStudio = 1
+		valStudio = nil
+		valSource = nil
+	} else if patch.StudioTotalOverride != nil {
+		setStudio = 1
+		valStudio = *patch.StudioTotalOverride
+		valSource = "manual"
+	}
+	setHero, valHero := optionalNullString(patch.HeroImageRelPath)
+	setBio, valBio := optionalNullString(patch.BioShort)
+	setMBID, valMBID := optionalNullString(patch.MusicBrainzArtistID)
+
+	now := s.nowRFC3339()
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO gallery_artist_profiles
+		    (artist_id, studio_total_override, studio_total_source, hero_image_rel_path, bio_short, musicbrainz_artist_id, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(artist_id) DO UPDATE SET
+		    studio_total_override = CASE WHEN ? = 1 THEN excluded.studio_total_override ELSE gallery_artist_profiles.studio_total_override END,
+		    studio_total_source   = CASE WHEN ? = 1 THEN excluded.studio_total_source   ELSE gallery_artist_profiles.studio_total_source   END,
+		    hero_image_rel_path   = CASE WHEN ? = 1 THEN excluded.hero_image_rel_path   ELSE gallery_artist_profiles.hero_image_rel_path   END,
+		    bio_short             = CASE WHEN ? = 1 THEN excluded.bio_short             ELSE gallery_artist_profiles.bio_short             END,
+		    musicbrainz_artist_id = CASE WHEN ? = 1 THEN excluded.musicbrainz_artist_id ELSE gallery_artist_profiles.musicbrainz_artist_id END,
+		    updated_at            = excluded.updated_at`,
+		artistID, valStudio, valSource, valHero, valBio, valMBID, now,
+		setStudio, setStudio, setHero, setBio, setMBID)
+	if err != nil {
+		return GalleryArtistProfileRow{}, fmt.Errorf("storage: upsert manual gallery_artist_profile %q: %w", artistID, err)
+	}
+	return s.GetArtistProfile(ctx, artistID)
+}
+
+// UpsertArtistDiscographyCache writes MusicBrainz studio discography cache data.
+// It updates studio_total_override and sets studio_total_source='musicbrainz'
+// ONLY when StudioTotal is non-nil and the existing override is NULL or was
+// previously written with studio_total_source='musicbrainz'. Manual overrides
+// and legacy rows (non-NULL override with NULL source) are never overwritten.
+func (s *GalleryStore) UpsertArtistDiscographyCache(ctx context.Context, patch GalleryArtistDiscographyPatch) (GalleryArtistProfileRow, bool, error) {
+	artistID := strings.TrimSpace(patch.ArtistID)
+	if artistID == "" {
+		return GalleryArtistProfileRow{}, false, fmt.Errorf("%w: artist_id is required", core.ErrInvalidInput)
+	}
+	if patch.StudioTotal != nil && *patch.StudioTotal < 0 {
+		return GalleryArtistProfileRow{}, false, fmt.Errorf("%w: studio_total must be >= 0", core.ErrInvalidInput)
+	}
+	syncedAt := strings.TrimSpace(patch.SyncedAt)
+	if syncedAt == "" {
+		syncedAt = s.nowRFC3339()
+	}
+	now := s.nowRFC3339()
+	var insSource any
+	if patch.StudioTotal != nil {
+		insSource = "musicbrainz"
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return GalleryArtistProfileRow{}, false, fmt.Errorf("storage: acquire connection for discography cache: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return GalleryArtistProfileRow{}, false, fmt.Errorf("storage: begin discography cache tx: %w", err)
+	}
+	inTx := true
+	defer func() {
+		if inTx {
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+			}
+		}
+	}()
+	rollback := func(cause error) (GalleryArtistProfileRow, bool, error) {
+		if inTx {
+			inTx = false
+			if _, rbErr := conn.ExecContext(context.Background(), `ROLLBACK`); rbErr != nil {
+				discardConn(conn)
+				return GalleryArtistProfileRow{}, false, errors.Join(cause, fmt.Errorf("storage: rollback discography cache tx: %w", rbErr))
+			}
+		}
+		return GalleryArtistProfileRow{}, false, cause
+	}
+
+	var prevOverride sql.NullInt64
+	var prevSource sql.NullString
+	readErr := conn.QueryRowContext(ctx,
+		`SELECT studio_total_override, studio_total_source FROM gallery_artist_profiles WHERE artist_id = ?`,
+		artistID).Scan(&prevOverride, &prevSource)
+	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
+		return rollback(fmt.Errorf("storage: read existing artist profile %q: %w", artistID, readErr))
+	}
+
+	canUpdateOverride := patch.StudioTotal != nil && (!prevOverride.Valid || prevSource.String == "musicbrainz")
+	updatedOverride := canUpdateOverride && (!prevOverride.Valid || prevOverride.Int64 != int64(*patch.StudioTotal) || prevSource.String != "musicbrainz")
+
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO gallery_artist_profiles
+		    (artist_id, studio_total_override, studio_total_source, musicbrainz_artist_id,
+		     studio_discography_json, discography_synced_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(artist_id) DO UPDATE SET
+		    studio_total_override   = CASE
+		        WHEN excluded.studio_total_override IS NOT NULL
+		         AND (gallery_artist_profiles.studio_total_override IS NULL
+		              OR gallery_artist_profiles.studio_total_source = 'musicbrainz')
+		        THEN excluded.studio_total_override
+		        ELSE gallery_artist_profiles.studio_total_override
+		    END,
+		    studio_total_source     = CASE
+		        WHEN excluded.studio_total_override IS NOT NULL
+		         AND (gallery_artist_profiles.studio_total_override IS NULL
+		              OR gallery_artist_profiles.studio_total_source = 'musicbrainz')
+		        THEN 'musicbrainz'
+		        ELSE gallery_artist_profiles.studio_total_source
+		    END,
+		    musicbrainz_artist_id   = COALESCE(NULLIF(excluded.musicbrainz_artist_id, ''), gallery_artist_profiles.musicbrainz_artist_id),
+		    studio_discography_json = excluded.studio_discography_json,
+		    discography_synced_at   = excluded.discography_synced_at,
+		    updated_at              = excluded.updated_at`,
+		artistID, nullInt(patch.StudioTotal), insSource, nullString(patch.MusicBrainzArtistID),
+		nullString(patch.StudioDiscographyJSON), nullString(syncedAt), now); err != nil {
+		return rollback(fmt.Errorf("storage: upsert discography cache %q: %w", artistID, err))
+	}
+
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return rollback(fmt.Errorf("storage: commit discography cache tx: %w", err))
+	}
+	inTx = false
+	row, err := scanArtistProfileRow(conn.QueryRowContext(ctx, artistProfileSelectSQL+` WHERE artist_id = ?`, artistID))
+	if err != nil {
+		return GalleryArtistProfileRow{}, updatedOverride, fmt.Errorf("storage: reload gallery_artist_profile %q: %w", artistID, err)
+	}
+	return row, updatedOverride, nil
+}
+
+// GetArtistExternalMusicBrainzID returns the active MusicBrainz MBID linked to
+// an artist in external_identities (or empty string if absent).
+func (s *GalleryStore) GetArtistExternalMusicBrainzID(ctx context.Context, artistID string) (string, error) {
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" {
+		return "", nil
+	}
+	var mbid string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT external_id FROM external_identities
+		  WHERE entity_type = 'artist' AND entity_id = ?
+		    AND provider = 'musicbrainz' AND status = 'active'
+		    AND length(trim(external_id)) > 0
+		  ORDER BY created_at ASC, id ASC
+		  LIMIT 1`, artistID).Scan(&mbid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("storage: query artist external musicbrainz id %q: %w", artistID, err)
+	}
+	return strings.TrimSpace(mbid), nil
+}
+
+// ListReleaseExternalIDs returns the first active MusicBrainz release MBID and
+// Discogs release ID linked to releaseID in external_identities.
+func (s *GalleryStore) ListReleaseExternalIDs(ctx context.Context, releaseID string) (mbid string, discogsID int64, err error) {
+	releaseID = strings.TrimSpace(releaseID)
+	if releaseID == "" {
+		return "", 0, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT provider, external_id FROM external_identities
+		  WHERE entity_type = 'release' AND entity_id = ?
+		    AND status = 'active' AND provider IN ('musicbrainz', 'discogs')
+		    AND length(trim(external_id)) > 0
+		  ORDER BY created_at ASC, id ASC`, releaseID)
+	if err != nil {
+		return "", 0, fmt.Errorf("storage: query release external ids %q: %w", releaseID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var provider, extID string
+		if serr := rows.Scan(&provider, &extID); serr != nil {
+			return "", 0, fmt.Errorf("storage: scan release external id: %w", serr)
+		}
+		trimmed := strings.TrimSpace(extID)
+		switch strings.ToLower(strings.TrimSpace(provider)) {
+		case "musicbrainz":
+			if mbid == "" {
+				mbid = trimmed
+			}
+		case "discogs":
+			if discogsID == 0 {
+				var parsed int64
+				if _, perr := fmt.Sscanf(trimmed, "%d", &parsed); perr == nil && parsed > 0 {
+					discogsID = parsed
+				}
+			}
+		}
+	}
+	return mbid, discogsID, rows.Err()
+}
+
+// ListArtistReleaseMusicBrainzIDs returns active MusicBrainz release MBIDs
+// belonging to active releases of artistID (for resolving artist MBID).
+func (s *GalleryStore) ListArtistReleaseMusicBrainzIDs(ctx context.Context, artistID string) ([]string, error) {
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" {
+		return []string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT ei.external_id
+		   FROM external_identities ei
+		   JOIN release_artists ra ON ra.release_id = ei.entity_id
+		  WHERE ei.entity_type = 'release'
+		    AND ei.provider = 'musicbrainz'
+		    AND ei.status = 'active'
+		    AND length(trim(ei.external_id)) > 0
+		    AND ra.artist_id = ?
+		    AND EXISTS (SELECT 1 FROM collection_items ci WHERE ci.release_id = ra.release_id AND ci.status = 'active')
+		  ORDER BY ei.external_id ASC`, artistID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list artist release musicbrainz ids %q: %w", artistID, err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("storage: scan artist release mbid: %w", err)
+		}
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out, rows.Err()
+}
+
+// ListArtistAliases returns all recorded aliases for artistID.
+func (s *GalleryStore) ListArtistAliases(ctx context.Context, artistID string) ([]string, error) {
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" {
+		return []string{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT alias FROM artist_aliases WHERE artist_id = ? ORDER BY alias ASC, id ASC`, artistID)
+	if err != nil {
+		return nil, fmt.Errorf("storage: list artist aliases %q: %w", artistID, err)
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var alias string
+		if err := rows.Scan(&alias); err != nil {
+			return nil, fmt.Errorf("storage: scan artist alias: %w", err)
+		}
+		if trimmed := strings.TrimSpace(alias); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out, rows.Err()
 }
 
 // UpsertArtistClassicalProfile updates only classical profile fields while
@@ -2062,22 +2376,26 @@ func (s *GalleryStore) UpsertArtistClassicalProfile(ctx context.Context, patch G
 	return s.GetArtistProfile(ctx, artistID)
 }
 
-func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (GalleryArtistProfileRow, error) {
+const artistProfileSelectSQL = `SELECT artist_id, studio_total_override, studio_total_source, musicbrainz_artist_id,
+		        studio_discography_json, discography_synced_at,
+		        hero_image_rel_path, bio_short, era, birth_year, death_year,
+		        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
+		   FROM gallery_artist_profiles`
+
+func scanArtistProfileRow(row *sql.Row) (GalleryArtistProfileRow, error) {
 	var r GalleryArtistProfileRow
 	var override, birthYear, deathYear sql.NullInt64
+	var totalSource, mbid, discogJSON, syncedAt sql.NullString
 	var hero, bio, era, cStudio, cVinyl, cLossless sql.NullString
-	err := s.db.QueryRowContext(ctx,
-		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
-		        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
-		   FROM gallery_artist_profiles WHERE artist_id = ?`, artistID).
-		Scan(&r.ArtistID, &override, &hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return r, fmt.Errorf("%w: gallery_artist_profile %q", core.ErrNotFound, artistID)
-	}
-	if err != nil {
-		return r, fmt.Errorf("storage: get gallery_artist_profile %q: %w", artistID, err)
+	if err := row.Scan(&r.ArtistID, &override, &totalSource, &mbid, &discogJSON, &syncedAt,
+		&hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
+		return r, err
 	}
 	r.StudioTotalOverride = intPtrFromNull(override)
+	r.StudioTotalSource = totalSource.String
+	r.MusicBrainzArtistID = mbid.String
+	r.StudioDiscographyJSON = discogJSON.String
+	r.DiscographySyncedAt = syncedAt.String
 	r.HeroImageRelPath = hero.String
 	r.BioShort = bio.String
 	r.Era = era.String
@@ -2089,9 +2407,22 @@ func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (G
 	return r, nil
 }
 
+func (s *GalleryStore) GetArtistProfile(ctx context.Context, artistID string) (GalleryArtistProfileRow, error) {
+	r, err := scanArtistProfileRow(s.db.QueryRowContext(ctx, artistProfileSelectSQL+` WHERE artist_id = ?`, artistID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, fmt.Errorf("%w: gallery_artist_profile %q", core.ErrNotFound, artistID)
+	}
+	if err != nil {
+		return r, fmt.Errorf("storage: get gallery_artist_profile %q: %w", artistID, err)
+	}
+	return r, nil
+}
+
 func (s *GalleryStore) ListArtistProfiles(ctx context.Context) ([]GalleryArtistProfileRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT artist_id, studio_total_override, hero_image_rel_path, bio_short, era, birth_year, death_year,
+		`SELECT artist_id, studio_total_override, studio_total_source, musicbrainz_artist_id,
+		        studio_discography_json, discography_synced_at,
+		        hero_image_rel_path, bio_short, era, birth_year, death_year,
 		        celebrated_studio_at, celebrated_vinyl_at, celebrated_lossless_at, updated_at
 		   FROM gallery_artist_profiles ORDER BY artist_id`)
 	if err != nil {
@@ -2102,11 +2433,17 @@ func (s *GalleryStore) ListArtistProfiles(ctx context.Context) ([]GalleryArtistP
 	for rows.Next() {
 		var r GalleryArtistProfileRow
 		var override, birthYear, deathYear sql.NullInt64
+		var totalSource, mbid, discogJSON, syncedAt sql.NullString
 		var hero, bio, era, cStudio, cVinyl, cLossless sql.NullString
-		if err := rows.Scan(&r.ArtistID, &override, &hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ArtistID, &override, &totalSource, &mbid, &discogJSON, &syncedAt,
+			&hero, &bio, &era, &birthYear, &deathYear, &cStudio, &cVinyl, &cLossless, &r.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan gallery_artist_profile: %w", err)
 		}
 		r.StudioTotalOverride = intPtrFromNull(override)
+		r.StudioTotalSource = totalSource.String
+		r.MusicBrainzArtistID = mbid.String
+		r.StudioDiscographyJSON = discogJSON.String
+		r.DiscographySyncedAt = syncedAt.String
 		r.HeroImageRelPath = hero.String
 		r.BioShort = bio.String
 		r.Era = era.String

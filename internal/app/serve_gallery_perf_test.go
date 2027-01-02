@@ -520,7 +520,7 @@ func TestServeGallerySemanticEquivalence(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &a1); err != nil {
 		t.Fatalf("decode artist detail: %v", err)
 	}
-	if a1.ArtistID != art1.Value.ID || a1.DisplayName != "同名艺人甲" || len(a1.Works) != 1 || !a1.Badges.StudioComplete {
+	if a1.ArtistID != art1.Value.ID || a1.DisplayName != "同名艺人甲" || len(a1.Works) != 1 || a1.Badges.StudioOwned != 1 || a1.Badges.StudioTotal != 0 || a1.Badges.StudioComplete {
 		t.Fatalf("unexpected art1 DTO: %+v", a1)
 	}
 
