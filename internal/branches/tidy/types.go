@@ -43,6 +43,7 @@ type CollectionIntent struct {
 	Claim        bool   `json:"claim,omitempty"`
 	Kind         string `json:"kind,omitempty"`           // "physical" | "digital"
 	AttachItemID string `json:"attach_item_id,omitempty"` // existing collection_item ID (K2)
+	Repertoire   string `json:"repertoire,omitempty"`     // "" (default "pop") | "classical"
 	Reason       string `json:"reason,omitempty"`
 	DecidedBy    string `json:"decided_by,omitempty"`
 }

@@ -507,15 +507,16 @@ func (s *GalleryStore) LoadClassicalBatch(ctx context.Context, opts ClassicalBat
 // ClassicalSeedState captures the existing Core & Gallery IDs needed to
 // validate a classical seed file strictly read-only without mutating the DB.
 type ClassicalSeedState struct {
-	CoreArtists           map[string]bool
-	CoreReleases          map[string]bool
-	ActiveItemsByRelease  map[string]int
-	ExistingArtistProf    map[string]bool
-	ExistingWorks         map[string]string // work_id -> kind
-	ExistingRecordings    map[string]bool
-	ExistingRelProfiles   map[string]string // release_id -> repertoire
-	ExistingContentByID   map[string]bool
-	ExistingContentBySlot map[string]string // "release_id\x1fposition" -> content_id
+	CoreArtists             map[string]bool
+	CoreReleases            map[string]bool
+	ActiveItemsByRelease    map[string]int
+	ExistingArtistProf      map[string]bool
+	ExistingWorks           map[string]string // work_id -> kind
+	ExistingRecordings      map[string]bool
+	ExistingRelProfiles     map[string]string // release_id -> repertoire
+	ExistingContentByID     map[string]bool
+	ExistingContentBySlot   map[string]string // "release_id\x1fposition" -> content_id
+	ExistingContentWorkKind map[string]string // content_id -> gallery_works.kind
 }
 
 // InspectClassicalSeedState loads existing Core and gallery_* IDs inside a
@@ -528,15 +529,16 @@ func (s *GalleryStore) InspectClassicalSeedState(ctx context.Context) (Classical
 	defer func() { _ = tx.Rollback() }()
 
 	st := ClassicalSeedState{
-		CoreArtists:           make(map[string]bool),
-		CoreReleases:          make(map[string]bool),
-		ActiveItemsByRelease:  make(map[string]int),
-		ExistingArtistProf:    make(map[string]bool),
-		ExistingWorks:         make(map[string]string),
-		ExistingRecordings:    make(map[string]bool),
-		ExistingRelProfiles:   make(map[string]string),
-		ExistingContentByID:   make(map[string]bool),
-		ExistingContentBySlot: make(map[string]string),
+		CoreArtists:             make(map[string]bool),
+		CoreReleases:            make(map[string]bool),
+		ActiveItemsByRelease:    make(map[string]int),
+		ExistingArtistProf:      make(map[string]bool),
+		ExistingWorks:           make(map[string]string),
+		ExistingRecordings:      make(map[string]bool),
+		ExistingRelProfiles:     make(map[string]string),
+		ExistingContentByID:     make(map[string]bool),
+		ExistingContentBySlot:   make(map[string]string),
+		ExistingContentWorkKind: make(map[string]string),
 	}
 
 	readIDSet := func(query string, dst map[string]bool) error {
@@ -624,19 +626,24 @@ func (s *GalleryStore) InspectClassicalSeedState(ctx context.Context) (Classical
 	}
 	_ = rpRows.Close()
 
-	rcRows, err := tx.QueryContext(ctx, `SELECT id, release_id, position FROM gallery_release_contents`)
+	rcRows, err := tx.QueryContext(ctx,
+		`SELECT c.id, c.release_id, c.position, COALESCE(w.kind, '')
+		   FROM gallery_release_contents c
+		   LEFT JOIN gallery_recordings r ON r.id = c.recording_id
+		   LEFT JOIN gallery_works w ON w.id = r.work_id`)
 	if err != nil {
 		return ClassicalSeedState{}, fmt.Errorf("storage: read gallery_release_contents for seed: %w", err)
 	}
 	for rcRows.Next() {
-		var id, relID string
+		var id, relID, workKind string
 		var pos int
-		if err := rcRows.Scan(&id, &relID, &pos); err != nil {
+		if err := rcRows.Scan(&id, &relID, &pos, &workKind); err != nil {
 			_ = rcRows.Close()
 			return ClassicalSeedState{}, err
 		}
 		st.ExistingContentByID[id] = true
 		st.ExistingContentBySlot[fmt.Sprintf("%s\x1f%d", relID, pos)] = id
+		st.ExistingContentWorkKind[id] = workKind
 	}
 	if err := rcRows.Err(); err != nil {
 		_ = rcRows.Close()
@@ -650,11 +657,12 @@ func (s *GalleryStore) InspectClassicalSeedState(ctx context.Context) (Classical
 // ClassicalSeedApplyInput bundles all gallery_* rows to upsert atomically.
 // It never writes to Core tables (artists, releases, collection_items).
 type ClassicalSeedApplyInput struct {
-	ArtistProfiles  []GalleryArtistClassicalPatch
-	Works           []GalleryWorkRow
-	Recordings      []GalleryRecordingRow
-	ReleaseProfiles []GalleryReleaseProfileRow
-	ReleaseContents []GalleryReleaseContentRow
+	ArtistProfiles       []GalleryArtistClassicalPatch
+	Works                []GalleryWorkRow
+	Recordings           []GalleryRecordingRow
+	ReleaseProfiles      []GalleryReleaseProfileRow
+	ReleaseContents      []GalleryReleaseContentRow
+	ReclassifyReleaseIDs []string
 }
 
 // ApplyClassicalSeed atomically upserts classical gallery_* rows in a single
@@ -689,6 +697,72 @@ func (s *GalleryStore) ApplyClassicalSeed(ctx context.Context, input ClassicalSe
 	}
 
 	now := s.nowRFC3339()
+
+	// When the owner explicitly confirms reclassification (pop -> classical),
+	// detach old album-kind release contents and prune orphaned album
+	// recordings/works inside the same transaction BEFORE upserting new
+	// classical rows. Covers, tracklists, lyrics, Core tables, and B2 assets
+	// remain untouched.
+	for _, relID := range input.ReclassifyReleaseIDs {
+		relID = strings.TrimSpace(relID)
+		if relID == "" {
+			continue
+		}
+		oldRows, qerr := conn.QueryContext(ctx,
+			`SELECT c.id, r.id, w.id
+			   FROM gallery_release_contents c
+			   JOIN gallery_recordings r ON r.id = c.recording_id
+			   JOIN gallery_works w ON w.id = r.work_id
+			  WHERE c.release_id = ? AND w.kind = 'album'`, relID)
+		if qerr != nil {
+			return rollback(fmt.Errorf("storage: inspect old album links for release %q: %w", relID, qerr))
+		}
+		var contentIDs []string
+		recSet := make(map[string]bool)
+		workSet := make(map[string]bool)
+		for oldRows.Next() {
+			var cid, rid, wid string
+			if serr := oldRows.Scan(&cid, &rid, &wid); serr != nil {
+				_ = oldRows.Close()
+				return rollback(fmt.Errorf("storage: scan old album link for release %q: %w", relID, serr))
+			}
+			contentIDs = append(contentIDs, cid)
+			recSet[rid] = true
+			workSet[wid] = true
+		}
+		if rerr := oldRows.Err(); rerr != nil {
+			_ = oldRows.Close()
+			return rollback(fmt.Errorf("storage: iterate old album links for release %q: %w", relID, rerr))
+		}
+		_ = oldRows.Close()
+
+		for _, cid := range contentIDs {
+			if _, derr := conn.ExecContext(ctx,
+				`DELETE FROM gallery_release_contents WHERE id = ?`, cid); derr != nil {
+				return rollback(fmt.Errorf("storage: delete old album release_content %q: %w", cid, derr))
+			}
+		}
+		for rid := range recSet {
+			if _, derr := conn.ExecContext(ctx,
+				`DELETE FROM gallery_recordings
+				  WHERE id = ?
+				    AND NOT EXISTS (SELECT 1 FROM gallery_release_contents WHERE recording_id = ?)`,
+				rid, rid); derr != nil {
+				return rollback(fmt.Errorf("storage: prune orphaned album recording %q: %w", rid, derr))
+			}
+		}
+		for wid := range workSet {
+			if _, derr := conn.ExecContext(ctx,
+				`DELETE FROM gallery_works
+				  WHERE id = ?
+				    AND kind = 'album'
+				    AND NOT EXISTS (SELECT 1 FROM gallery_recordings WHERE work_id = ?)
+				    AND NOT EXISTS (SELECT 1 FROM gallery_covers WHERE work_id = ?)`,
+				wid, wid, wid); derr != nil {
+				return rollback(fmt.Errorf("storage: prune orphaned album work %q: %w", wid, derr))
+			}
+		}
+	}
 
 	for _, patch := range input.ArtistProfiles {
 		artistID := strings.TrimSpace(patch.ArtistID)

@@ -10,6 +10,7 @@
 - **严守撤销与计数边界**：默认列表、统计、详情、搜索与展厅接口均严格过滤已撤销藏品（`status = 'revoked'`），绝不把已撤销件混入在藏墙面（Issue `#27` 门禁）；不伪造未证实的档案、歌词或可播状态。
 - **默认严格只读 + 写池隔离**：`musiclib serve` 默认只打开只读连接池；仅当显式传入 `--gallery-state` 时启用独立单连接写池写 4 类轻量展厅状态（遇锁返回 HTTP 503 `DATABASE_BUSY`），内核账本表始终保持只读。
 - **离线优先的资料同步与全库检索**：`musiclib gallery sync` / `enrich-batch` 以只读方式同步封面、主色、`ffprobe` 曲目表与双路歌词/译文；`gallery_search_fts`（Schema v8）支撑跨双馆统一检索。
+- **古典馆入库与重归类边界**：`tidy plan --repertoire classical`（须同时配合 `--claim` 或 `--attach-item`）在落账后自动写入 `gallery_release_profiles.repertoire = 'classical'`，使后续 `gallery sync --link-works` 标记 `skipped_classical`、不再创建流行 `album` 作品；`musiclib classical seed --apply` 默认拒绝把既有 `pop` 发行静默改类，仅当显式传入 `--confirm-reclassify` 时才在单事务内切换为 `classical`、解绑并清理旧的孤儿流行 `album` 链（保留已有封面、曲目表、歌词、收藏项与 B2 数字资产关联）并原子重建 FTS5。`ListPopArtists` 仅纳入流行艺人（隔离纯古典作曲家 `gallery_artist_profiles`）。
 
 ## 2. 分支表（迁移 `005`–`008`，schema v8）
 
@@ -49,16 +50,22 @@
 
 ## 5. CLI 与服务用法
 
-```bash
-# HTTP API 与前端托管（默认严格只读；加 --gallery-state 开启轻量展厅状态写入）
-musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]
+HTTP API 与前端托管（默认严格只读；加 `--gallery-state` 开启轻量展厅状态写入）：
 
-# 展厅离线入库与批量同步（不写内核表）
+```zsh
+musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]
+```
+
+展厅离线入库、批量同步与古典种子导入（不写内核表；`classical seed` 默认拒绝隐式改类，仅在显式传 `--confirm-reclassify` 时升级既有 `pop` 发行并清理旧流行 `album` 链）：
+
+```zsh
 musiclib gallery cover-register --db <db> --cover-dir <dir> (--release <id> | --work <id>) --file <path> [--json]
 musiclib gallery lyrics-import --db <db> --release <id> (--dir <album-dir> | --file <path> --disc <n> --track <n>) [--json]
 musiclib gallery enrich --db <db> --release <id> [--mbid <release-mbid>] [--discogs-id <id>] [--discogs-token <tok>] [--repertoire pop|classical|other] [--link-work] [--cache-dir <dir>] [--offline] [--dry-run] [--json]
 musiclib gallery sync --db <db> --cover-dir <dir> --root <root_id=abs_path> [--root <root_id2=abs_path2>...] [--release <id>] [--link-works] [--dry-run] [--json]
 musiclib gallery status --db <db> [--json]
+musiclib classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--confirm-reclassify] [--json]
+musiclib tidy plan --data-dir <dir> --dir <album-dir> --archive-root <lib> --repertoire classical --claim --kind digital
 ```
 
 ## 6. 验收标准

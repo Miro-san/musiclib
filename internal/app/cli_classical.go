@@ -62,13 +62,14 @@ type classicalSeedPlan struct {
 func runClassicalSeed(args []string, stdout, stderr io.Writer) int {
 	fsFlags := newFlagSet("classical seed", stderr)
 	var dataDir, dbPath, filePath string
-	var applyChanges, asJSON bool
+	var applyChanges, confirmReclassify, asJSON bool
 	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (defaults to <data-dir>/ledger.db)")
 	fsFlags.StringVar(&filePath, "file", "", "path to Classical Hall seed YAML file")
 	fsFlags.BoolVar(&applyChanges, "apply", false, "write changes to gallery_* tables (default is read-only dry-run)")
+	fsFlags.BoolVar(&confirmReclassify, "confirm-reclassify", false, "explicitly allow reclassifying existing pop releases to classical and detaching old pop album links")
 	fsFlags.BoolVar(&asJSON, "json", false, "output JSON")
-	const usage = "用法: musiclib classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--json]"
+	const usage = "用法: musiclib classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--confirm-reclassify] [--json]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
@@ -113,7 +114,7 @@ func runClassicalSeed(args []string, stdout, stderr io.Writer) int {
 		return mapLedgerError(stderr, asJSON, err)
 	}
 
-	plan, err := buildClassicalSeedPlan(seed, state)
+	plan, err := buildClassicalSeedPlan(seed, state, confirmReclassify)
 	if err != nil {
 		code := "VALIDATION_FAILED"
 		if errors.Is(err, core.ErrNotFound) {
@@ -151,13 +152,16 @@ func runClassicalSeed(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  recordings:       create=%d update=%d\n", report.Summary.Recordings.Create, report.Summary.Recordings.Update)
 	fmt.Fprintf(stdout, "  release_profiles: create=%d update=%d\n", report.Summary.ReleaseProfiles.Create, report.Summary.ReleaseProfiles.Update)
 	fmt.Fprintf(stdout, "  release_contents: create=%d update=%d\n", report.Summary.ReleaseContents.Create, report.Summary.ReleaseContents.Update)
+	if len(plan.ApplyInput.ReclassifyReleaseIDs) > 0 {
+		fmt.Fprintf(stdout, "  reclassified:     %d（已确认从 pop 迁入 classical 并解绑旧流行 album 链）\n", len(plan.ApplyInput.ReclassifyReleaseIDs))
+	}
 	for _, warn := range report.Warnings {
 		fmt.Fprintf(stdout, "  warning: %s\n", warn)
 	}
 	return ExitOK
 }
 
-func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.ClassicalSeedState) (classicalSeedPlan, error) {
+func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.ClassicalSeedState, confirmReclassify bool) (classicalSeedPlan, error) {
 	missingArtists := make(map[string]bool)
 	missingReleases := make(map[string]bool)
 	checkArtist := func(id string) {
@@ -223,6 +227,28 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 		}
 	}
 
+	// Pre-detect releases that would be reclassified from pop -> classical so
+	// slot-collision checks ignore old album-kind contents slated for atomic cleanup.
+	reclassifyRelIDs := make(map[string]bool)
+	for _, rp := range seed.ReleaseProfiles {
+		if existingRep, exists := state.ExistingRelProfiles[rp.ReleaseID]; exists && existingRep != string(gallery.RepertoireClassical) {
+			if !confirmReclassify {
+				return classicalSeedPlan{}, fmt.Errorf("%w: release %q already has repertoire %q; refusing implicit reclassification via seed (pass --confirm-reclassify to upgrade pop -> classical)",
+					core.ErrInvalidInput, rp.ReleaseID, existingRep)
+			}
+			reclassifyRelIDs[rp.ReleaseID] = true
+		}
+	}
+	for _, rc := range seed.ReleaseContents {
+		if existingRep, exists := state.ExistingRelProfiles[rc.ReleaseID]; exists && existingRep != string(gallery.RepertoireClassical) {
+			if !confirmReclassify {
+				return classicalSeedPlan{}, fmt.Errorf("%w: release %q has repertoire %q; refusing to link classical content without classical release profile (pass --confirm-reclassify to upgrade pop -> classical)",
+					core.ErrInvalidInput, rc.ReleaseID, existingRep)
+			}
+			reclassifyRelIDs[rc.ReleaseID] = true
+		}
+	}
+
 	yamlRecs := make(map[string]bool, len(seed.Recordings))
 	for _, r := range seed.Recordings {
 		yamlRecs[r.ID] = true
@@ -234,6 +260,9 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 		}
 		slotKey := fmt.Sprintf("%s\x1f%d", rc.ReleaseID, rc.Position)
 		if existingID, taken := state.ExistingContentBySlot[slotKey]; taken && existingID != rc.ID {
+			if reclassifyRelIDs[rc.ReleaseID] && state.ExistingContentWorkKind[existingID] == string(gallery.WorkKindAlbum) {
+				continue
+			}
 			return classicalSeedPlan{}, fmt.Errorf("%w: release_content %q conflicts with existing slot (release_id=%q, position=%d) owned by %q",
 				core.ErrConflict, rc.ID, rc.ReleaseID, rc.Position, existingID)
 		}
@@ -316,16 +345,12 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 		}
 	}
 
-	// Release profiles (explicit + implicit classical creation for unprofiled releases in release_contents).
+	// Release profiles (explicit + implicit classical creation/reclassification for releases in release_contents).
 	explicitRelProf := make(map[string]bool, len(seed.ReleaseProfiles))
 	referencedRelIDs := make(map[string]bool)
 	for _, rp := range seed.ReleaseProfiles {
 		explicitRelProf[rp.ReleaseID] = true
 		referencedRelIDs[rp.ReleaseID] = true
-		if existingRep, exists := state.ExistingRelProfiles[rp.ReleaseID]; exists && existingRep != string(gallery.RepertoireClassical) {
-			return classicalSeedPlan{}, fmt.Errorf("%w: release %q already has repertoire %q; refusing implicit reclassification via seed",
-				core.ErrInvalidInput, rp.ReleaseID, existingRep)
-		}
 		badgesJSON := ""
 		if len(rp.ReviewBadges) > 0 {
 			b, _ := json.Marshal(rp.ReviewBadges)
@@ -351,10 +376,9 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 		if explicitRelProf[rc.ReleaseID] {
 			continue
 		}
-		if existingRep, exists := state.ExistingRelProfiles[rc.ReleaseID]; exists {
-			if existingRep != string(gallery.RepertoireClassical) {
-				return classicalSeedPlan{}, fmt.Errorf("%w: release %q has repertoire %q; refusing to link classical content without classical release profile",
-					core.ErrInvalidInput, rc.ReleaseID, existingRep)
+		if _, exists := state.ExistingRelProfiles[rc.ReleaseID]; exists {
+			if reclassifyRelIDs[rc.ReleaseID] {
+				implicitRelIDs[rc.ReleaseID] = true
 			}
 			continue
 		}
@@ -366,7 +390,14 @@ func buildClassicalSeedPlan(seed gallery.ClassicalSeedFile, state storage.Classi
 			Repertoire: string(gallery.RepertoireClassical),
 			IsBoxSet:   false,
 		})
-		plan.Summary.ReleaseProfiles.Create++
+		if _, exists := state.ExistingRelProfiles[relID]; exists {
+			plan.Summary.ReleaseProfiles.Update++
+		} else {
+			plan.Summary.ReleaseProfiles.Create++
+		}
+	}
+	if len(reclassifyRelIDs) > 0 {
+		plan.ApplyInput.ReclassifyReleaseIDs = sortedKeys(reclassifyRelIDs)
 	}
 
 	// Release contents.

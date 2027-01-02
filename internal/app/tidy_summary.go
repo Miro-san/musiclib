@@ -34,9 +34,17 @@ func RenderTidyPlanSummary(plan tidy.TidyPlan) string {
 
 	switch {
 	case plan.CollectionIntent.Claim:
-		fmt.Fprintf(&b, "入账意图: 显式认领新收藏（kind=%s；新建发行版默认为 pending_confirmation）\n", plan.CollectionIntent.Kind)
+		repNote := ""
+		if plan.CollectionIntent.Repertoire == "classical" {
+			repNote = "；repertoire=classical（gallery sync 将跳过流行建档）"
+		}
+		fmt.Fprintf(&b, "入账意图: 显式认领新收藏（kind=%s；新建发行版默认为 pending_confirmation%s）\n", plan.CollectionIntent.Kind, repNote)
 	case plan.CollectionIntent.AttachItemID != "":
-		fmt.Fprintf(&b, "入账意图: 挂接已有收藏件 %s（不新增收藏数量，严守 K2）\n", plan.CollectionIntent.AttachItemID)
+		repNote := ""
+		if plan.CollectionIntent.Repertoire == "classical" {
+			repNote = "；repertoire=classical"
+		}
+		fmt.Fprintf(&b, "入账意图: 挂接已有收藏件 %s（不新增收藏数量，严守 K2%s）\n", plan.CollectionIntent.AttachItemID, repNote)
 	default:
 		fmt.Fprintf(&b, "入账意图: 不创建收藏记录（默认遵守 K1；需入账请显式加 --claim 或 --attach-item）\n")
 	}

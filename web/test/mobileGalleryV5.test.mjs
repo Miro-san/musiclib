@@ -22,8 +22,10 @@ import {
   POP_NEUTRAL_PALETTE,
 } from "../src/mobile/palettes.ts";
 import {
+  formatCreditRole,
   formatPopArtistCardCount,
   formatPopArtistDetailSubtitle,
+  formatSearchHitSubtitle,
   resolveDisplayName,
   resolvePopArtistCoverUrl,
 } from "../src/mobile/artistFallback.ts";
@@ -287,4 +289,28 @@ test("real-data artist fallbacks handle empty display_name, unmarked studio, and
     resolvePopArtistCoverUrl({ artist_id: "art-none", hero_image_url: "", works: [] }, []),
     null
   );
+});
+
+test("formatSearchHitSubtitle and formatCreditRole localize English role and era tokens", () => {
+  assert.equal(formatSearchHitSubtitle({ group: "people", subtitle: "main" }), "主艺人");
+  assert.equal(
+    formatSearchHitSubtitle({ group: "people", subtitle: "conductor / main" }),
+    "指挥 / 主艺人"
+  );
+  assert.equal(
+    formatSearchHitSubtitle({ group: "people", subtitle: "composer · classical" }),
+    "作曲家 · 古典时期"
+  );
+  assert.equal(
+    formatSearchHitSubtitle({ group: "people", subtitle: "conductor / conductor · romantic" }),
+    "指挥 · 浪漫时期"
+  );
+  // Non-people groups pass through unchanged
+  assert.equal(
+    formatSearchHitSubtitle({ group: "albums", subtitle: "Herbert von Karajan · 2018" }),
+    "Herbert von Karajan · 2018"
+  );
+  assert.equal(formatCreditRole("producer"), "制作人");
+  assert.equal(formatCreditRole("arranger"), "编曲");
+  assert.equal(formatCreditRole("混音师"), "混音师");
 });

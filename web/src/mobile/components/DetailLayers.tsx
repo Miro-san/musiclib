@@ -17,6 +17,7 @@ import type {
 import { mobileApi } from "../api";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
 import {
+  formatCreditRole,
   formatPopArtistDetailSubtitle,
   resolveDisplayName,
   resolvePopArtistCoverUrl,
@@ -721,7 +722,7 @@ function PopAlbumDetailView({
                 </div>
                 {album.archive.credits.map((cr, idx) => (
                   <div key={idx} className="ml-kv-row">
-                    <span className="ml-kv-k">{cr.role}</span>
+                    <span className="ml-kv-k">{formatCreditRole(cr.role)}</span>
                     <span className="ml-kv-v">{cr.value}</span>
                   </div>
                 ))}
@@ -1017,19 +1018,25 @@ function PopArtistDetailView({
                 {galleryWritable && (
                   <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                     <input
+                      id="ml-wishlist-title"
+                      name="wish_title"
                       type="text"
                       className="ml-input"
                       value={wishTitle}
                       onChange={(e) => setWishTitle(e.target.value)}
                       placeholder="想收的专辑名"
+                      aria-label="想收的专辑名"
                       style={{ flex: 1 }}
                     />
                     <input
+                      id="ml-wishlist-year"
+                      name="wish_year"
                       type="text"
                       className="ml-input"
                       value={wishYear}
                       onChange={(e) => setWishYear(e.target.value)}
                       placeholder="年份"
+                      aria-label="发行年份"
                       style={{ width: 72 }}
                     />
                     <button
@@ -1397,9 +1404,12 @@ function ClassicalWorkDetailView({
           </div>
           <div className="ml-cmp-select-row">
             <select
+              id="ml-compare-rec-a"
+              name="compare_recording_a"
               className="ml-cmp-select"
               value={cmpRecA.recording_id}
               onChange={(e) => setCmpIdA(e.target.value)}
+              aria-label="对比录音版本 A"
             >
               {data.recordings.map((r) => (
                 <option key={r.recording_id} value={r.recording_id} disabled={r.recording_id === cmpRecB.recording_id}>
@@ -1408,9 +1418,12 @@ function ClassicalWorkDetailView({
               ))}
             </select>
             <select
+              id="ml-compare-rec-b"
+              name="compare_recording_b"
               className="ml-cmp-select"
               value={cmpRecB.recording_id}
               onChange={(e) => setCmpIdB(e.target.value)}
+              aria-label="对比录音版本 B"
             >
               {data.recordings.map((r) => (
                 <option key={r.recording_id} value={r.recording_id} disabled={r.recording_id === cmpRecA.recording_id}>

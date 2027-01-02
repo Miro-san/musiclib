@@ -20,7 +20,7 @@ import {
   resolveSearchHitTarget,
 } from "../navigation";
 import { getArtistInitialChar } from "./shared";
-import { resolveDisplayName } from "../artistFallback";
+import { formatSearchHitSubtitle, resolveDisplayName } from "../artistFallback";
 
 interface BottomDockProps {
   mode: DataSourceMode;
@@ -485,7 +485,7 @@ export function BottomOverlays({
                             </div>
                             {hit.subtitle && (
                               <div style={{ fontSize: 11, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {hit.subtitle}
+                                {formatSearchHitSubtitle(hit)}
                               </div>
                             )}
                           </div>
@@ -573,6 +573,8 @@ export function BottomOverlays({
           </svg>
           <input
             ref={searchInputRef}
+            id="ml-dock-search"
+            name="q"
             type="text"
             value={searchQuery}
             onFocus={() => setSearchFocused(true)}
@@ -663,6 +665,8 @@ export function BottomOverlays({
               <path d="M20 20l-3.5-3.5" />
             </svg>
             <input
+              id="ml-navi-filter"
+              name="navi_filter"
               type="text"
               value={naviFilter}
               onChange={(e) => {
@@ -670,6 +674,7 @@ export function BottomOverlays({
                 setNaviActiveLetter(null);
               }}
               placeholder={view === "classical" ? "筛选作品、作曲家或 #编号…" : "筛选艺人/专辑，或输入 #编号 直达…"}
+              aria-label="快速导览筛选"
               autoComplete="off"
             />
           </div>
@@ -698,6 +703,8 @@ export function BottomOverlays({
                 </span>
               </button>
               <input
+                id="ml-navi-scrub"
+                name="navi_index"
                 type="range"
                 className="ml-navi-range"
                 min={0}
@@ -945,6 +952,8 @@ export function BottomOverlays({
                 检索时请三选一：条码、艺人+标题，或厂牌+目录编号。
               </div>
               <input
+                id="ml-intake-barcode"
+                name="barcode"
                 type="text"
                 className="ml-input"
                 value={barcode}
@@ -953,9 +962,12 @@ export function BottomOverlays({
                   setMatchedCandidate(null);
                 }}
                 placeholder="条码 Barcode（单独检索）"
+                aria-label="条码 Barcode"
               />
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <input
+                  id="ml-intake-artist"
+                  name="artist"
                   type="text"
                   className="ml-input"
                   value={artist}
@@ -964,8 +976,11 @@ export function BottomOverlays({
                     setMatchedCandidate(null);
                   }}
                   placeholder="艺人 / 作曲家"
+                  aria-label="艺人或作曲家"
                 />
                 <input
+                  id="ml-intake-title"
+                  name="title"
                   type="text"
                   className="ml-input"
                   value={title}
@@ -974,10 +989,13 @@ export function BottomOverlays({
                     setMatchedCandidate(null);
                   }}
                   placeholder="专辑 / 作品标题"
+                  aria-label="专辑或作品标题"
                 />
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <input
+                  id="ml-intake-label"
+                  name="label"
                   type="text"
                   className="ml-input"
                   value={label}
@@ -986,8 +1004,11 @@ export function BottomOverlays({
                     setMatchedCandidate(null);
                   }}
                   placeholder="厂牌 Label"
+                  aria-label="厂牌 Label"
                 />
                 <input
+                  id="ml-intake-catno"
+                  name="catno"
                   type="text"
                   className="ml-input"
                   value={catno}
@@ -996,6 +1017,7 @@ export function BottomOverlays({
                     setMatchedCandidate(null);
                   }}
                   placeholder="目录编号 CatNo"
+                  aria-label="目录编号 CatNo"
                 />
               </div>
               <div style={{ display: "flex", gap: 8, paddingTop: 4 }}>
@@ -1022,11 +1044,14 @@ export function BottomOverlays({
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
               <textarea
+                id="ml-intake-ndjson"
+                name="intake_ndjson"
                 rows={5}
                 className="ml-input ml-mono"
                 value={ndjsonText}
                 onChange={(e) => setNdjsonText(e.target.value)}
                 placeholder="粘贴 intake_item/v1 单条 JSON 或多行 NDJSON…"
+                aria-label="导入 JSON 或 NDJSON"
               />
               <button
                 type="button"

@@ -213,13 +213,14 @@ type RecordCelebrationResult struct {
 // --- Read orchestration ---
 
 type popLibrarySnapshot struct {
-	albums         []PopAlbumDTO
-	albumsByArtist map[string][]PopAlbumDTO
-	worksByArtist  map[string][]storage.GalleryWorkRow
-	profiles       map[string]storage.GalleryArtistProfileRow
-	workCovers     map[string]storage.GalleryCoverRow
-	artists        map[string]storage.ArtistDisplayRow
-	wishlist       []storage.GalleryWishlistRow
+	albums               []PopAlbumDTO
+	albumsByArtist       map[string][]PopAlbumDTO
+	worksByArtist        map[string][]storage.GalleryWorkRow
+	classicalComposerIDs map[string]bool
+	profiles             map[string]storage.GalleryArtistProfileRow
+	workCovers           map[string]storage.GalleryCoverRow
+	artists              map[string]storage.ArtistDisplayRow
+	wishlist             []storage.GalleryWishlistRow
 }
 
 func (s *GalleryService) loadPopSnapshot(ctx context.Context, opts storage.PopGalleryBatchOptions) (*popLibrarySnapshot, error) {
@@ -247,10 +248,13 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context, opts storage.PopGa
 
 	worksByID := make(map[string]storage.GalleryWorkRow, len(gBatch.Works))
 	worksByArtist := make(map[string][]storage.GalleryWorkRow)
+	classicalComposerIDs := make(map[string]bool)
 	for _, w := range gBatch.Works {
 		worksByID[w.ID] = w
 		if w.Kind == string(gallery.WorkKindAlbum) && w.PrimaryArtistID != "" {
 			worksByArtist[w.PrimaryArtistID] = append(worksByArtist[w.PrimaryArtistID], w)
+		} else if w.Kind == string(gallery.WorkKindComposition) && w.PrimaryArtistID != "" {
+			classicalComposerIDs[w.PrimaryArtistID] = true
 		}
 	}
 
@@ -487,13 +491,14 @@ func (s *GalleryService) loadPopSnapshot(ctx context.Context, opts storage.PopGa
 	}
 
 	return &popLibrarySnapshot{
-		albums:         albums,
-		albumsByArtist: albumsByArtist,
-		worksByArtist:  worksByArtist,
-		profiles:       gBatch.ArtistProfiles,
-		workCovers:     workCovers,
-		artists:        batch.Artists,
-		wishlist:       gBatch.Wishlist,
+		albums:               albums,
+		albumsByArtist:       albumsByArtist,
+		worksByArtist:        worksByArtist,
+		classicalComposerIDs: classicalComposerIDs,
+		profiles:             gBatch.ArtistProfiles,
+		workCovers:           workCovers,
+		artists:              batch.Artists,
+		wishlist:             gBatch.Wishlist,
 	}, nil
 }
 
@@ -873,7 +878,15 @@ func (s *GalleryService) ListPopArtists(ctx context.Context) (PopArtistsResponse
 	for artistID := range snap.worksByArtist {
 		artistIDSet[artistID] = true
 	}
-	for artistID := range snap.profiles {
+	for artistID, prof := range snap.profiles {
+		hasPopProfileFields := prof.StudioTotalOverride != nil ||
+			prof.CelebratedStudioAt != "" ||
+			prof.CelebratedVinylAt != "" ||
+			prof.CelebratedLosslessAt != ""
+		isPureClassical := (prof.Era != "" || prof.BirthYear != nil || prof.DeathYear != nil || snap.classicalComposerIDs[artistID]) && !hasPopProfileFields
+		if isPureClassical {
+			continue
+		}
 		artistIDSet[artistID] = true
 	}
 

@@ -98,3 +98,87 @@ export function resolvePopArtistCoverUrl(
 
   return null;
 }
+
+const SEARCH_ROLE_LABELS: Record<string, string> = {
+  main: "主艺人",
+  featured: "客座艺人",
+  producer: "制作人",
+  composer: "作曲家",
+  conductor: "指挥",
+  orchestra: "管弦乐团",
+  ensemble: "室内乐团",
+  soloist: "独奏",
+  vocalist: "声乐",
+  chorus: "合唱团",
+  choir: "合唱团",
+  pianist: "钢琴",
+  violinist: "小提琴",
+  cellist: "大提琴",
+  baroque: "巴洛克",
+  classical: "古典时期",
+  romantic: "浪漫时期",
+  impressionist: "印象派",
+  modern: "现当代",
+  renaissance: "文艺复兴",
+  early: "早期音乐",
+  other: "其他",
+};
+
+const CREDIT_ROLE_LABELS: Record<string, string> = {
+  ...SEARCH_ROLE_LABELS,
+  arranger: "编曲",
+  lyricist: "作词",
+  engineer: "录音师",
+  recording: "录音",
+  mixing: "混音",
+  mastering: "母带",
+  vocals: "人声",
+  guitar: "吉他",
+  bass: "贝斯",
+  drums: "鼓",
+  piano: "钢琴",
+  strings: "弦乐",
+  artwork: "封面设计",
+  photography: "摄影",
+};
+
+export function formatSearchRoleToken(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return "";
+  return SEARCH_ROLE_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}
+
+export function formatSearchHitSubtitle(hit: {
+  group?: string;
+  subtitle?: string | null;
+}): string {
+  const raw = (hit.subtitle ?? "").trim();
+  if (!raw) return "";
+  if (hit.group !== "people") return raw;
+
+  const segments = raw
+    .split("·")
+    .map((seg) => seg.trim())
+    .filter(Boolean)
+    .map((seg) => {
+      const seen = new Set<string>();
+      const tokens = seg
+        .split("/")
+        .map((t) => formatSearchRoleToken(t))
+        .filter((t) => {
+          if (!t || seen.has(t)) return false;
+          seen.add(t);
+          return true;
+        });
+      return tokens.join(" / ");
+    })
+    .filter(Boolean);
+
+  return segments.join(" · ");
+}
+
+export function formatCreditRole(role: string): string {
+  const trimmed = role.trim();
+  if (!trimmed) return "";
+  return CREDIT_ROLE_LABELS[trimmed.toLowerCase()] ?? trimmed;
+}

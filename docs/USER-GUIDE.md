@@ -204,15 +204,37 @@ library/
 
 ## 5. 古典专辑说明与日常排障
 
-### 为什么古典专辑刚 `tidy` 完先出现在「流行馆」？
+### 古典专辑怎么进古典馆？
 
-目前 `tidy` v1 只实现了流行（`pop`）归档模板，`gallery sync --link-works` 也会把尚未标记为古典的发行版先归为流行专辑展示。像「一张碟装了两部交响曲（贝多芬第五 + 肖斯塔科维奇第十）」这种古典唱片，涉及**作曲家 → 作品 → 录音 → 载体版本**四层结构，现阶段需要通过 YAML 种子命令显式登记进古典馆：
+像「一张碟装了两部交响曲（贝多芬第五 + 肖斯塔科维奇第十）」这种古典唱片，涉及**作曲家 → 作品 → 录音 → 载体版本**四层结构，建议按下面两种场景走正式命令：
+
+1. **新收到的古典专辑**（从一开始就不进流行馆）：在 `tidy plan` 时加上 `--repertoire classical`（必须同时搭配 `--claim` 或 `--attach-item`）。`tidy apply` 落账后会自动把这张发行标成 `classical`，后续 `gallery sync --link-works` 会自动跳过流行建档，不会误进流行馆：
 
 ```zsh
-"$ML_BIN" classical seed --data-dir "$ML_DATA" --file my-classical.yaml
+"$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/我的古典专辑" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --repertoire classical --claim --kind digital --out /tmp/ml-plan.json
 ```
 
-先不加 `--apply` 做只读预览，确认无误再加上 `--apply` 写入（注意：如果同一张发行版已经被标成 `popular`，工具会拒绝静默改类，避免破坏双馆数据边界）。
+完成 `tidy apply` 和 `gallery sync --link-works` 后，如账本里还没有对应作曲家，先用官方命令补齐作曲家与中文显示名：
+
+```zsh
+"$ML_BIN" artist add --data-dir "$ML_DATA" --name "Ludwig van Beethoven" --json
+"$ML_BIN" artist display-name --data-dir "$ML_DATA" --artist <COMPOSER_ID> --value "贝多芬" --reason "简体中文展示名"
+```
+
+再写一份古典种子 YAML（放在仓库外），先不加 `--apply` 预览，确认无误后正式写入并重建搜索索引：
+
+```zsh
+"$ML_BIN" classical seed --data-dir "$ML_DATA" --file /tmp/my-classical.yaml
+"$ML_BIN" classical seed --data-dir "$ML_DATA" --file /tmp/my-classical.yaml --apply
+"$ML_BIN" gallery search-reindex --data-dir "$ML_DATA"
+```
+
+2. **历史已经误进流行馆的古典专辑**：默认情况下，`classical seed --apply` 会安全拦下任何已标记为 `pop` 的发行，防止手滑改类。确认无误后显式加上 `--confirm-reclassify`，它会在同一个数据库事务内把发行切到 `classical`、解除并清理旧的流行 `album` 挂接（避免双馆同时出现同一张碟），同时完好保留已有封面、曲目表、歌词、收藏记录和 B2 数字文件关联：
+
+```zsh
+"$ML_BIN" classical seed --data-dir "$ML_DATA" --file /tmp/my-classical.yaml --apply --confirm-reclassify
+"$ML_BIN" gallery search-reindex --data-dir "$ML_DATA"
+```
 
 ### 遇到问题去哪里看？
 

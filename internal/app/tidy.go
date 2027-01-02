@@ -23,9 +23,11 @@ import (
 	"github.com/Miro-san/musiclib/internal/adapters/tagger"
 	"github.com/Miro-san/musiclib/internal/branches/archive"
 	"github.com/Miro-san/musiclib/internal/branches/asset"
+	"github.com/Miro-san/musiclib/internal/branches/gallery"
 	"github.com/Miro-san/musiclib/internal/branches/tidy"
 	"github.com/Miro-san/musiclib/internal/core"
 	"github.com/Miro-san/musiclib/internal/hygiene"
+	"github.com/Miro-san/musiclib/internal/storage"
 )
 
 // RunTidy dispatches `musiclib tidy <plan|apply|resume>`.
@@ -153,7 +155,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	var dataDir, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
 	var year int
 	var yearUnknown, acceptLookup, doLookup, stripPrivacy, claim, asJSON, skipQuality bool
-	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, reason, decidedBy string
+	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, repertoire, reason, decidedBy string
 
 	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fs.StringVar(&dir, "dir", "", "source album or inbox directory (read-only)")
@@ -176,6 +178,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&claim, "claim", false, "explicitly create new CollectionItem on apply (K1)")
 	fs.StringVar(&kind, "kind", "", "collection item kind when --claim is set: physical|digital")
 	fs.StringVar(&attachItem, "attach-item", "", "attach cleaned digital copy to an existing collection_item ID (K2)")
+	fs.StringVar(&repertoire, "repertoire", "pop", "target gallery repertoire when claiming/attaching: pop|classical")
 	fs.StringVar(&reason, "reason", "", "optional audit reason for --claim")
 	fs.StringVar(&decidedBy, "decided-by", "owner", "decision actor recorded when --claim is set")
 	fs.StringVar(&outPath, "out", "", "optional path to write tidy_plan/v1 JSON")
@@ -218,6 +221,20 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	}
 	if orphanPolicy != "" && orphanPolicy != "booklet" && orphanPolicy != "skip" {
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--orphan-policy must be booklet or skip", "", ExitUsage)
+	}
+	repertoire = strings.ToLower(strings.TrimSpace(repertoire))
+	if repertoire == "" {
+		repertoire = string(gallery.RepertoirePop)
+	}
+	if repertoire != string(gallery.RepertoirePop) && repertoire != string(gallery.RepertoireClassical) {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--repertoire must be pop or classical", "", ExitUsage)
+	}
+	if repertoire == string(gallery.RepertoireClassical) && !claim && strings.TrimSpace(attachItem) == "" {
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", "--repertoire classical requires --claim or --attach-item", "", ExitUsage)
+	}
+	intentRepertoire := ""
+	if repertoire == string(gallery.RepertoireClassical) {
+		intentRepertoire = string(gallery.RepertoireClassical)
 	}
 
 	if st, err := os.Stat(archiveRoot); err != nil || !st.IsDir() {
@@ -366,6 +383,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 			Claim:        claim,
 			Kind:         kind,
 			AttachItemID: strings.TrimSpace(attachItem),
+			Repertoire:   intentRepertoire,
 			Reason:       strings.TrimSpace(reason),
 			DecidedBy:    strings.TrimSpace(decidedBy),
 		},
@@ -1174,7 +1192,7 @@ func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, al
 	ledger := NewLedgerService(db)
 	assetSvc := NewAssetService(db)
 
-	var itemID string
+	var itemID, releaseID string
 	switch {
 	case m.CollectionIntent.Claim:
 		var artistID string
@@ -1246,6 +1264,7 @@ func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, al
 			return err
 		}
 		itemID = itRes.Value.Item.ID
+		releaseID = relRes.Value.ID
 	case m.CollectionIntent.AttachItemID != "":
 		detail, err := ledger.GetItem(ctx, m.CollectionIntent.AttachItemID)
 		if err != nil {
@@ -1255,6 +1274,7 @@ func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, al
 			return core.ErrItemAlreadyRevoked
 		}
 		itemID = detail.Item.ID
+		releaseID = detail.Item.ReleaseID
 	default:
 		return nil
 	}
@@ -1305,7 +1325,16 @@ func applyTidyLedgerAndAsset(ctx context.Context, dbPath, requestHash string, al
 		Files:            files,
 		VerifyLogDetail:  map[string]any{"source": "tidy_apply", "request_hash": requestHash},
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if m.CollectionIntent.Repertoire == string(gallery.RepertoireClassical) && releaseID != "" {
+		gStore := storage.NewGalleryStore(db)
+		if _, rerr := gStore.SetReleaseRepertoire(ctx, releaseID, string(gallery.RepertoireClassical)); rerr != nil {
+			return rerr
+		}
+	}
+	return nil
 }
 
 func runTidyResume(args []string, stdout, stderr io.Writer) int {
