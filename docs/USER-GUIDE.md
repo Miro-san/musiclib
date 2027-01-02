@@ -188,15 +188,21 @@ library/
 | `H-011` | 已知垃圾标签（如平台下载声明、广告引流、空值占位） | 暂存副本自动清理并写入 manifest，核心版权标签与自定义标签受保护 |
 | `H-101` / `H-107` | **红灯**：音频损坏、假扩展名、解码失败、越界软链或重名冲突 | **必须停下排查源文件**，不能豁免 |
 | `H-103` | 缺关键元数据（专辑艺人、年份、曲名或曲目号） | 人工确认后传 `--album-artist "艺人名"`、`--year 2004`（实在查不到年份传 `--year-unknown`）、`--album "专辑名"` |
-| `H-105` | 整轨镜像（`APE/FLAC/WAV + CUE` 单一大文件） | **预期跳过**，暂留 `inbox/` 等后续 B5 无损拆轨再处理 |
-| `H-106` | 未知杂项文件（如 `foo_dr.txt`、`info.txt`）、孤立 `.lrc` 或嵌套子目录（如 `scans/`） | 若是资料想保留就加 `--orphan-policy booklet` 归入 `Booklet/`；不需要就加 `--orphan-policy skip`；遇到子目录先人工看里面是什么 |
+| `H-105` | 整轨镜像（`APE/FLAC/WAV + CUE` 单一大文件） | 默认预期拦截；需要无损分轨入库时显式传 `--split-cue`（在暂存区按 EAC/XLD 标准切为独立 `.flac`，第 1 轨保留前导间隙，强制执行总采样零误差与拼接 PCM 逐字节对齐校验） |
+| `H-106` | 未知杂项文件（如 `foo_dr.txt`、`info.txt`）、孤立 `.lrc` 或嵌套子目录（如 `scans/`） | 想保留就加 `--orphan-policy booklet`（同步递归归入 `Booklet/scans/...` 并核验 SHA-256，遇到软链直接阻断）；不需要就加 `--orphan-policy skip` |
 | `H-108` | 无损音质疑似异常（频谱一刀切、22kHz 以上无高频、伪 24-bit） | 仅提醒不阻断。模拟老录音重制（例如 1960 年代古典交响乐 24/96）高频自然偏少是正常的，确认可接受后在 `tidy plan` 加 `--allow-warn H-108`；若是明确 MP3 转假无损则建议重新找源 |
 | `H-109` | M4A/ALAC 里带 Apple 购买账号隐私原子（`apID` / `ownr` / `purd` / `xid `） | 不影响播放；如需从暂存副本去掉隐私原子，加 `--strip-privacy`（只报告原子名，绝不读取或打印你的账号内容） |
 
-例如，同时补专辑艺人、年份并把 `foo_dr.txt` 收进 `Booklet/`：
+例如，同时补专辑艺人、年份：
 
 ```zsh
 "$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/她说 概念自选集" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --album-artist "林俊杰" --year 2010 --claim --kind digital --out /tmp/ml-plan.json
+```
+
+整轨镜像（如 `FLAC/APE/WAV + CUE`）无损分轨并一并归档 `info.txt` 与 `scans/` 扫图（`tidy` 默认自动剥离 `(24/48)`、`[FLAC]`、`[Hi-Res]` 等纯规格尾巴，严格保留 `(Remastered)`、`(GZS-1133, 24k DCC Gold Disc)` 等版次标识；想覆盖专辑名请显式传 `--album`）：
+
+```zsh
+"$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/1986 Metallica - Master Of Puppets (1999, DCC Compact Classics, GZS-1133, USA)" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --split-cue --orphan-policy booklet --claim --kind digital --out /tmp/ml-metallica-plan.json
 ```
 
 如果 `inbox/` 里某张专辑已经成功 `COMPLETED` 入库，以后再扫它时会自动通过 `album_fingerprint`（音频文件相对路径、大小和 SHA-256 指纹）识别跳过，不会重复复制；如果文件夹里增删改了任意音频字节，指纹变化后才会重新提示处理。

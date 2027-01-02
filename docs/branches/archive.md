@@ -14,17 +14,25 @@
 | S5 登记收藏 | 批准后调用内核 `AddItem`（及必要的 `CreateArtist` / `CreateRelease`）；唯一精确同名音乐人自动复用 | ✅ 已由 `tidy apply --claim` / `--attach-item` 实现并合入 `main`（`#34` / `#35`） |
 | S6 安全复制 | 同卷暂存区清洗 + 五道 Verify 硬门槛 + 整张专辑 `renameat2`/`renamex_np` 原子不覆盖落位 + 双阶段 WAL 崩溃恢复 | ✅ 已由 `tidy` 实现并合入 `main`（`#34` / `#35` / `#38`） |
 | S7 副本写标签 | 只写暂存副本、白名单字段、`metaflac` / `AtomicParsley` / 纯 Go ID3v2 保留非白名单标签与自定义原子、回读零丢失校验 | ✅ 已由 `internal/adapters/tagger` + `tidy` 实现并合入 `main`（`#34` / `#35` / `#38`） |
+| B5 整轨无损分轨 | `--split-cue`（默认关闭，保留 `H-105` 安全拦截）；纯 Go 解析 CUE（UTF-8/BOM/UTF-16/CP1252）+ `ffmpeg` 整数采样切为独立 `.flac` + Track 1 前导间隙并入 + 拼接原始 PCM SHA-256 逐字节对齐校验 + `scans/` 递归归入 `Booklet/` + `CleanAlbumTitleSpecSuffix` | ✅ 本分支实现（`feat/b5-cue-split-and-album-title-clean`） |
 
 > 分工说明：旧 `musiclib plan` / `musiclib apply` 保持只读兼容性不变；面向 [FILE-STANDARD.md](../FILE-STANDARD.md) 的完整体检与写入闭环由 `musiclib doctor` 与 `musiclib tidy <plan|apply|resume>` 承接。
 
 ## 2. 用法（当前）
 
-```bash
-musiclib plan --dir <专辑目录> [--db <目录库>] [--archive-root <归档根>] \
-              [--template <模板>] [--choose-release <候选ID>] [--out <提案.json>] [--json]
-musiclib apply --plan <提案.json>                                  # dry-run
-musiclib apply --plan <提案.json> --approve --confirm-hash <hash>  # 审批验证（当前零写入）
+旧版只读提案与审批预览：
+
+```zsh
+musiclib plan --dir <专辑目录> [--db <目录库>] [--archive-root <归档根>] [--template <模板>] [--choose-release <候选ID>] [--out <提案.json>] [--json]
+musiclib apply --plan <提案.json>
+musiclib apply --plan <提案.json> --approve --confirm-hash <hash>
 musiclib apply --plan <提案.json> --reject | --cancel
+```
+
+整轨镜像无损分轨（B5，`--split-cue` 默认关闭；加 `--orphan-policy booklet` 一并安全归档 `scans/` 等非软链普通子目录文件）：
+
+```zsh
+musiclib tidy plan --data-dir <数据目录> --dir <整轨专辑目录> --archive-root <归档根> --staging-root <暂存根> --split-cue --orphan-policy booklet --claim --kind digital --out <提案.json>
 ```
 
 退出码：`0` 成功 / 生成提案 / dry-run / 拒绝 / 取消；`2` 用法或参数错误；`3` 不可应用或需重新确认；`4` 完整性、源文件或文件系统校验失败；`5` 运行时 / IO 错误。

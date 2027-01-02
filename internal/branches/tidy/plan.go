@@ -15,11 +15,26 @@ import (
 	"github.com/Miro-san/musiclib/internal/hygiene"
 )
 
+// CueSplitSource holds parsed CUE and resolved source image metadata prepared
+// by the CLI read-only scanner when --split-cue is enabled.
+type CueSplitSource struct {
+	CueRelPath    string
+	CueSHA256     string
+	Sheet         CUESheet
+	SourceFiles   []CueSourceAudio
+	ResolvedFiles map[string]CueSourceAudio // declared CUE FILE name -> resolved audio metadata
+	Slices        []CUETrackSlice
+	ParseError    string
+}
+
 // AlbumSource bundles the read-only doctor input and report for one album.
 type AlbumSource struct {
-	AbsDir string
-	Input  hygiene.AlbumInput
-	Report hygiene.AlbumReport
+	AbsDir         string
+	Input          hygiene.AlbumInput
+	Report         hygiene.AlbumReport
+	CueSplit       *CueSplitSource
+	SubdirFiles    []hygiene.EntryInput // populated when --orphan-policy booklet
+	SubdirSymlinks []string             // symlinks or unsafe paths discovered under subdirs
 }
 
 // BuildOptions supplies environment, overrides and ledger intent to BuildPlan.
@@ -221,6 +236,12 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 	})
 
 	// Gather album-level values and counts.
+	useCueSplit := ov.SplitCUE && src.CueSplit != nil
+	cueOK := useCueSplit && src.CueSplit.ParseError == "" && len(src.CueSplit.Slices) > 0
+	if useCueSplit && src.CueSplit.ParseError != "" {
+		ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] CUE 整轨解析失败: %s", hygiene.RuleSingleFileImage, src.CueSplit.ParseError))
+	}
+
 	artistSet := map[string]bool{}
 	albumArtist := ""
 	albumTitle := ""
@@ -229,6 +250,24 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 	discCounts := map[int]int{}
 	maxDisc := 1
 	maxClaimedDiscTotal := 0
+
+	if cueOK {
+		if v := strings.TrimSpace(src.CueSplit.Sheet.Performer); v != "" {
+			albumArtist = v
+		}
+		if v := strings.TrimSpace(src.CueSplit.Sheet.Title); v != "" {
+			albumTitle = v
+		}
+		if y := extractYear(src.CueSplit.Sheet.Date); y > 0 {
+			year = y
+		}
+		for _, sl := range src.CueSplit.Slices {
+			if v := strings.TrimSpace(sl.Performer); v != "" {
+				artistSet[v] = true
+			}
+		}
+		discCounts[1] = len(src.CueSplit.Slices)
+	}
 
 	for _, tr := range tracks {
 		if v := strings.TrimSpace(tr.Tags.Artist); v != "" {
@@ -246,21 +285,24 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		if tr.Compilation {
 			anyComp = true
 		}
-		d, dt := effectiveDisc(tr)
-		if d <= 0 {
-			d = 1
-		}
-		discCounts[d]++
-		if d > maxDisc {
-			maxDisc = d
-		}
-		if dt > maxClaimedDiscTotal {
-			maxClaimedDiscTotal = dt
+		if !cueOK {
+			d, dt := effectiveDisc(tr)
+			if d <= 0 {
+				d = 1
+			}
+			discCounts[d]++
+			if d > maxDisc {
+				maxDisc = d
+			}
+			if dt > maxClaimedDiscTotal {
+				maxClaimedDiscTotal = dt
+			}
 		}
 	}
 
 	// Explicit overrides & lookup adoption (K3/K5: only when user explicitly passes flags).
-	if strings.TrimSpace(ov.Album) != "" {
+	explicitAlbumOverride := strings.TrimSpace(ov.Album) != ""
+	if explicitAlbumOverride {
 		albumTitle = strings.TrimSpace(ov.Album)
 	}
 	if strings.TrimSpace(ov.AlbumArtist) != "" {
@@ -303,6 +345,14 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			albumTitle = "Unknown Album"
 		}
 	}
+	// Strip pure trailing audio-spec brackets (e.g. (24/48), [FLAC]) unless
+	// the owner explicitly supplied --album.
+	if !explicitAlbumOverride {
+		if cleaned := hygiene.CleanAlbumTitleSpecSuffix(albumTitle); cleaned != "" && cleaned != albumTitle {
+			ap.RawAlbumTitle = albumTitle
+			albumTitle = cleaned
+		}
+	}
 	yearUnknown := false
 	if year == 0 && ov.YearUnknown {
 		yearUnknown = true
@@ -326,6 +376,11 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 
 	// Check doctor findings for blockers and unresolved warnings.
 	orphanPolicy := strings.ToLower(strings.TrimSpace(ov.OrphanPolicy))
+	if orphanPolicy == "booklet" && len(src.SubdirSymlinks) > 0 {
+		for _, sym := range src.SubdirSymlinks {
+			ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 子目录包含符号链接或越界路径（安全阻断，不跟随）: %s", hygiene.RuleUnsafeOrCollide, sym))
+		}
+	}
 	approvedSet := map[string]bool{}
 	for _, f := range src.Report.Findings {
 		if f.Severity == hygiene.SeverityError {
@@ -336,6 +391,12 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 			continue
 		}
 		// Check whether an explicit override resolved this warning.
+		if cueOK && f.RuleID == hygiene.RuleSingleFileImage {
+			continue
+		}
+		if cueOK && f.RuleID == hygiene.RuleMissingMetadata && (albumArtistConfirmed && albumTitle != "" && (year > 0 || yearUnknown)) {
+			continue
+		}
 		if f.RuleID == hygiene.RuleMissingMetadata && isAlbumMissingMetadataResolved(f, albumArtistConfirmed, year, yearUnknown) {
 			continue
 		}
@@ -394,160 +455,249 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 	// Build TrackPlan entries and detect target path collisions.
 	targetTrackSeen := map[string]string{}
 	trackStemBySrc := map[string]string{} // lowercase src stem -> sanitized target relpath (without ext)
-	for _, tr := range tracks {
-		d, dt := effectiveDisc(tr)
-		if d <= 0 {
-			d = 1
+	if cueOK {
+		ap.CueSplit = &CueSplitPlan{
+			CueRelPath:          src.CueSplit.CueRelPath,
+			CueSHA256:           src.CueSplit.CueSHA256,
+			SourceFiles:         src.CueSplit.SourceFiles,
+			IncludeTrack1Pregap: true,
 		}
-		tn, tt := effectiveTrack(tr)
-		title := strings.TrimSpace(tr.Tags.Title)
-		if title == "" {
-			title = stemOnly(tr.FileName)
-		}
-		artist := strings.TrimSpace(tr.Tags.Artist)
-		if artist == "" {
-			artist = albumArtist
-		}
-
-		// File naming template (FILE-STANDARD.md §1.1).
-		var rawBase string
-		if isCompilation {
-			if tn > 0 {
-				rawBase = fmt.Sprintf("%02d - %s - %s%s", tn, artist, title, tr.Ext)
+		for _, sl := range src.CueSplit.Slices {
+			resolved, ok := src.CueSplit.ResolvedFiles[sl.FileName]
+			if !ok {
+				ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 未找到 CUE 指向的音频文件: %s", hygiene.RuleSingleFileImage, sl.FileName))
+				continue
+			}
+			title := strings.TrimSpace(sl.Title)
+			if title == "" {
+				title = fmt.Sprintf("Track %02d", sl.TrackNumber)
+			}
+			artist := strings.TrimSpace(sl.Performer)
+			if artist == "" {
+				artist = albumArtist
+			}
+			var rawBase string
+			if isCompilation {
+				rawBase = fmt.Sprintf("%02d - %s - %s.flac", sl.TrackNumber, artist, title)
 			} else {
-				rawBase = fmt.Sprintf("%s - %s%s", artist, title, tr.Ext)
+				rawBase = fmt.Sprintf("%02d - %s.flac", sl.TrackNumber, title)
 			}
-		} else {
-			if tn > 0 {
-				rawBase = fmt.Sprintf("%02d - %s%s", tn, title, tr.Ext)
+			nfcBase := localfs.NormalizeNFC(rawBase)
+			sanBase, _, _ := archive.SanitizeFileName(nfcBase, cfg.MaxSegmentBytes)
+			sanBase = localfs.NormalizeNFC(sanBase)
+
+			canon := strings.ToLower(sanBase)
+			if prev, dup := targetTrackSeen[canon]; dup {
+				ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 目标路径冲突: %s 与 %s -> %s", hygiene.RuleUnsafeOrCollide, prev, title, sanBase))
+			}
+			targetTrackSeen[canon] = title
+
+			tVal := title
+			aVal := artist
+			aaVal := albumArtist
+			albVal := albumTitle
+			tnVal := sl.TrackNumber
+			ttVal := sl.TrackTotal
+			dnVal := 1
+			dtVal := 1
+			patch := TagChanges{
+				Title:       &tVal,
+				Artist:      &aVal,
+				AlbumArtist: &aaVal,
+				Album:       &albVal,
+				TrackNumber: &tnVal,
+				TrackTotal:  &ttVal,
+				DiscNumber:  &dnVal,
+				DiscTotal:   &dtVal,
+			}
+			diffs := []string{
+				fmt.Sprintf("CUE 分轨 [%d..%d)", sl.StartSample, sl.EndSample),
+				fmt.Sprintf("TITLE: %s", title),
+				fmt.Sprintf("TRACK: %d/%d", tnVal, ttVal),
+			}
+			if year > 0 {
+				yStr := strconv.Itoa(year)
+				patch.Date = &yStr
+				diffs = append(diffs, fmt.Sprintf("DATE: %s", yStr))
+			}
+			if isCompilation {
+				b := true
+				patch.Compilation = &b
+			}
+			embedExternal := !ov.NoEmbedCover && ap.Cover.Action == "copy_best"
+			ap.Tracks = append(ap.Tracks, TrackPlan{
+				SourceFileName:     path.Base(resolved.RelPath),
+				SourceRelPath:      resolved.RelPath,
+				SourceSizeBytes:    resolved.SizeBytes,
+				SourceSHA256:       resolved.SHA256,
+				TargetRelPath:      sanBase,
+				TargetFullRelPath:  ap.TargetAlbumRelDir + "/" + sanBase,
+				DiscNumber:         1,
+				TrackNumber:        sl.TrackNumber,
+				TrackTitle:         title,
+				TagPatch:           patch,
+				EmbedExternalCover: embedExternal,
+				StartSample:        sl.StartSample,
+				EndSample:          sl.EndSample,
+				TagDiff:            diffs,
+			})
+		}
+	} else {
+		for _, tr := range tracks {
+			d, dt := effectiveDisc(tr)
+			if d <= 0 {
+				d = 1
+			}
+			tn, tt := effectiveTrack(tr)
+			title := strings.TrimSpace(tr.Tags.Title)
+			if title == "" {
+				title = stemOnly(tr.FileName)
+			}
+			artist := strings.TrimSpace(tr.Tags.Artist)
+			if artist == "" {
+				artist = albumArtist
+			}
+
+			// File naming template (FILE-STANDARD.md §1.1).
+			var rawBase string
+			if isCompilation {
+				if tn > 0 {
+					rawBase = fmt.Sprintf("%02d - %s - %s%s", tn, artist, title, tr.Ext)
+				} else {
+					rawBase = fmt.Sprintf("%s - %s%s", artist, title, tr.Ext)
+				}
 			} else {
-				rawBase = title + tr.Ext
-			}
-		}
-		nfcBase := localfs.NormalizeNFC(rawBase)
-		sanBase, _, _ := archive.SanitizeFileName(nfcBase, cfg.MaxSegmentBytes)
-		sanBase = localfs.NormalizeNFC(sanBase)
-
-		relInAlbum := sanBase
-		if ap.IsMultiDisc {
-			relInAlbum = fmt.Sprintf("Disc %02d/%s", d, sanBase)
-		}
-		canon := strings.ToLower(relInAlbum)
-		if prev, dup := targetTrackSeen[canon]; dup {
-			ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 目标路径冲突: %s 与 %s -> %s", hygiene.RuleUnsafeOrCollide, prev, tr.FileName, relInAlbum))
-		}
-		targetTrackSeen[canon] = tr.FileName
-
-		relStem := strings.TrimSuffix(relInAlbum, path.Ext(relInAlbum))
-		trackStemBySrc[strings.ToLower(stemOnly(tr.FileName))] = relStem
-		if tr.RelPath != "" {
-			trackStemBySrc[strings.ToLower(stemOnly(tr.RelPath))] = relStem
-		}
-
-		// Build minimal whitelisted TagChanges patch (never blank existing values).
-		var patch TagChanges
-		var diffs []string
-		if strings.TrimSpace(tr.Tags.AlbumArtist) == "" && albumArtist != "" {
-			v := albumArtist
-			patch.AlbumArtist = &v
-			diffs = append(diffs, fmt.Sprintf("ALBUMARTIST: (空) -> %s", v))
-		} else if strings.TrimSpace(ov.AlbumArtist) != "" && strings.TrimSpace(tr.Tags.AlbumArtist) != albumArtist {
-			v := albumArtist
-			patch.AlbumArtist = &v
-			diffs = append(diffs, fmt.Sprintf("ALBUMARTIST: %s -> %s", tr.Tags.AlbumArtist, v))
-		}
-		if strings.TrimSpace(ov.Album) != "" && strings.TrimSpace(tr.Tags.Album) != albumTitle {
-			v := albumTitle
-			patch.Album = &v
-			diffs = append(diffs, fmt.Sprintf("ALBUM: %s -> %s", tr.Tags.Album, v))
-		}
-		if extractYear(tr.Tags.Date) == 0 && year > 0 {
-			v := strconv.Itoa(year)
-			patch.Date = &v
-			diffs = append(diffs, fmt.Sprintf("DATE: (空) -> %s", v))
-		} else if ov.Year > 0 && extractYear(tr.Tags.Date) != ov.Year {
-			v := strconv.Itoa(ov.Year)
-			patch.Date = &v
-			diffs = append(diffs, fmt.Sprintf("DATE: %s -> %s", tr.Tags.Date, v))
-		}
-		if tt == 0 && discTotals[d] > 0 {
-			tot := discTotals[d]
-			patch.TrackTotal = &tot
-			if tn > 0 {
-				n := tn
-				patch.TrackNumber = &n
-			}
-			diffs = append(diffs, fmt.Sprintf("TRACKTOTAL: (空) -> %d", tot))
-		}
-		hasDisc := tr.HasRawDisc || strings.TrimSpace(tr.Tags.Disc) != ""
-		if dt == 0 && discSeqOK && (ap.IsMultiDisc || maxClaimedDiscTotal > 0 || hasDisc) {
-			mt := maxDisc
-			patch.DiscTotal = &mt
-			dn := d
-			patch.DiscNumber = &dn
-			diffs = append(diffs, fmt.Sprintf("DISCTOTAL: (空) -> %d", mt))
-		}
-		if isCompilation && strings.EqualFold(albumArtist, "Various Artists") && !tr.Compilation {
-			b := true
-			patch.Compilation = &b
-			diffs = append(diffs, "COMPILATION: 0 -> 1")
-		}
-		// H-011: deterministic Tier-2 metadata junk cleanup.
-		if jms := hygiene.ClassifyJunkTags(tr.RawTags); len(jms) > 0 {
-			seen := map[string]bool{}
-			for _, jm := range jms {
-				lk := strings.ToLower(strings.TrimSpace(jm.RawKey))
-				if lk == "" || seen[lk] {
-					continue
+				if tn > 0 {
+					rawBase = fmt.Sprintf("%02d - %s%s", tn, title, tr.Ext)
+				} else {
+					rawBase = title + tr.Ext
 				}
-				seen[lk] = true
-				patch.DeleteKeys = append(patch.DeleteKeys, jm.RawKey)
 			}
-			sort.Strings(patch.DeleteKeys)
-			diffs = append(diffs, "清理垃圾标签: "+strings.Join(patch.DeleteKeys, ", "))
-		}
-		// H-109: opt-in MP4 buyer-PII atom removal (names only).
-		if ov.StripPrivacy && len(tr.PrivacyAtoms) > 0 {
-			seen := map[string]bool{}
-			for _, atom := range tr.PrivacyAtoms {
-				if atom == "" || seen[atom] {
-					continue
-				}
-				seen[atom] = true
-				patch.DeletePrivacyAtoms = append(patch.DeletePrivacyAtoms, atom)
-			}
-			sort.Strings(patch.DeletePrivacyAtoms)
-			diffs = append(diffs, "清理隐私原子: "+strings.Join(patch.DeletePrivacyAtoms, ", "))
-		}
+			nfcBase := localfs.NormalizeNFC(rawBase)
+			sanBase, _, _ := archive.SanitizeFileName(nfcBase, cfg.MaxSegmentBytes)
+			sanBase = localfs.NormalizeNFC(sanBase)
 
-		resizeEmbed := false
-		embedExternal := false
-		if len(tr.EmbeddedCovers) > 0 {
-			c := tr.EmbeddedCovers[0] // doctor projects the selected display cover
-			resizeEmbed = max(c.Width, c.Height) > cfg.MaxEmbeddedCoverPx || c.Progressive
-		} else if !ov.NoEmbedCover && ap.Cover.Action == "copy_best" {
-			switch strings.ToLower(path.Ext(tr.FileName)) {
-			case ".flac", ".m4a", ".mp4", ".alac", ".mp3":
-				embedExternal = true
+			relInAlbum := sanBase
+			if ap.IsMultiDisc {
+				relInAlbum = fmt.Sprintf("Disc %02d/%s", d, sanBase)
 			}
+			canon := strings.ToLower(relInAlbum)
+			if prev, dup := targetTrackSeen[canon]; dup {
+				ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 目标路径冲突: %s 与 %s -> %s", hygiene.RuleUnsafeOrCollide, prev, tr.FileName, relInAlbum))
+			}
+			targetTrackSeen[canon] = tr.FileName
+
+			relStem := strings.TrimSuffix(relInAlbum, path.Ext(relInAlbum))
+			trackStemBySrc[strings.ToLower(stemOnly(tr.FileName))] = relStem
+			if tr.RelPath != "" {
+				trackStemBySrc[strings.ToLower(stemOnly(tr.RelPath))] = relStem
+			}
+
+			// Build minimal whitelisted TagChanges patch (never blank existing values).
+			var patch TagChanges
+			var diffs []string
+			if strings.TrimSpace(tr.Tags.AlbumArtist) == "" && albumArtist != "" {
+				v := albumArtist
+				patch.AlbumArtist = &v
+				diffs = append(diffs, fmt.Sprintf("ALBUMARTIST: (空) -> %s", v))
+			} else if strings.TrimSpace(ov.AlbumArtist) != "" && strings.TrimSpace(tr.Tags.AlbumArtist) != albumArtist {
+				v := albumArtist
+				patch.AlbumArtist = &v
+				diffs = append(diffs, fmt.Sprintf("ALBUMARTIST: %s -> %s", tr.Tags.AlbumArtist, v))
+			}
+			if (strings.TrimSpace(ov.Album) != "" || ap.RawAlbumTitle != "") && strings.TrimSpace(tr.Tags.Album) != albumTitle {
+				v := albumTitle
+				patch.Album = &v
+				diffs = append(diffs, fmt.Sprintf("ALBUM: %s -> %s", tr.Tags.Album, v))
+			}
+			if extractYear(tr.Tags.Date) == 0 && year > 0 {
+				v := strconv.Itoa(year)
+				patch.Date = &v
+				diffs = append(diffs, fmt.Sprintf("DATE: (空) -> %s", v))
+			} else if ov.Year > 0 && extractYear(tr.Tags.Date) != ov.Year {
+				v := strconv.Itoa(ov.Year)
+				patch.Date = &v
+				diffs = append(diffs, fmt.Sprintf("DATE: %s -> %s", tr.Tags.Date, v))
+			}
+			if tt == 0 && discTotals[d] > 0 {
+				tot := discTotals[d]
+				patch.TrackTotal = &tot
+				if tn > 0 {
+					n := tn
+					patch.TrackNumber = &n
+				}
+				diffs = append(diffs, fmt.Sprintf("TRACKTOTAL: (空) -> %d", tot))
+			}
+			hasDisc := tr.HasRawDisc || strings.TrimSpace(tr.Tags.Disc) != ""
+			if dt == 0 && discSeqOK && (ap.IsMultiDisc || maxClaimedDiscTotal > 0 || hasDisc) {
+				mt := maxDisc
+				patch.DiscTotal = &mt
+				dn := d
+				patch.DiscNumber = &dn
+				diffs = append(diffs, fmt.Sprintf("DISCTOTAL: (空) -> %d", mt))
+			}
+			if isCompilation && strings.EqualFold(albumArtist, "Various Artists") && !tr.Compilation {
+				b := true
+				patch.Compilation = &b
+				diffs = append(diffs, "COMPILATION: 0 -> 1")
+			}
+			// H-011: deterministic Tier-2 metadata junk cleanup.
+			if jms := hygiene.ClassifyJunkTags(tr.RawTags); len(jms) > 0 {
+				seen := map[string]bool{}
+				for _, jm := range jms {
+					lk := strings.ToLower(strings.TrimSpace(jm.RawKey))
+					if lk == "" || seen[lk] {
+						continue
+					}
+					seen[lk] = true
+					patch.DeleteKeys = append(patch.DeleteKeys, jm.RawKey)
+				}
+				sort.Strings(patch.DeleteKeys)
+				diffs = append(diffs, "清理垃圾标签: "+strings.Join(patch.DeleteKeys, ", "))
+			}
+			// H-109: opt-in MP4 buyer-PII atom removal (names only).
+			if ov.StripPrivacy && len(tr.PrivacyAtoms) > 0 {
+				seen := map[string]bool{}
+				for _, atom := range tr.PrivacyAtoms {
+					if atom == "" || seen[atom] {
+						continue
+					}
+					seen[atom] = true
+					patch.DeletePrivacyAtoms = append(patch.DeletePrivacyAtoms, atom)
+				}
+				sort.Strings(patch.DeletePrivacyAtoms)
+				diffs = append(diffs, "清理隐私原子: "+strings.Join(patch.DeletePrivacyAtoms, ", "))
+			}
+
+			resizeEmbed := false
+			embedExternal := false
+			if len(tr.EmbeddedCovers) > 0 {
+				c := tr.EmbeddedCovers[0] // doctor projects the selected display cover
+				resizeEmbed = max(c.Width, c.Height) > cfg.MaxEmbeddedCoverPx || c.Progressive
+			} else if !ov.NoEmbedCover && ap.Cover.Action == "copy_best" {
+				switch strings.ToLower(path.Ext(tr.FileName)) {
+				case ".flac", ".m4a", ".mp4", ".alac", ".mp3":
+					embedExternal = true
+				}
+			}
+			ap.Tracks = append(ap.Tracks, TrackPlan{
+				SourceFileName:      tr.FileName,
+				SourceRelPath:       firstNonEmpty(tr.RelPath, tr.FileName),
+				SourceSizeBytes:     tr.SizeBytes,
+				SourceSHA256:        tr.SHA256,
+				SourceStreamInfoMD5: tr.StreamInfoMD5,
+				TargetRelPath:       relInAlbum,
+				TargetFullRelPath:   ap.TargetAlbumRelDir + "/" + relInAlbum,
+				DiscNumber:          d,
+				TrackNumber:         tn,
+				TrackTitle:          title,
+				TagPatch:            patch,
+				StripFLACTrailing:   tr.FLACTrailingData != "" || tr.FLACLeadingTag != "",
+				ResizeEmbedCover:    resizeEmbed,
+				EmbedExternalCover:  embedExternal,
+				TagDiff:             diffs,
+			})
 		}
-		ap.Tracks = append(ap.Tracks, TrackPlan{
-			SourceFileName:      tr.FileName,
-			SourceRelPath:       firstNonEmpty(tr.RelPath, tr.FileName),
-			SourceSizeBytes:     tr.SizeBytes,
-			SourceSHA256:        tr.SHA256,
-			SourceStreamInfoMD5: tr.StreamInfoMD5,
-			TargetRelPath:       relInAlbum,
-			TargetFullRelPath:   ap.TargetAlbumRelDir + "/" + relInAlbum,
-			DiscNumber:          d,
-			TrackNumber:         tn,
-			TrackTitle:          title,
-			TagPatch:            patch,
-			StripFLACTrailing:   tr.FLACTrailingData != "" || tr.FLACLeadingTag != "",
-			ResizeEmbedCover:    resizeEmbed,
-			EmbedExternalCover:  embedExternal,
-			TagDiff:             diffs,
-		})
 	}
 
 	// Sidecars plan (H-001 / H-008 / H-009 / orphan policy).
@@ -642,6 +792,32 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		}
 	}
 
+	if orphanPolicy == "booklet" && len(src.SubdirFiles) > 0 {
+		subs := append([]hygiene.EntryInput(nil), src.SubdirFiles...)
+		sort.SliceStable(subs, func(i, j int) bool {
+			return strings.ToLower(subs[i].RelPath) < strings.ToLower(subs[j].RelPath)
+		})
+		for _, sf := range subs {
+			if hygiene.IsSystemJunk(sf.FileName) || sf.IsSymlink || sf.IsDir {
+				continue
+			}
+			sanRel, ok := sanitizeRelativeBookletPath(sf.RelPath, cfg.MaxSegmentBytes)
+			if !ok {
+				ap.Blockers = append(ap.Blockers, fmt.Sprintf("[%s] 子目录附件路径不安全: %s", hygiene.RuleUnsafeOrCollide, sf.RelPath))
+				continue
+			}
+			ap.Sidecars = append(ap.Sidecars, SidecarPlan{
+				SourceFileName:  sf.FileName,
+				SourceRelPath:   sf.RelPath,
+				SourceSizeBytes: sf.SizeBytes,
+				SourceSHA256:    sf.SHA256,
+				Action:          "booklet",
+				TargetRelPath:   "Booklet/" + sanRel,
+				Reason:          "subdir_booklet_override",
+			})
+		}
+	}
+
 	switch {
 	case len(ap.Blockers) > 0:
 		ap.Status = AlbumStatusBlocked
@@ -651,6 +827,33 @@ func buildAlbumPlan(idx int, src AlbumSource, cfg hygiene.Config, opts BuildOpti
 		ap.Status = AlbumStatusReady
 	}
 	return ap
+}
+
+func sanitizeRelativeBookletPath(rel string, maxSegBytes int) (string, bool) {
+	slash := strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/")
+	if slash == "" || strings.HasPrefix(slash, "/") {
+		return "", false
+	}
+	parts := strings.Split(slash, "/")
+	out := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			return "", false
+		}
+		san, _, _ := archive.SanitizeFileName(localfs.NormalizeNFC(seg), maxSegBytes)
+		san = localfs.NormalizeNFC(san)
+		if san == "" || san == "." || san == ".." {
+			return "", false
+		}
+		out = append(out, san)
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	return strings.Join(out, "/"), true
 }
 
 func isAlbumMissingMetadataResolved(f hygiene.Finding, albumArtistConfirmed bool, year int, yearUnknown bool) bool {

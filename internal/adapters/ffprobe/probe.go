@@ -92,6 +92,7 @@ type AudioStreamInfo struct {
 	Channels        int
 	BitsPerSample   int
 	DurationSeconds float64
+	DurationSamples int64
 }
 
 // ProbeAudioStream inspects the first audio stream read-only to retrieve codec,
@@ -109,7 +110,7 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 		"-v", "error",
 		"-select_streams", "a:0",
 		"-print_format", "json",
-		"-show_entries", "stream=codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample:format=duration",
+		"-show_entries", "stream=codec_name,sample_rate,channels,bits_per_raw_sample,bits_per_sample,duration_ts,time_base:format=duration",
 		arg,
 	)
 	var stdout bytes.Buffer
@@ -134,6 +135,8 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 			Channels         int    `json:"channels"`
 			BitsPerRawSample string `json:"bits_per_raw_sample"`
 			BitsPerSample    int    `json:"bits_per_sample"`
+			DurationTS       int64  `json:"duration_ts"`
+			TimeBase         string `json:"time_base"`
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
@@ -158,6 +161,9 @@ func (p *Prober) ProbeAudioStream(ctx context.Context, path string) (AudioStream
 			info.BitsPerSample = rawBps
 		} else if s.BitsPerSample > 0 {
 			info.BitsPerSample = s.BitsPerSample
+		}
+		if s.DurationTS > 0 && info.SampleRate > 0 && strings.TrimSpace(s.TimeBase) == fmt.Sprintf("1/%d", info.SampleRate) {
+			info.DurationSamples = s.DurationTS
 		}
 	}
 	if d := strings.TrimSpace(out.Format.Duration); d != "" {

@@ -34,6 +34,7 @@ type DecisionOverrides struct {
 	AcceptLookup bool     `json:"accept_lookup,omitempty"`
 	StripPrivacy bool     `json:"strip_privacy,omitempty"`
 	NoEmbedCover bool     `json:"no_embed_cover,omitempty"`
+	SplitCUE     bool     `json:"split_cue,omitempty"`
 	OrphanPolicy string   `json:"orphan_policy,omitempty"` // "" | "booklet" | "skip"
 	AllowWarn    []string `json:"allow_warn,omitempty"`    // e.g. ["H-108"]
 }
@@ -97,6 +98,8 @@ type TrackPlan struct {
 	StripFLACTrailing   bool       `json:"strip_flac_trailing,omitempty"`
 	ResizeEmbedCover    bool       `json:"resize_embed_cover,omitempty"`
 	EmbedExternalCover  bool       `json:"embed_external_cover,omitempty"`
+	StartSample         int64      `json:"start_sample,omitempty"`
+	EndSample           int64      `json:"end_sample,omitempty"`
 	TagDiff             []string   `json:"tag_diff,omitempty"`
 }
 
@@ -123,6 +126,26 @@ type SidecarPlan struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+// CueSourceAudio records one whole-disc image file bound to a CUE split plan.
+type CueSourceAudio struct {
+	RelPath       string `json:"rel_path"`
+	SizeBytes     int64  `json:"size_bytes"`
+	SHA256        string `json:"sha256"`
+	SampleRate    int    `json:"sample_rate"`
+	Channels      int    `json:"channels"`
+	BitsPerSample int    `json:"bits_per_sample"`
+	TotalSamples  int64  `json:"total_samples"`
+}
+
+// CueSplitPlan binds the approved CUE sheet and source image metadata into
+// tidy_plan/v1 and request_hash.
+type CueSplitPlan struct {
+	CueRelPath          string           `json:"cue_rel_path"`
+	CueSHA256           string           `json:"cue_sha256"`
+	SourceFiles         []CueSourceAudio `json:"source_files"`
+	IncludeTrack1Pregap bool             `json:"include_track1_pregap"`
+}
+
 // AlbumPlan is the deterministic cleanup plan for one album directory.
 type AlbumPlan struct {
 	Index             int           `json:"index"`
@@ -134,12 +157,14 @@ type AlbumPlan struct {
 	Profile           string        `json:"profile"`
 	AlbumArtist       string        `json:"album_artist"`
 	AlbumTitle        string        `json:"album_title"`
+	RawAlbumTitle     string        `json:"raw_album_title,omitempty"`
 	Year              int           `json:"year,omitempty"`
 	YearUnknown       bool          `json:"year_unknown,omitempty"`
 	IsCompilation     bool          `json:"is_compilation,omitempty"`
 	IsMultiDisc       bool          `json:"is_multi_disc,omitempty"`
 	TargetAlbumRelDir string        `json:"target_album_rel_dir"`
 	RegisterOnly      bool          `json:"register_only,omitempty"`
+	CueSplit          *CueSplitPlan `json:"cue_split,omitempty"`
 	Blockers          []string      `json:"blockers,omitempty"`
 	PendingDecisions  []string      `json:"pending_decisions,omitempty"`
 	ApprovedWarnings  []string      `json:"approved_warnings,omitempty"`

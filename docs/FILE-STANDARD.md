@@ -55,6 +55,9 @@
 - **缺失外置封面提取（`H-005`）**：若无外置封面但音频含内嵌封面，自动提取为 `cover.jpg`。
 - **内嵌封面规格（`H-006`）**：默认上限 `800px`、Baseline JPEG；`200 KB` 上限与 `yuvj420p` 强制转换待数播实测后决定。
 - **裸轨自动嵌入外置封面（`--embed-cover`，默认开启）**：当目录存在外置封面（`copy_best`）且音轨（FLAC / MP4(ALAC/AAC) / MP3）本身**不含**内嵌封面时，`tidy` 默认将规范化后的 Baseline JPEG（`≤ 800px`）自动嵌入暂存副本，并可显式传 `--embed-cover=false` 关闭；原音轨已有内嵌封面时绝不覆盖（仅按 `H-006` 缩图）；每次嵌入必经 `before.Verify` 与压缩音频字节级哈希零损校验。
+- **整轨镜像无损分轨（`--split-cue`，B5，默认关闭）**：未传 `--split-cue` 时保持原有 `H-105` 安全拦截；显式传入 `--split-cue` 时在暂存区按 EAC/XLD 标准将整轨 FLAC/APE/WAV + `.cue` 无损切分为独立 `.flac`（Track 1 保留前导间隙，从采样 `0` 切到第 2 轨 `INDEX 01`），强制执行总采样数零误差 + 拼接原始 PCM SHA-256 与源整轨 100% 逐字节对齐校验 + `flac -t`；原 `.cue`/`.log` 收入 `Booklet/`，`inbox/` 始终只读。
+- **伴随子目录归档（`--orphan-policy booklet`）**：显式传入 `--orphan-policy booklet` 时，非符号链接普通子目录（如 `scans/*.jpg`）的常规文件递归安全归入 `Booklet/<子目录>/` 并纳入审批 SHA-256 与 manifest 绑定（遇到任何符号链接或越界路径直接 `H-107` 阻断）；未传或 `skip` 时维持原行为。
+- **专辑名规格尾巴清洗（`CleanAlbumTitleSpecSuffix`）**：未显式传 `--album` 时，仅剥离尾部**全部 token 均为明确音频规格词**的括号（如 `(24/48)`、`(24_48)`、`(24-96)`、`[24bit-96kHz]`、`[FLAC]`、`[ALAC]`、`[WAV]`、`[Hi-Res]`、`[DSD64]`、`[MQA]`）；严格保护 `(Deluxe)`、`(Remastered)`、`(Reimagined)`、`(Live)`、`(Acoustic)`、`(Bonus Track Version)`、`(20th Anniversary)`、`- Single`、年份括号与 `(GZS-1133, 24k DCC Gold Disc)` 等版次标识；显式 `--album` 始终优先。
 - **`yuvj444p` 提示（`H-007`）**：仅输出 `info` 提示，不标红、不阻断。
 - **按容器区分总数标签**：FLAC 用 `TRACKNUMBER`/`TRACKTOTAL`、`DISCNUMBER`/`DISCTOTAL`；M4A 用 `trkn`/`disk` 整数对；MP3 ID3v2.4 用 `TRCK`/`TPOS` `N/Total`。
 

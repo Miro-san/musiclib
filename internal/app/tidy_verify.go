@@ -39,80 +39,194 @@ func verifyStagedAlbum(
 ) ([]tidy.ManifestArtifact, error) {
 	var artifacts []tidy.ManifestArtifact
 
-	for _, tr := range ap.Tracks {
-		snap, ok := srcSnaps[tr.SourceRelPath]
-		if !ok {
-			return nil, fmt.Errorf("verify: missing source snapshot for %q", tr.SourceRelPath)
+	if ap.CueSplit != nil {
+		// Gate 1 (CUE split): verify every split track matches source sample
+		// rate/channels/bits, sum(samples) == source totalSamples (0-sample
+		// drift), and concatenated decoded PCM SHA-256 == source image PCM
+		// SHA-256 (100% bit-perfect).
+		tracksBySrc := make(map[string][]tidy.TrackPlan)
+		for _, tr := range ap.Tracks {
+			tracksBySrc[tr.SourceRelPath] = append(tracksBySrc[tr.SourceRelPath], tr)
 		}
-		stagedPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
+		for _, sf := range ap.CueSplit.SourceFiles {
+			srcTracks := tracksBySrc[sf.RelPath]
+			if len(srcTracks) == 0 {
+				return nil, fmt.Errorf("verify gate 1 (CUE split): no output tracks for %q", sf.RelPath)
+			}
+			sort.SliceStable(srcTracks, func(i, j int) bool {
+				return srcTracks[i].StartSample < srcTracks[j].StartSample
+			})
+			srcAbs := filepath.Join(ap.SourceAbsDir, filepath.FromSlash(sf.RelPath))
+			srcPCMHash, srcSamples, _, err := runner.RawPCMHashAndSamples(ctx, []string{srcAbs}, sf.BitsPerSample, sf.Channels)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 1 (CUE source PCM) failed for %q: %w", sf.RelPath, err)
+			}
+			if sf.TotalSamples > 0 && srcSamples != sf.TotalSamples {
+				return nil, fmt.Errorf("verify gate 1 (CUE source sample drift) for %q: got=%d plan=%d", sf.RelPath, srcSamples, sf.TotalSamples)
+			}
+			stagedPaths := make([]string, 0, len(srcTracks))
+			for _, tr := range srcTracks {
+				stagedPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
+				sInfo, serr := prober.ProbeAudioStream(ctx, stagedPath)
+				if serr != nil {
+					return nil, fmt.Errorf("verify gate 1 (split stream probe) for %q: %w", tr.TargetRelPath, serr)
+				}
+				if sInfo.SampleRate != sf.SampleRate || sInfo.Channels != sf.Channels || sInfo.BitsPerSample != sf.BitsPerSample {
+					return nil, fmt.Errorf("verify gate 1 (stream spec changed) for %q: got %dHz/%dch/%dbit want %dHz/%dch/%dbit",
+						tr.TargetRelPath, sInfo.SampleRate, sInfo.Channels, sInfo.BitsPerSample,
+						sf.SampleRate, sf.Channels, sf.BitsPerSample)
+				}
+				stagedPaths = append(stagedPaths, stagedPath)
+			}
+			gotPCMHash, gotTotalSamples, perFileSamples, err := runner.RawPCMHashAndSamples(ctx, stagedPaths, sf.BitsPerSample, sf.Channels)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 1 (CUE split concat PCM) failed for %q: %w", sf.RelPath, err)
+			}
+			if gotTotalSamples != srcSamples {
+				return nil, fmt.Errorf("verify gate 1 (CUE total sample mismatch) for %q: split=%d source=%d", sf.RelPath, gotTotalSamples, srcSamples)
+			}
+			if gotPCMHash != srcPCMHash {
+				return nil, fmt.Errorf("verify gate 1 (CUE concat PCM SHA-256 mismatch) for %q: split=%s source=%s", sf.RelPath, gotPCMHash, srcPCMHash)
+			}
+			for i, tr := range srcTracks {
+				wantLen := tr.EndSample - tr.StartSample
+				if perFileSamples[i] != wantLen {
+					return nil, fmt.Errorf("verify gate 1 (CUE track sample length mismatch) for %q: got=%d want=%d",
+						tr.TargetRelPath, perFileSamples[i], wantLen)
+				}
+			}
+		}
 
-		// Gate 1: decoded PCM hash 100% identical.
-		afterPCM, err := runner.PCMHash(ctx, stagedPath)
-		if err != nil {
-			return nil, fmt.Errorf("verify gate 1 (PCM hash) failed for %q: %w", tr.TargetRelPath, err)
-		}
-		if afterPCM != snap.pcmHash {
-			return nil, fmt.Errorf("verify gate 1 (PCM hash mismatch) for %q: before=%s after=%s", tr.TargetRelPath, snap.pcmHash, afterPCM)
-		}
-
-		// Gate 2: FLAC STREAMINFO MD5 unchanged + flac -t when installed.
-		afterRM, err := rawmeta.ReadFile(stagedPath)
-		if err != nil {
-			return nil, fmt.Errorf("verify gate 2/3 (rawmeta) failed for %q: %w", tr.TargetRelPath, err)
-		}
-		ext := strings.ToLower(filepath.Ext(stagedPath))
-		if ext == ".flac" {
-			if snap.raw.StreamInfoMD5 != "" && !strings.EqualFold(afterRM.StreamInfoMD5, snap.raw.StreamInfoMD5) {
-				return nil, fmt.Errorf("verify gate 2 (FLAC STREAMINFO MD5 changed) for %q: before=%s after=%s",
-					tr.TargetRelPath, snap.raw.StreamInfoMD5, afterRM.StreamInfoMD5)
+		// Gates 2, 3, 5 prep on each split FLAC track.
+		for _, tr := range ap.Tracks {
+			stagedPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
+			afterRM, err := rawmeta.ReadFile(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 2/3 (rawmeta) failed for %q: %w", tr.TargetRelPath, err)
+			}
+			if afterRM.StreamInfoMD5 == "" || afterRM.StreamInfoMD5 == "00000000000000000000000000000000" {
+				return nil, fmt.Errorf("verify gate 2 (missing FLAC STREAMINFO MD5) for %q", tr.TargetRelPath)
 			}
 			if ferr := ffmpeg.CheckFLAC(ctx, stagedPath); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
 				return nil, fmt.Errorf("verify gate 2 (flac -t) failed for %q: %w", tr.TargetRelPath, ferr)
 			}
+			pr, err := prober.Probe(ctx, stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 3 (ffprobe readback) failed for %q: %w", tr.TargetRelPath, err)
+			}
+			afterTags := core.NormalizeTags(pr.RawTags)
+			if err := verifyTagPatchApplied(tr.TagPatch, afterTags, afterRM); err != nil {
+				return nil, fmt.Errorf("verify gate 3 (patch readback) for %q: %w", tr.TargetRelPath, err)
+			}
+			trackPCM, err := runner.PCMHash(ctx, stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 5 (track PCM hash) for %q: %w", tr.TargetRelPath, err)
+			}
+			st, err := os.Stat(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 5 (stat) for %q: %w", tr.TargetRelPath, err)
+			}
+			sha, err := localfs.HashFile(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 5 (sha256) for %q: %w", tr.TargetRelPath, err)
+			}
+			var discPtr, trkPtr *int
+			if tr.DiscNumber > 0 {
+				d := tr.DiscNumber
+				discPtr = &d
+			}
+			if tr.TrackNumber > 0 {
+				n := tr.TrackNumber
+				trkPtr = &n
+			}
+			artifacts = append(artifacts, tidy.ManifestArtifact{
+				RelPath:       tr.TargetRelPath,
+				Role:          "audio",
+				SizeBytes:     st.Size(),
+				SHA256:        sha,
+				PCMSHA256:     trackPCM,
+				StreamInfoMD5: afterRM.StreamInfoMD5,
+				DiscNumber:    discPtr,
+				TrackNumber:   trkPtr,
+				TrackTitle:    tr.TrackTitle,
+			})
 		}
+	} else {
+		for _, tr := range ap.Tracks {
+			snap, ok := srcSnaps[tr.SourceRelPath]
+			if !ok {
+				return nil, fmt.Errorf("verify: missing source snapshot for %q", tr.SourceRelPath)
+			}
+			stagedPath := filepath.Join(stageAlbumDir, filepath.FromSlash(tr.TargetRelPath))
 
-		// Gate 3: tag readback zero-loss (whitelisted patch applied + custom atoms/comments preserved).
-		pr, err := prober.Probe(ctx, stagedPath)
-		if err != nil {
-			return nil, fmt.Errorf("verify gate 3 (ffprobe readback) failed for %q: %w", tr.TargetRelPath, err)
-		}
-		afterTags := core.NormalizeTags(pr.RawTags)
-		if err := verifyTagPatchApplied(tr.TagPatch, afterTags, afterRM); err != nil {
-			return nil, fmt.Errorf("verify gate 3 (patch readback) for %q: %w", tr.TargetRelPath, err)
-		}
-		if err := verifyNonWhitelistedPreserved(snap.raw, afterRM, tr.TagPatch); err != nil {
-			return nil, fmt.Errorf("verify gate 3 (zero-loss readback) for %q: %w", tr.TargetRelPath, err)
-		}
+			// Gate 1: decoded PCM hash 100% identical.
+			afterPCM, err := runner.PCMHash(ctx, stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 1 (PCM hash) failed for %q: %w", tr.TargetRelPath, err)
+			}
+			if afterPCM != snap.pcmHash {
+				return nil, fmt.Errorf("verify gate 1 (PCM hash mismatch) for %q: before=%s after=%s", tr.TargetRelPath, snap.pcmHash, afterPCM)
+			}
 
-		// Gate 5 prep: collect artifact SHA-256 + metadata.
-		st, err := os.Stat(stagedPath)
-		if err != nil {
-			return nil, fmt.Errorf("verify gate 5 (stat) for %q: %w", tr.TargetRelPath, err)
+			// Gate 2: FLAC STREAMINFO MD5 unchanged + flac -t when installed.
+			afterRM, err := rawmeta.ReadFile(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 2/3 (rawmeta) failed for %q: %w", tr.TargetRelPath, err)
+			}
+			ext := strings.ToLower(filepath.Ext(stagedPath))
+			if ext == ".flac" {
+				if snap.raw.StreamInfoMD5 != "" && !strings.EqualFold(afterRM.StreamInfoMD5, snap.raw.StreamInfoMD5) {
+					return nil, fmt.Errorf("verify gate 2 (FLAC STREAMINFO MD5 changed) for %q: before=%s after=%s",
+						tr.TargetRelPath, snap.raw.StreamInfoMD5, afterRM.StreamInfoMD5)
+				}
+				if ferr := ffmpeg.CheckFLAC(ctx, stagedPath); ferr != nil && !errors.Is(ferr, ffmpeg.ErrFLACUnavailable) {
+					return nil, fmt.Errorf("verify gate 2 (flac -t) failed for %q: %w", tr.TargetRelPath, ferr)
+				}
+			}
+
+			// Gate 3: tag readback zero-loss (whitelisted patch applied + custom atoms/comments preserved).
+			pr, err := prober.Probe(ctx, stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 3 (ffprobe readback) failed for %q: %w", tr.TargetRelPath, err)
+			}
+			afterTags := core.NormalizeTags(pr.RawTags)
+			if err := verifyTagPatchApplied(tr.TagPatch, afterTags, afterRM); err != nil {
+				return nil, fmt.Errorf("verify gate 3 (patch readback) for %q: %w", tr.TargetRelPath, err)
+			}
+			if err := verifyNonWhitelistedPreserved(snap.raw, afterRM, tr.TagPatch); err != nil {
+				return nil, fmt.Errorf("verify gate 3 (zero-loss readback) for %q: %w", tr.TargetRelPath, err)
+			}
+
+			// Gate 5 prep: collect artifact SHA-256 + metadata.
+			st, err := os.Stat(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 5 (stat) for %q: %w", tr.TargetRelPath, err)
+			}
+			sha, err := localfs.HashFile(stagedPath)
+			if err != nil {
+				return nil, fmt.Errorf("verify gate 5 (sha256) for %q: %w", tr.TargetRelPath, err)
+			}
+			var discPtr, trkPtr *int
+			if tr.DiscNumber > 0 {
+				d := tr.DiscNumber
+				discPtr = &d
+			}
+			if tr.TrackNumber > 0 {
+				n := tr.TrackNumber
+				trkPtr = &n
+			}
+			artifacts = append(artifacts, tidy.ManifestArtifact{
+				RelPath:       tr.TargetRelPath,
+				Role:          "audio",
+				SizeBytes:     st.Size(),
+				SHA256:        sha,
+				PCMSHA256:     afterPCM,
+				StreamInfoMD5: afterRM.StreamInfoMD5,
+				DiscNumber:    discPtr,
+				TrackNumber:   trkPtr,
+				TrackTitle:    tr.TrackTitle,
+			})
 		}
-		sha, err := localfs.HashFile(stagedPath)
-		if err != nil {
-			return nil, fmt.Errorf("verify gate 5 (sha256) for %q: %w", tr.TargetRelPath, err)
-		}
-		var discPtr, trkPtr *int
-		if tr.DiscNumber > 0 {
-			d := tr.DiscNumber
-			discPtr = &d
-		}
-		if tr.TrackNumber > 0 {
-			n := tr.TrackNumber
-			trkPtr = &n
-		}
-		artifacts = append(artifacts, tidy.ManifestArtifact{
-			RelPath:       tr.TargetRelPath,
-			Role:          "audio",
-			SizeBytes:     st.Size(),
-			SHA256:        sha,
-			PCMSHA256:     afterPCM,
-			StreamInfoMD5: afterRM.StreamInfoMD5,
-			DiscNumber:    discPtr,
-			TrackNumber:   trkPtr,
-			TrackTitle:    tr.TrackTitle,
-		})
 	}
 
 	// Collect cover & sidecar artifacts.
