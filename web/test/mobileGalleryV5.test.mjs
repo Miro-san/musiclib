@@ -30,6 +30,14 @@ import {
   resolveDisplayName,
   resolvePopArtistCoverUrl,
 } from "../src/mobile/artistFallback.ts";
+import {
+  getAlbumHeaderOwnershipStatus,
+  getCopyOwnershipBadge,
+} from "../src/mobile/copyStatus.ts";
+import {
+  countIntakeTextRecords,
+  summarizeIntakePreview,
+} from "../src/mobile/intakeHelpers.ts";
 
 test("NavigationController enforces Pop-to-Existing cycle prevention and preserves scrollY", () => {
   let nav = createInitialNavState();
@@ -349,4 +357,95 @@ test("mobile motion polish, search header, and classical detail parity contracts
   assert.ok(detail.includes("data.composer.bio_short"));
   assert.ok(detail.includes("rel.tracks"));
   assert.ok(detail.includes("ml-cl-track-row"));
+  assert.ok(detail.includes("getCopyOwnershipBadge"));
+  assert.ok(detail.includes("getAlbumHeaderOwnershipStatus"));
+});
+
+test("copyStatus distinguishes physical pending-rip, physical+playable, digital, and mixed albums", () => {
+  const makeCopy = (kind, playable, verified = false) => ({
+    item: { id: `${kind}-${playable}-${verified}`, release_id: "r1", kind, status: "active", version: 1, created_at: "", updated_at: "" },
+    release: { id: "r1", title: "T", label: "", catalog_number: "", barcode: "", release_year: null, year_precision: "exact", release_date_text: "", country: "", format: "CD", status: "pending_confirmation", notes: "", artist_display: "", artists: [], version: 1, created_at: "", updated_at: "" },
+    duplicate_count: 1,
+    duplicate_index: 1,
+    asset_status: {
+      digitization_status: playable ? (kind === "physical" ? "digitized" : "archived") : "not_recorded",
+      backup_status: "no_files",
+      consistency_verified: verified,
+      storage_independence: "unknown",
+      last_verified_at: null,
+      playable,
+      copy_count: playable ? 1 : 0,
+      file_set_count: playable ? 1 : 0,
+      distinct_locations: playable ? 1 : 0,
+      verified_locations: verified ? 1 : 0,
+      file_sets: [],
+    },
+  });
+
+  const physPending = makeCopy("physical", false, false);
+  const physPlayable = makeCopy("physical", true, true);
+  const digPlayable = makeCopy("digital", true, false);
+  const digUnlinked = makeCopy("digital", false, false);
+
+  assert.deepEqual(getCopyOwnershipBadge(physPending), {
+    kind: "physical_pending_rip",
+    label: "实体已登记 · 待抓轨",
+    playable: false,
+    dotStatus: "none",
+  });
+  assert.deepEqual(getCopyOwnershipBadge(physPlayable), {
+    kind: "physical_playable",
+    label: "实体 + 已抓轨可播",
+    playable: true,
+    dotStatus: "verified",
+  });
+  assert.deepEqual(getCopyOwnershipBadge(digPlayable), {
+    kind: "digital_playable",
+    label: "数字可播 · 待核验",
+    playable: true,
+    dotStatus: "unverified",
+  });
+  assert.equal(getCopyOwnershipBadge(digUnlinked).playable, false);
+
+  const albumOf = (...copies) => ({ releases: [{ copies }] });
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPending)).label, "实体已登记 · 待抓轨");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPending)).dotStatus, "none");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPlayable)).label, "实体 + 已抓轨可播");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPlayable)).dotStatus, "verified");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPlayable, physPending)).label, "实体 + 已抓轨可播（另有待抓轨）");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(physPending, digPlayable)).label, "数字可播 · 实体待抓轨");
+  assert.equal(getAlbumHeaderOwnershipStatus(albumOf(digPlayable)).label, "数字待核验");
+});
+
+test("intakeHelpers counts NDJSON/JSON records and summarizes preview responses", () => {
+  assert.deepEqual(countIntakeTextRecords(""), { lineCount: 0, recordCount: 0 });
+  assert.deepEqual(countIntakeTextRecords('{"artist":"Lamp","title":"恋人へ"}'), { lineCount: 1, recordCount: 1 });
+  assert.deepEqual(countIntakeTextRecords('[{"a":1},{"a":2}]'), { lineCount: 1, recordCount: 2 });
+  assert.deepEqual(countIntakeTextRecords('{"items":[{"a":1},{"a":2},{"a":3}]}'), { lineCount: 1, recordCount: 3 });
+  assert.deepEqual(
+    countIntakeTextRecords('{"artist":"A","title":"1"}\n\n{"artist":"B","title":"2"}\n'),
+    { lineCount: 2, recordCount: 2 }
+  );
+
+  const batchSummary = summarizeIntakePreview({
+    total: 4,
+    items: [
+      { index: 0, status: "ready", preview: { status: "ready" } },
+      { index: 1, status: "needs_decision", preview: { status: "needs_decision", conflict_kind: "existing_work_match" } },
+      { index: 2, status: "ready", preview: { status: "ready", replayed: true } },
+      { index: 3, status: "needs_decision", preview: { status: "needs_decision", conflict_kind: "duplicate_edition", warnings: ["duplicate edition"] } },
+    ],
+  });
+  assert.equal(batchSummary.total, 4);
+  assert.equal(batchSummary.willAdd, 2);
+  assert.equal(batchSummary.replayed, 1);
+  assert.equal(batchSummary.blocked, 1);
+  assert.equal(batchSummary.linkedExistingWork, 1);
+  assert.ok(batchSummary.text.includes("将新增 2 / 重复重放 1 / 阻断 1"));
+  assert.deepEqual(batchSummary.reasons, ["duplicate edition"]);
+
+  const singleReplay = summarizeIntakePreview({ status: "ready", replayed: true });
+  assert.equal(singleReplay.replayed, 1);
+  assert.equal(singleReplay.willAdd, 0);
+  assert.equal(singleReplay.blocked, 0);
 });

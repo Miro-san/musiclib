@@ -53,6 +53,7 @@ type ServeOptions struct {
 	IntakeEnabled   bool
 	IntakeWriteDB   *sql.DB
 	IntakeDeps      IntakeServiceDeps
+	CORSOrigins     []string
 	Logger          *ServerLogger
 	Now             func() time.Time
 }
@@ -413,6 +414,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 	classicalSvc := NewClassicalService(ledger.db, ledger, assets)
 	searchSvc := NewSearchService(storage.NewGalleryStore(ledger.db))
 	thumbCache := newThumbCache(defaultThumbCacheBytes)
+	allowedCORS := buildAllowedCORSOriginSet(opts.CORSOrigins)
 
 	var intakeSvc *IntakeService
 	if opts.IntakeEnabled {
@@ -1231,10 +1233,11 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		for i, it := range items {
 			res, err := intakeSvc.Preview(r.Context(), it)
 			if err != nil {
+				_, errCode := intakeHTTPErrorStatus(err)
 				out = append(out, batchPreviewItem{
 					Index:  i,
 					Status: "error",
-					Error:  &CLIError{Code: "INVALID_INPUT", Message: err.Error()},
+					Error:  &CLIError{Code: errCode, Message: err.Error()},
 				})
 				continue
 			}
@@ -1399,8 +1402,25 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 					"start server with --enable-intake")
 				return
 			}
+			matchedOrigin, corsAllowed := matchAllowedCORSOrigin(r.Header.Get("Origin"), allowedCORS)
+			if r.Method == http.MethodOptions {
+				if corsAllowed {
+					writeIntakeCORSHeaders(w, matchedOrigin)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if errMsg := checkSameOriginWrite(r, nil); errMsg != "" {
+					writeHTTPError(w, http.StatusForbidden, "FORBIDDEN", errMsg, "send write requests from the same origin or an allowed --cors-origin")
+					return
+				}
+				mux.ServeHTTP(w, r)
+				return
+			}
+			if corsAllowed {
+				writeIntakeCORSHeaders(w, matchedOrigin)
+			}
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				if errMsg := checkSameOriginWrite(r); errMsg != "" {
+				if errMsg := checkSameOriginWrite(r, allowedCORS); errMsg != "" {
 					writeHTTPError(w, http.StatusForbidden, "FORBIDDEN", errMsg, "send write requests from the same origin")
 					return
 				}
@@ -1416,7 +1436,7 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 					"use GET or HEAD")
 				return
 			}
-			if errMsg := checkSameOriginWrite(r); errMsg != "" {
+			if errMsg := checkSameOriginWrite(r, nil); errMsg != "" {
 				writeHTTPError(w, http.StatusForbidden, "FORBIDDEN", errMsg, "send write requests from the same origin")
 				return
 			}
@@ -1424,6 +1444,91 @@ func NewReadOnlyAPIHandler(ledger *LedgerService, assets *AssetService, opts Ser
 		mux.ServeHTTP(w, r)
 	})
 	return opts.Logger.Wrap(inner)
+}
+
+func parseSingleCORSOrigin(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("empty origin in --cors-origin")
+	}
+	if strings.Contains(s, "*") {
+		return "", fmt.Errorf("wildcard '*' is not allowed in --cors-origin: %q", s)
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid origin %q: %w", s, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("invalid origin scheme in %q (only http:// and https:// allowed)", s)
+	}
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return "", fmt.Errorf("invalid origin host in %q", s)
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("origin %q must not contain path, query, or fragment", s)
+	}
+	return scheme + "://" + strings.ToLower(u.Host), nil
+}
+
+func parseCORSOrigins(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parts := strings.Split(trimmed, ",")
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		canonical, err := parseSingleCORSOrigin(p)
+		if err != nil {
+			return nil, err
+		}
+		if seen[canonical] {
+			continue
+		}
+		seen[canonical] = true
+		out = append(out, canonical)
+	}
+	return out, nil
+}
+
+func buildAllowedCORSOriginSet(origins []string) map[string]bool {
+	if len(origins) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(origins))
+	for _, o := range origins {
+		if canonical, err := parseSingleCORSOrigin(o); err == nil {
+			set[canonical] = true
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+func matchAllowedCORSOrigin(originHeader string, allowed map[string]bool) (string, bool) {
+	if len(allowed) == 0 {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(originHeader)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") || strings.Contains(trimmed, "*") {
+		return "", false
+	}
+	canonical, err := parseSingleCORSOrigin(trimmed)
+	if err != nil || !allowed[canonical] {
+		return "", false
+	}
+	return canonical, true
+}
+
+func writeIntakeCORSHeaders(w http.ResponseWriter, origin string) {
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Add("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 }
 
 func isLoopbackHost(host string) bool {
@@ -1446,8 +1551,14 @@ func isLoopbackListenAddr(addr string) bool {
 
 // checkSameOriginWrite guards browser-originated write requests against CSRF
 // using Fetch Metadata (Sec-Fetch-Site) and Origin headers. Non-browser clients
-// (CLI, curl, unit tests) that omit both headers are permitted.
-func checkSameOriginWrite(r *http.Request) string {
+// (CLI, curl, unit tests) that omit both headers are permitted. When allowedCORS
+// is non-empty (intake routes only), an exact Origin match bypasses the check.
+func checkSameOriginWrite(r *http.Request, allowedCORS map[string]bool) string {
+	if len(allowedCORS) > 0 {
+		if _, ok := matchAllowedCORSOrigin(r.Header.Get("Origin"), allowedCORS); ok {
+			return ""
+		}
+	}
 	if sfs := strings.TrimSpace(strings.ToLower(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
 		switch sfs {
 		case "same-origin", "same-site", "none":
@@ -1765,11 +1876,11 @@ func serveSPAIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
 	}
 }
 
-// RunServe implements `musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
+// RunServe implements `musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]`.
 func RunServe(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	fsFlags := newFlagSet("serve", stderr)
-	var dataDir, dbPath, addr, staticDir, coverDir, logFile, discogsToken, cacheDir string
+	var dataDir, dbPath, addr, staticDir, coverDir, logFile, corsOrigin, discogsToken, cacheDir string
 	var galleryState, enableIntake, offline bool
 	fsFlags.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
 	fsFlags.StringVar(&dbPath, "db", "", "ledger SQLite database path (defaults to <data-dir>/ledger.db)")
@@ -1779,14 +1890,19 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 	fsFlags.StringVar(&logFile, "log-file", "", "optional rotating JSONL error/slow-request log path (default <data-dir>/logs/server.log; use 'off' to disable)")
 	fsFlags.BoolVar(&galleryState, "gallery-state", false, "enable the 4 lightweight gallery_* state write endpoints (Core ledger stays read-only)")
 	fsFlags.BoolVar(&enableIntake, "enable-intake", false, "enable physical intake endpoints (/api/v1/intake/*); Core writes go through LedgerService")
+	fsFlags.StringVar(&corsOrigin, "cors-origin", "", "optional comma-separated exact http(s) Origin allowlist for /api/v1/intake/* (default disabled; '*' forbidden)")
 	fsFlags.StringVar(&discogsToken, "discogs-token", "", "optional Discogs personal token for intake search/enrich (defaults to MUSICLIB_DISCOGS_TOKEN)")
 	fsFlags.StringVar(&cacheDir, "cache-dir", "", "optional B4 lookup cache directory override")
 	fsFlags.BoolVar(&offline, "offline", false, "skip external network calls during intake cover fetch/search/enrich")
-	const serveUsage = "用法: musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
+	const serveUsage = "用法: musiclib serve [--data-dir <dir>] [--db <ledger.db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--cors-origin <origins>] [--discogs-token <tok>] [--cache-dir <dir>] [--offline]"
 	if isHelp, err := parseFlags(fsFlags, args); err != nil {
 		if isHelp {
 			return ExitOK
 		}
+		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), serveUsage, ExitUsage)
+	}
+	parsedCORS, err := parseCORSOrigins(corsOrigin)
+	if err != nil {
 		return writeCLIError(stderr, false, "USAGE_ERROR", err.Error(), serveUsage, ExitUsage)
 	}
 	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
@@ -1902,6 +2018,7 @@ func RunServe(args []string, stdout, stderr io.Writer) int {
 			GalleryWriteDB:  galleryWriteDB,
 			IntakeEnabled:   enableIntake,
 			IntakeWriteDB:   intakeWriteDB,
+			CORSOrigins:     parsedCORS,
 			IntakeDeps: IntakeServiceDeps{
 				CoverDir:     coverDir,
 				Offline:      offline,

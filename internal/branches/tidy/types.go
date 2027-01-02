@@ -146,31 +146,43 @@ type CueSplitPlan struct {
 	IncludeTrack1Pregap bool             `json:"include_track1_pregap"`
 }
 
+// PendingRipHint is an informational read-only suggestion pointing to an
+// active unripped physical collection item that matches a candidate album.
+// It never affects plan.Status, write intent, or RequestHash.
+type PendingRipHint struct {
+	ItemID        string `json:"item_id"`
+	ReleaseID     string `json:"release_id,omitempty"`
+	ArtistDisplay string `json:"artist_display,omitempty"`
+	Title         string `json:"title"`
+	Format        string `json:"format,omitempty"`
+}
+
 // AlbumPlan is the deterministic cleanup plan for one album directory.
 type AlbumPlan struct {
-	Index             int           `json:"index"`
-	SourceAbsDir      string        `json:"source_abs_dir"`
-	SourceRootID      string        `json:"source_root_id"`
-	SourceRelPath     string        `json:"source_rel_path"`
-	AlbumFingerprint  string        `json:"album_fingerprint"`
-	Status            string        `json:"status"` // ready | needs_decision | blocked | already_processed
-	Profile           string        `json:"profile"`
-	AlbumArtist       string        `json:"album_artist"`
-	AlbumTitle        string        `json:"album_title"`
-	RawAlbumTitle     string        `json:"raw_album_title,omitempty"`
-	Year              int           `json:"year,omitempty"`
-	YearUnknown       bool          `json:"year_unknown,omitempty"`
-	IsCompilation     bool          `json:"is_compilation,omitempty"`
-	IsMultiDisc       bool          `json:"is_multi_disc,omitempty"`
-	TargetAlbumRelDir string        `json:"target_album_rel_dir"`
-	RegisterOnly      bool          `json:"register_only,omitempty"`
-	CueSplit          *CueSplitPlan `json:"cue_split,omitempty"`
-	Blockers          []string      `json:"blockers,omitempty"`
-	PendingDecisions  []string      `json:"pending_decisions,omitempty"`
-	ApprovedWarnings  []string      `json:"approved_warnings,omitempty"`
-	Tracks            []TrackPlan   `json:"tracks"`
-	Cover             CoverPlan     `json:"cover"`
-	Sidecars          []SidecarPlan `json:"sidecars,omitempty"`
+	Index             int              `json:"index"`
+	SourceAbsDir      string           `json:"source_abs_dir"`
+	SourceRootID      string           `json:"source_root_id"`
+	SourceRelPath     string           `json:"source_rel_path"`
+	AlbumFingerprint  string           `json:"album_fingerprint"`
+	Status            string           `json:"status"` // ready | needs_decision | blocked | already_processed
+	Profile           string           `json:"profile"`
+	AlbumArtist       string           `json:"album_artist"`
+	AlbumTitle        string           `json:"album_title"`
+	RawAlbumTitle     string           `json:"raw_album_title,omitempty"`
+	Year              int              `json:"year,omitempty"`
+	YearUnknown       bool             `json:"year_unknown,omitempty"`
+	IsCompilation     bool             `json:"is_compilation,omitempty"`
+	IsMultiDisc       bool             `json:"is_multi_disc,omitempty"`
+	TargetAlbumRelDir string           `json:"target_album_rel_dir"`
+	RegisterOnly      bool             `json:"register_only,omitempty"`
+	CueSplit          *CueSplitPlan    `json:"cue_split,omitempty"`
+	Blockers          []string         `json:"blockers,omitempty"`
+	PendingDecisions  []string         `json:"pending_decisions,omitempty"`
+	ApprovedWarnings  []string         `json:"approved_warnings,omitempty"`
+	PendingRipHints   []PendingRipHint `json:"pending_rip_hints,omitempty"`
+	Tracks            []TrackPlan      `json:"tracks"`
+	Cover             CoverPlan        `json:"cover"`
+	Sidecars          []SidecarPlan    `json:"sidecars,omitempty"`
 }
 
 // TidyPlan is the reviewable tidy_plan/v1 document.

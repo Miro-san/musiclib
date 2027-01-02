@@ -124,7 +124,8 @@ type IntakePreviewItemSummary struct {
 
 // IntakePreviewResult is returned by Preview (strictly read-only).
 type IntakePreviewResult struct {
-	Item IntakePreviewItemSummary `json:"item"`
+	Item     IntakePreviewItemSummary `json:"item"`
+	Replayed bool                     `json:"replayed,omitempty"`
 	intake.PreviewDecision
 }
 
@@ -210,11 +211,50 @@ func summarizeIntakeItem(in intake.IntakeItem) IntakePreviewItemSummary {
 }
 
 // Preview evaluates an intake item strictly read-only against the local ledger
-// and gallery_works tables.
+// and gallery_works tables. If idempotency_key matches an already-committed
+// request, it reports Replayed=true (or ErrIdempotencyConflict on payload mismatch).
 func (s *IntakeService) Preview(ctx context.Context, item intake.IntakeItem) (IntakePreviewResult, error) {
 	clean, err := intake.ValidateAndNormalizeItem(item, false)
 	if err != nil {
 		return IntakePreviewResult{}, err
+	}
+	if clean.IdempotencyKey != "" {
+		itemKey := "intake:" + clean.IdempotencyKey + ":item"
+		if rec, found, lerr := s.readLedger.LookupIdempotencyRecord(ctx, "collection_item.add", itemKey); lerr != nil {
+			return IntakePreviewResult{}, lerr
+		} else if found {
+			reqHash, herr := core.CanonicalRequestHash(canonicalIntakePayload(clean))
+			if herr != nil {
+				return IntakePreviewResult{}, herr
+			}
+			var addRes storage.AddItemResult
+			if err := json.Unmarshal([]byte(rec.ResponseJSON), &addRes); err == nil {
+				var ev struct {
+					IntakeRequestHash string `json:"intake_request_hash"`
+				}
+				_ = json.Unmarshal([]byte(addRes.Decision.EvidenceJSON), &ev)
+				if ev.IntakeRequestHash != "" && ev.IntakeRequestHash != reqHash {
+					return IntakePreviewResult{}, fmt.Errorf("%w: intake idempotency_key %q reused with different payload", storage.ErrIdempotencyConflict, clean.IdempotencyKey)
+				}
+			}
+			relStatus := core.ReleasePendingConfirmation
+			if clean.DiscogsReleaseID > 0 || strings.TrimSpace(clean.MBID) != "" {
+				relStatus = core.ReleaseConfirmed
+			}
+			return IntakePreviewResult{
+				Item:     summarizeIntakeItem(clean),
+				Replayed: true,
+				PreviewDecision: intake.PreviewDecision{
+					Status:          intake.StatusReady,
+					ReleaseStatus:   relStatus,
+					MatchedArtists:  []intake.ExistingArtistCandidate{},
+					MatchedReleases: []intake.ExistingReleaseSummary{},
+					MatchedWorks:    []intake.ExistingWorkSummary{},
+					CoverCandidates: intake.BuildCoverCandidates(clean),
+					Warnings:        []string{},
+				},
+			}, nil
+		}
 	}
 	return s.previewNormalized(ctx, clean, "")
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import type {
   ApiPopAlbum,
   ClassicalComposerSummary,
@@ -19,6 +19,12 @@ import {
   formatCatalogueCode,
   resolveSearchHitTarget,
 } from "../navigation";
+import {
+  MAX_INTAKE_FILE_BYTES,
+  countIntakeTextRecords,
+  summarizeIntakePreview,
+  type IntakePreviewSummary,
+} from "../intakeHelpers";
 import { getArtistInitialChar } from "./shared";
 import { formatSearchHitSubtitle, resolveDisplayName } from "../artistFallback";
 
@@ -89,9 +95,13 @@ export function BottomOverlays({
   const [label, setLabel] = useState("");
   const [matchedCandidate, setMatchedCandidate] = useState<IntakeSearchCandidate | null>(null);
   const [ndjsonText, setNdjsonText] = useState("");
+  const [ndjsonFileName, setNdjsonFileName] = useState<string | null>(null);
+  const [ndjsonPreview, setNdjsonPreview] = useState<IntakePreviewSummary | null>(null);
   const [intakeBusy, setIntakeBusy] = useState(false);
   const [intakeFeedback, setIntakeFeedback] = useState<string | null>(null);
 
+  const ndjsonFileInputRef = useRef<HTMLInputElement>(null);
+  const ndjsonFallbackInputRef = useRef<HTMLInputElement>(null);
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -211,6 +221,57 @@ export function BottomOverlays({
       }
     } catch (err) {
       setIntakeFeedback(`检索失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIntakeBusy(false);
+    }
+  };
+
+  const ndjsonStats = useMemo(() => countIntakeTextRecords(ndjsonText), [ndjsonText]);
+
+  const handleNdjsonFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > MAX_INTAKE_FILE_BYTES) {
+      setIntakeFeedback(`文件过大（${(file.size / 1024 / 1024).toFixed(1)} MiB），上限为 15 MiB。`);
+      return;
+    }
+    try {
+      const text = await file.text();
+      setNdjsonText(text);
+      setNdjsonFileName(file.name);
+      setNdjsonPreview(null);
+      const stats = countIntakeTextRecords(text);
+      if (stats.recordCount === 0) {
+        setIntakeFeedback(`已读取 ${file.name}，但未检测到有效记录内容。`);
+      } else {
+        setIntakeFeedback(`已载入 ${file.name}：检测到 ${stats.lineCount} 行 / ${stats.recordCount} 条记录，建议先预览再提交。`);
+      }
+    } catch (err) {
+      setIntakeFeedback(`读取文件失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleNdjsonPreview = async () => {
+    if (!intakeEnabled) {
+      setIntakeFeedback("当前服务器以只读模式运行，请使用 --enable-intake 启动后再预览入库。");
+      return;
+    }
+    const raw = ndjsonText.trim();
+    if (!raw) {
+      setIntakeFeedback("请先选择 .ndjson / .json 文件或粘贴内容。");
+      return;
+    }
+    setIntakeBusy(true);
+    setIntakeFeedback(null);
+    setNdjsonPreview(null);
+    try {
+      const res = await mobileApi.intakePreview(raw);
+      const summary = summarizeIntakePreview(res);
+      setNdjsonPreview(summary);
+      setIntakeFeedback(summary.text);
+    } catch (err) {
+      setIntakeFeedback(`预览失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIntakeBusy(false);
     }
@@ -1043,25 +1104,98 @@ export function BottomOverlays({
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              <input
+                ref={ndjsonFileInputRef}
+                type="file"
+                accept=".ndjson,.json,application/x-ndjson,application/json,text/plain"
+                onChange={handleNdjsonFileChange}
+                style={{ display: "none" }}
+                aria-label="选择 NDJSON 或 JSON 文件"
+              />
+              <input
+                ref={ndjsonFallbackInputRef}
+                type="file"
+                onChange={handleNdjsonFileChange}
+                style={{ display: "none" }}
+                aria-label="选择任意本地文件作为 NDJSON 导入"
+              />
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="ml-md-btn is-quiet"
+                  disabled={intakeBusy}
+                  onClick={() => ndjsonFileInputRef.current?.click()}
+                >
+                  选择 .ndjson / .json 文件
+                </button>
+                <button
+                  type="button"
+                  className="ml-ndjson-fallback-link"
+                  disabled={intakeBusy}
+                  onClick={() => ndjsonFallbackInputRef.current?.click()}
+                >
+                  iPhone 如灰显文件，点此选任意文件
+                </button>
+              </div>
+              {ndjsonStats.recordCount > 0 && (
+                <div className="ml-ndjson-detect-bar ml-mono">
+                  <span>
+                    {ndjsonFileName ? `${ndjsonFileName} · ` : ""}检测到 {ndjsonStats.lineCount} 行 / {ndjsonStats.recordCount} 条记录
+                  </span>
+                </div>
+              )}
               <textarea
                 id="ml-intake-ndjson"
                 name="intake_ndjson"
                 rows={5}
                 className="ml-input ml-mono"
                 value={ndjsonText}
-                onChange={(e) => setNdjsonText(e.target.value)}
+                onChange={(e) => {
+                  setNdjsonText(e.target.value);
+                  setNdjsonPreview(null);
+                }}
                 placeholder="粘贴 intake_item/v1 单条 JSON 或多行 NDJSON…"
                 aria-label="导入 JSON 或 NDJSON"
               />
-              <button
-                type="button"
-                className="ml-md-btn is-active"
-                style={{ width: "100%", height: 40 }}
-                disabled={intakeBusy || !intakeEnabled}
-                onClick={handleIntakeCommit}
-              >
-                提交导入账本
-              </button>
+              {ndjsonPreview && (
+                <div className={`ml-ndjson-preview-box ${ndjsonPreview.blocked > 0 ? "has-blocked" : ""}`}>
+                  <div className="ml-ndjson-preview-counts">
+                    <span>将新增 <strong>{ndjsonPreview.willAdd}</strong></span>
+                    <span>重复重放 <strong>{ndjsonPreview.replayed}</strong></span>
+                    <span>阻断 <strong>{ndjsonPreview.blocked}</strong></span>
+                  </div>
+                  {ndjsonPreview.linkedExistingWork > 0 && (
+                    <div className="ml-ndjson-preview-note">
+                      其中 {ndjsonPreview.linkedExistingWork} 条将自动关联已有专辑
+                    </div>
+                  )}
+                  {ndjsonPreview.reasons.length > 0 && (
+                    <div className="ml-ndjson-preview-note">
+                      阻断提示：{ndjsonPreview.reasons.join("；")}
+                    </div>
+                  )}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 8, paddingTop: 2 }}>
+                <button
+                  type="button"
+                  className="ml-md-btn is-quiet"
+                  style={{ flex: 1, height: 40 }}
+                  disabled={intakeBusy || !intakeEnabled || !ndjsonText.trim()}
+                  onClick={handleNdjsonPreview}
+                >
+                  先预览
+                </button>
+                <button
+                  type="button"
+                  className="ml-md-btn is-active"
+                  style={{ flex: 1.4, height: 40 }}
+                  disabled={intakeBusy || !intakeEnabled || !ndjsonText.trim()}
+                  onClick={handleIntakeCommit}
+                >
+                  提交导入账本
+                </button>
+              </div>
             </div>
           )}
 

@@ -2517,6 +2517,75 @@
   flex-shrink: 0;
 }
 
+.ml-mobile-root .ml-copy-status-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 620;
+  padding: 2px 8px;
+  border-radius: 999px;
+  line-height: 1.4;
+}
+
+.ml-mobile-root .ml-copy-status-pill.is-pending {
+  background: color-mix(in srgb, var(--text-3) 14%, transparent);
+  color: var(--text-2);
+}
+
+.ml-mobile-root .ml-copy-status-pill.is-playable {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ml-mobile-root .ml-copy-status-pill.is-digital {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text);
+}
+
+.ml-mobile-root .ml-ndjson-fallback-link {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  text-decoration: underline;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+
+.ml-mobile-root .ml-ndjson-detect-bar {
+  font-size: 11px;
+  color: var(--text-2);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--glass-soft);
+}
+
+.ml-mobile-root .ml-ndjson-preview-box {
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  background: var(--glass-soft);
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ml-mobile-root .ml-ndjson-preview-box.has-blocked {
+  border-color: color-mix(in srgb, #c97a2b 45%, transparent);
+}
+
+.ml-mobile-root .ml-ndjson-preview-counts {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ml-mobile-root .ml-ndjson-preview-note {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .ml-mobile-root .ml-silk,

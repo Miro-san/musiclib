@@ -152,12 +152,13 @@ func appendWAL(walPath string, entry tidy.WALEntry) error {
 
 func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("tidy plan", stderr)
-	var dataDir, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
+	var dataDir, dbPath, dir, rootID, archiveRoot, archiveRootID, stagingRoot, processedIdx, lookupCacheDir, outPath, reportOut string
 	var year int
 	var yearUnknown, acceptLookup, doLookup, stripPrivacy, embedCover, splitCUE, claim, asJSON, skipQuality bool
 	var albumArtist, albumTitle, orphanPolicy, allowWarnCSV, kind, attachItem, repertoire, reason, decidedBy string
 
 	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fs.StringVar(&dbPath, "db", "", "optional read-only SQLite ledger database path for pending-rip matching (defaults to <data-dir>/ledger.db when present)")
 	fs.StringVar(&dir, "dir", "", "source album or inbox directory (read-only)")
 	fs.StringVar(&rootID, "root-id", "inbox", "logical source root identifier")
 	fs.StringVar(&archiveRoot, "archive-root", "", "existing target archive root directory (never auto-created)")
@@ -193,10 +194,11 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 		}
 		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "", ExitUsage)
 	}
-	layout, hasDataDir, err := resolveDataDir(dataDir)
+	resolvedDB, layout, hasDataDir, err := resolveDBPath(dbPath, dataDir)
 	if err != nil {
 		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
 	}
+	dbPath = resolvedDB
 	if strings.TrimSpace(processedIdx) == "" && hasDataDir {
 		processedIdx = layout.ProcessedIndex
 	}
@@ -407,6 +409,10 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	})
 	if err != nil {
 		return writeCLIError(stderr, asJSON, "PLAN_BUILD_FAILED", err.Error(), "", ExitRuntime)
+	}
+
+	if !claim && strings.TrimSpace(attachItem) == "" && strings.TrimSpace(dbPath) != "" {
+		attachPendingRipHints(ctx, dbPath, &plan)
 	}
 
 	if strings.TrimSpace(outPath) != "" {

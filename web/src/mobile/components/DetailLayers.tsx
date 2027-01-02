@@ -23,12 +23,12 @@ import {
   resolvePopArtistCoverUrl,
 } from "../artistFallback";
 import { formatCatalogueCode, stripMobileLrcTimestamps } from "../navigation";
+import { getAlbumHeaderOwnershipStatus, getCopyOwnershipBadge } from "../copyStatus";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import {
   AudioStatusDot,
   formatAcquiredYM,
   formatTrackDurationTotal,
-  getAlbumDigitalStatus,
   getAlbumFormatSummary,
   getAlbumPrimaryLabel,
 } from "./shared";
@@ -400,7 +400,7 @@ function PopAlbumDetailView({
     setActiveLyrics({ key, data: lyr, loading: false });
   };
 
-  const digStatus = album ? getAlbumDigitalStatus(album) : "none";
+  const headerOwnership = album ? getAlbumHeaderOwnershipStatus(album) : null;
   const formatSummary = album ? getAlbumFormatSummary(album) : "";
   const primaryLabel = album ? getAlbumPrimaryLabel(album) : "";
   const primaryCopy = activeRel?.copies[0]?.item ?? null;
@@ -444,14 +444,8 @@ function PopAlbumDetailView({
           <div className="ml-detail-frozen-digital">
             <span>{formatSummary || `${album.copy_count} 藏品`}</span>
             <span className="ml-today-ownership-right">
-              <span>
-                {digStatus === "verified"
-                  ? "数字已核验"
-                  : digStatus === "unverified"
-                  ? "数字待核验"
-                  : "仅实体"}
-              </span>
-              <AudioStatusDot status={digStatus} onToast={onToast} />
+              <span>{headerOwnership?.label ?? "仅实体"}</span>
+              <AudioStatusDot status={headerOwnership?.dotStatus ?? "none"} onToast={onToast} />
             </span>
           </div>
         </div>
@@ -554,14 +548,24 @@ function PopAlbumDetailView({
                     </div>
                   ) : (
                     activeRel.copies.map((c, idx) => {
-                      const st = c.asset_status;
-                      const dotStatus: "verified" | "unverified" | "none" = st?.consistency_verified
-                        ? "verified"
-                        : (st?.file_set_count ?? 0) > 0 || c.item.kind === "digital"
-                        ? "unverified"
-                        : "none";
+                      const badge = getCopyOwnershipBadge(c);
+                      const pillTone =
+                        badge.kind === "physical_pending_rip" || badge.kind === "digital_unlinked"
+                          ? "is-pending"
+                          : badge.kind === "digital_playable"
+                          ? "is-digital"
+                          : "is-playable";
                       return (
                         <div key={c.item.id} style={{ paddingTop: idx > 0 ? 8 : 0, borderTop: idx > 0 ? "1px solid var(--hairline)" : "none" }}>
+                          <div className="ml-kv-row">
+                            <span className="ml-kv-k">状态</span>
+                            <span className="ml-kv-v" style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                              <span className={`ml-copy-status-pill ${pillTone}`}>
+                                {badge.label}
+                              </span>
+                              <AudioStatusDot status={badge.dotStatus} onToast={onToast} />
+                            </span>
+                          </div>
                           <div className="ml-kv-row">
                             <span className="ml-kv-k">品相</span>
                             <span className="ml-kv-v ml-mono">{c.item.condition || "—"}</span>
@@ -575,9 +579,8 @@ function PopAlbumDetailView({
                           {(acquiredYM || c.item.acquired_on) && (
                             <div className="ml-kv-row">
                               <span className="ml-kv-k">入藏时间</span>
-                              <span className="ml-kv-v ml-mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                                <span>{formatAcquiredYM(c.item.acquired_on) || acquiredYM}</span>
-                                <AudioStatusDot status={dotStatus} onToast={onToast} />
+                              <span className="ml-kv-v ml-mono">
+                                {formatAcquiredYM(c.item.acquired_on) || acquiredYM}
                               </span>
                             </div>
                           )}

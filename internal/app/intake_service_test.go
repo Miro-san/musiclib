@@ -425,3 +425,39 @@ func TestIntakeAddCopyOnDigitalOnlyDuplicateRelease(t *testing.T) {
 		t.Fatalf("got release_id=%s, want %s", res.ReleaseID, rel.Value.ID)
 	}
 }
+
+func TestIntakePreviewReplayAndConflict(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "pv-replay.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	svc := NewIntakeService(db, IntakeServiceDeps{Offline: true})
+	item := intake.IntakeItem{
+		IdempotencyKey:   "pv-key-1",
+		Artist:           "Fishmans",
+		Title:            "Long Season",
+		Format:           "CD",
+		DiscogsReleaseID: 123456,
+	}
+	if _, err := svc.Commit(ctx, item); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	pv, err := svc.Preview(ctx, item)
+	if err != nil {
+		t.Fatalf("Preview replay: %v", err)
+	}
+	if !pv.Replayed || pv.Status != intake.StatusReady {
+		t.Fatalf("expected Replayed=true Status=ready, got %+v", pv)
+	}
+
+	modified := item
+	modified.Condition = "VG"
+	if _, err := svc.Preview(ctx, modified); !errors.Is(err, storage.ErrIdempotencyConflict) {
+		t.Fatalf("expected ErrIdempotencyConflict from Preview, got %v", err)
+	}
+}

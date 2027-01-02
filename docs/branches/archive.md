@@ -35,6 +35,8 @@ musiclib apply --plan <提案.json> --reject | --cancel
 musiclib tidy plan --data-dir <数据目录> --dir <整轨专辑目录> --archive-root <归档根> --staging-root <暂存根> --split-cue --orphan-policy booklet --claim --kind digital --out <提案.json>
 ```
 
+待抓轨实体盘只读提示：当 `tidy plan` 未传 `--claim` 且未传 `--attach-item`，且通过 `--db` 或 `--data-dir` 可只读打开本地账本（`OpenQueryOnly`）时，会按 NFC 规范化并忽略大小写与首尾空白的「主艺人名 + 专辑名」比对 `pending-rip` 实体清单。每张专辑命中 1 至 3 条时在摘要中输出非阻断建议（提示使用 `--attach-item <item_id>` 重新生成提案）；该提示不影响 `plan.Status`、不改变写入意图、不参与 `request_hash` 计算，账本不存在或不可用时静默跳过。
+
 退出码：`0` 成功 / 生成提案 / dry-run / 拒绝 / 取消；`2` 用法或参数错误；`3` 不可应用或需重新确认；`4` 完整性、源文件或文件系统校验失败；`5` 运行时 / IO 错误。
 
 `--db` 必须是已存在、干净关闭（无 `-wal` / `-shm`）的库，以只读方式打开；省略时视为空目录库。

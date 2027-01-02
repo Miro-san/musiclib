@@ -43,8 +43,8 @@ flowchart LR
 | Milestone | MusicLib 后端 | Mobile V5.3.2（`web/src/mobile/`） | PC V4.x（`web/src/components/pc/`） | CrateScout（独立伴侣仓） |
 | --- | --- | --- | --- | --- |
 | **M1：Mobile V5.3 实仓闭环** | ✅ 已完成（`3e83684`）：补齐 4 项纯增量只读契约：`classical/works`、`classical/performers`、FTS5 拉丁变音符折叠、`pop/albums` 可选分页/摘要与单张详情 | ✅ 已完成（`3e83684`）：独立 `/m` 模块（双馆大堂 + 流行 4 Tab + 古典 4 Tab + 5 详情层统一底栏 + FTS5 上滑搜索 + 窗口化渲染 + `/api/v1/intake/*` 入库入口） | 零改动（后端完全向后兼容） | **保持封箱只读**（commit `e9e807b`），已支持读 `catalog_snapshot/v1` 与导出 `intake_item/v1` NDJSON |
-| **M2：Mobile 双馆实库闭环与体验抛光（当前）** | ✅ 已合入 `ba41f3a` / `4d24b6c` / `e645628` / `3c3f802`：Ops 数据隔离与诊断、`tidy --repertoire classical`、`classical seed --confirm-reclassify`、`tidy --embed-cover` 默认开启、古典详情 DTO 补全 | ✅ 已完成 Mac 本地 10 专辑 E2E + iPhone 真机联调：V5.3.2 视觉动效 1:1、真实主色双缓冲丝绸光效、随机首屏 + 静默回馆、古典 8 轨详情与搜索中文化；下一步：B5 整轨 CUE 分轨、专辑名规格尾巴清洗、LRCLIB 补歌词与实体盘快捷挂接 | ⏸️ 暂缓联调（待 `/m` 完整收口后再推进） | 保持只读，验证实库快照导出 |
-| **M3：CrateScout 解封联调** | 复用现有 `--enable-intake`（必要时补 CORS/局域网发现说明） | 详情/底栏「CrateScout」外链直达或同域跳转 | 按需展示入库来源证据 | 解封增加「AI 识碟 → 一键推送到局域网 MusicLib `/api/v1/intake/preview`」闭环 |
+| **M2：Mobile 双馆实库闭环与体验抛光（当前）** | ✅ 已合入 `ba41f3a` / `4d24b6c` / `e645628` / `3c3f802`：Ops 数据隔离与诊断、`tidy --repertoire classical`、`classical seed --confirm-reclassify`、`tidy --embed-cover` 默认开启、古典详情 DTO 补全；本分支补齐实体待抓轨闭环：`musiclib collection pending-rip`、`tidy plan` 只读待抓轨提示、`serve --cors-origin` 白名单（默认关闭）与 `preview` 幂等重放识别 | ✅ 已完成 Mac 本地 10 专辑 E2E + iPhone 真机联调：V5.3.2 视觉动效 1:1、真实主色双缓冲丝绸光效、随机首屏 + 静默回馆、古典 8 轨详情与搜索中文化；本分支补齐实体待抓轨状态区分与 `.ndjson` 文件直选 + 先预览导入 | ⏸️ 暂缓联调（待 `/m` 完整收口后再推进） | 保持只读，验证实库快照导出 |
+| **M3：CrateScout 解封联调** | 复用现有 `--enable-intake` 与默认关闭的 `--cors-origin <origins>` 精确白名单（严禁 `*`，仅限 `/api/v1/intake/*`） | 详情/底栏「CrateScout」外链直达或同域跳转 | 按需展示入库来源证据 | 解封增加「AI 识碟 → 一键推送到局域网 MusicLib `/api/v1/intake/preview`」闭环 |
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 

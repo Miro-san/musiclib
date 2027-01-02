@@ -98,6 +98,14 @@ func RenderTidyPlanSummaryFor(plan tidy.TidyPlan, planPath string) string {
 		if len(ap.ApprovedWarnings) > 0 {
 			fmt.Fprintf(&b, "  ◇ 已豁免黄灯: %s\n", strings.Join(ap.ApprovedWarnings, ", "))
 		}
+		for _, hint := range ap.PendingRipHints {
+			fmtLabel := strings.TrimSpace(hint.Format)
+			if fmtLabel == "" {
+				fmtLabel = "实体"
+			}
+			fmt.Fprintf(&b, "  提示: 账本中存在待抓轨实体盘 [%s / %s] (item_id=%s)，如本次为该盘抓轨，请加 --attach-item %s 重新生成提案\n",
+				CleanText(hint.Title), CleanText(fmtLabel), CleanText(hint.ItemID), CleanText(hint.ItemID))
+		}
 
 		fmt.Fprintf(&b, "  曲目（%d 首）:\n", len(ap.Tracks))
 		for _, tr := range ap.Tracks {

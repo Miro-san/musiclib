@@ -795,11 +795,11 @@ func runReleaseShow(args []string, stdout, stderr io.Writer) int {
 	return ExitOK
 }
 
-// RunCollection implements `musiclib collection add|update|revoke|list|show`.
+// RunCollection implements `musiclib collection add|update|revoke|list|show|pending-rip`.
 func RunCollection(args []string, stdout, stderr io.Writer) int {
 	stdout, stderr = nonNil(stdout), nonNil(stderr)
 	if len(args) == 0 {
-		return writeCLIError(stderr, false, "USAGE_ERROR", "missing collection subcommand", "用法: musiclib collection add|update|revoke|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", "missing collection subcommand", "用法: musiclib collection add|update|revoke|list|show|pending-rip ...", ExitUsage)
 	}
 	switch args[0] {
 	case "add":
@@ -812,8 +812,10 @@ func RunCollection(args []string, stdout, stderr io.Writer) int {
 		return runCollectionList(args[1:], stdout, stderr)
 	case "show":
 		return runCollectionShow(args[1:], stdout, stderr)
+	case "pending-rip":
+		return runCollectionPendingRip(args[1:], stdout, stderr)
 	default:
-		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown collection subcommand %q", args[0]), "用法: musiclib collection add|update|revoke|list|show ...", ExitUsage)
+		return writeCLIError(stderr, false, "USAGE_ERROR", fmt.Sprintf("unknown collection subcommand %q", args[0]), "用法: musiclib collection add|update|revoke|list|show|pending-rip ...", ExitUsage)
 	}
 }
 
@@ -1170,6 +1172,79 @@ func runCollectionShow(args []string, stdout, stderr io.Writer) int {
 	if detail.RevokeDecision != nil {
 		fmt.Fprintf(stdout, "撤销审计: decision=%s by=%s reason=%s\n",
 			detail.RevokeDecision.ID, detail.RevokeDecision.DecidedBy, detail.RevokeDecision.Reason)
+	}
+	return ExitOK
+}
+
+func runCollectionPendingRip(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("collection pending-rip", stderr)
+	var dataDir, dbPath, query string
+	var asJSON bool
+	fs.StringVar(&dataDir, "data-dir", "", "standalone runtime data directory (defaults to MUSICLIB_DATA_DIR)")
+	fs.StringVar(&dbPath, "db", "", "ledger SQLite database path")
+	fs.StringVar(&query, "query", "", "filter by artist, title, label, catalog number, barcode, shelf location, or item ID")
+	fs.BoolVar(&asJSON, "json", false, "output JSON to stdout")
+	if isHelp, err := parseFlags(fs, args); err != nil {
+		if isHelp {
+			return ExitOK
+		}
+		return writeCLIError(stderr, asJSON, "USAGE_ERROR", err.Error(), "用法: musiclib collection pending-rip [--data-dir <dir>] [--db <库>] [--query <关键词>] [--json]", ExitUsage)
+	}
+	dbPath, _, _, err := resolveDBPath(dbPath, dataDir)
+	if err != nil {
+		return writeCLIError(stderr, asJSON, "INVALID_INPUT", err.Error(), "", ExitUsage)
+	}
+	ctx := context.Background()
+	db, err := openExistingReadOnlyLedgerDB(ctx, dbPath)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	defer db.Close()
+
+	candidates, err := loadPendingRipItems(ctx, NewLedgerService(db), NewAssetService(db), query)
+	if err != nil {
+		return mapLedgerError(stderr, asJSON, err)
+	}
+	items := make([]PendingRipItem, 0, len(candidates))
+	for _, c := range candidates {
+		items = append(items, c.item)
+	}
+	if asJSON {
+		_ = writeJSON(stdout, PendingRipResponse{
+			Items: items,
+			Total: len(items),
+		})
+		return ExitOK
+	}
+	if len(items) == 0 {
+		if strings.TrimSpace(query) != "" {
+			fmt.Fprintln(stdout, "（无匹配的待抓轨实体唱片）")
+		} else {
+			fmt.Fprintln(stdout, "（暂无待抓轨实体唱片）")
+		}
+		return ExitOK
+	}
+	fmt.Fprintf(stdout, "待抓轨实体唱片（共 %d 件）：\n", len(items))
+	for _, it := range items {
+		artist := strings.TrimSpace(it.ArtistDisplay)
+		if artist == "" {
+			artist = "未知艺人"
+		}
+		meta := formatPendingRipMeta(it)
+		if meta != "" {
+			fmt.Fprintf(stdout, "- %s — %s (%s)\n", artist, it.Title, meta)
+		} else {
+			fmt.Fprintf(stdout, "- %s — %s\n", artist, it.Title)
+		}
+		statusLine := fmt.Sprintf("  item_id=%s ｜ 状态: %s", it.ItemID, it.DigitizationStatus)
+		if strings.TrimSpace(it.Format) != "" {
+			statusLine += " ｜ 介质: " + strings.TrimSpace(it.Format)
+		}
+		if strings.TrimSpace(it.ShelfLocation) != "" {
+			statusLine += " ｜ 柜位: " + strings.TrimSpace(it.ShelfLocation)
+		}
+		fmt.Fprintln(stdout, statusLine)
+		fmt.Fprintf(stdout, "  挂接命令: %s\n", it.AttachCommand)
 	}
 	return ExitOK
 }

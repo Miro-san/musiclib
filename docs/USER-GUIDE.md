@@ -130,6 +130,30 @@ mkdir -p "$ML_LIB" "$ML_STAGE"
 
 ---
 
+### 实体唱片先登记、后抓轨挂接闭环
+
+如果先收到实体 CD / 黑胶，可以用 CrateScout 导出的 `intake_item/v1` `.ndjson` 先登记进账本，等后续用 XLD 等工具抓轨完成后，再把无损文件挂接到同一条收藏记录（不重复新增收藏数量，严守 K2）：
+
+1. 在 `/m` 移动馆右下角点击入库按钮，切到「JSON / NDJSON 导入」Tab，点击「选择 .ndjson / .json 文件」读取本地文件（若 iPhone Safari 灰显 `.ndjson`，点下方「iPhone 如灰显文件，点此选任意文件」兜底），先点「先预览」确认 `将新增 / 重复重放 / 阻断` 摘要，再点「提交导入账本」。
+2. 若需让局域网内的 CrateScout 网页端直接向 `musiclib serve` 推送入库预检或提交，启动时按需加上 `--cors-origin` 精确白名单（默认关闭，严禁使用 `*` 通配符，仅对 `/api/v1/intake/*` 生效）：
+
+```zsh
+"$ML_BIN" serve --data-dir "$ML_DATA" --addr 0.0.0.0:8080 --static-dir web/dist --gallery-state --enable-intake --cors-origin https://cratescout.example.com
+```
+
+3. 查看所有「已登记实体但尚未挂接可播数字文件」的待抓轨唱片，直接复制输出的挂接命令模板：
+
+```zsh
+"$ML_BIN" collection pending-rip --data-dir "$ML_DATA"
+"$ML_BIN" collection pending-rip --data-dir "$ML_DATA" --query "Lamp" --json
+```
+
+4. 抓轨后运行 `tidy plan`：若未传 `--claim` 与 `--attach-item` 且本地账本可读，工具会做一次纯只读比对并在对应专辑下提示待抓轨实体盘的 `item_id`；确认就是该盘时加上 `--attach-item <item_id>` 重新生成提案并按常规 `tidy apply` 执行挂接：
+
+```zsh
+"$ML_BIN" tidy plan --data-dir "$ML_DATA" --dir "$ML_INBOX/XLD输出目录" --archive-root "$ML_LIB" --staging-root "$ML_STAGE" --attach-item <ITEM_ID> --out /tmp/ml-attach-plan.json
+```
+
 ## 3. 整理后的目录长什么样
 
 整理完成后，`$ML_LIB` 里会呈现出干净、统一的层级：

@@ -43,10 +43,12 @@
 
 ## HTTP API 与极薄 CLI
 
-- **HTTP**（`musiclib serve --enable-intake`，可选 `--discogs-token`、`--cache-dir`、`--offline`）：
-  - `POST /api/v1/intake/preview`：只读预检（请求体上限 15 MiB）
+- **HTTP**（`musiclib serve --enable-intake`，可选 `--discogs-token`、`--cache-dir`、`--offline`、`--cors-origin <origins>`）：
+  - `POST /api/v1/intake/preview`：只读预检（请求体上限 15 MiB；当条目携带已提交过的 `idempotency_key` 且载荷一致时返回 `replayed: true`，同键不同载荷返回 `IDEMPOTENCY_CONFLICT`）
   - `POST /api/v1/intake/commit`：提交入库（单条阻断返回 `409`，批量返回逐项状态）
   - `GET /api/v1/intake/search`：手工兜底搜索（`barcode` | `catno`+`label` | `artist`+`title`）
+  - `--cors-origin <origins>`：默认关闭（空）；接受逗号分隔的精确 `http://` 或 `https://` Origin 白名单（无路径、无查询参数、严禁 `*` 通配符，非法值直接返回退出码 `2`）。仅对 `/api/v1/intake/*` 生效：命中白名单的响应附加 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Allow-Methods: GET, POST, OPTIONS`、`Access-Control-Allow-Headers: Content-Type`；`--enable-intake` 开启时对命中白名单的 `OPTIONS` 预检返回 `204 No Content`，关闭时仍返回 `403`；未命中白名单的跨源请求与非 intake 路由依旧严格拒绝。
+- **移动馆 `/m` 导入体验**：在「JSON / NDJSON 导入」Tab 支持本地 `.ndjson` / `.json` 文件直选填充（含 iOS Safari 无 `accept` 限制兜底按钮）、实时检测行数/记录数，以及「先预览」（调用 `POST /api/v1/intake/preview` 汇总将新增 / 重复重放 / 阻断）后再提交。
 - **CLI**（默认只读预检，加 `--apply` 才落库）：
 
 ```bash

@@ -60,12 +60,19 @@ func IdempotencyKeyFor(requestHash string, albumIdx int, step string) string {
 
 // ComputeRequestHash deterministically hashes the reviewable content of a
 // TidyPlan (including config_hash, tool_versions, archive_root_id, albums and
-// collection_intent).
+// collection_intent). Informational PendingRipHints are excluded so read-only
+// attach suggestions never alter approval hashes.
 func ComputeRequestHash(p TidyPlan) (string, error) {
 	copyPlan := p
 	copyPlan.RequestHash = ""
-	// GeneratedAt is informational and excluded so identical plans hash identically?
-	// No: include everything the owner reviewed except RequestHash itself.
+	if len(p.Albums) > 0 {
+		albums := make([]AlbumPlan, len(p.Albums))
+		copy(albums, p.Albums)
+		for i := range albums {
+			albums[i].PendingRipHints = nil
+		}
+		copyPlan.Albums = albums
+	}
 	b, err := json.Marshal(copyPlan)
 	if err != nil {
 		return "", fmt.Errorf("tidy: marshal plan for hash: %w", err)

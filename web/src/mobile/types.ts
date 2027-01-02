@@ -192,13 +192,35 @@ export interface IntakeSearchResponse {
   warnings?: string[];
 }
 
-export interface IntakePreviewResponse {
+export interface IntakePreviewBatchItem {
+  index: number;
   status: string;
+  preview?: {
+    status: string;
+    replayed?: boolean;
+    conflict_kind?: string;
+    recommended_resolution?: string;
+    warnings?: string[];
+    matched_release_id?: string;
+    matched_artist_id?: string;
+  };
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+export interface IntakePreviewResponse {
+  status?: string;
+  replayed?: boolean;
+  conflict_kind?: string;
   warnings?: string[];
   reasons?: string[];
   matched_release_id?: string;
   matched_artist_id?: string;
   duplicate_copies?: number;
+  items?: IntakePreviewBatchItem[];
+  total?: number;
 }
 
 export interface IntakeCommitResponse {

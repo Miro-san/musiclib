@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -325,5 +326,152 @@ func TestServeWriteCSRFAndOriginGuard(t *testing.T) {
 				t.Fatalf("status = %d body=%s, want 200", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestServeCORSOriginAllowlist(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "serve-cors.db")
+	db, err := storage.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	// 1. Default disabled rejects cross-origin OPTIONS and POST with 403 and no CORS headers.
+	defaultHandler := NewReadOnlyAPIHandler(NewLedgerService(db), NewAssetService(db), ServeOptions{
+		AppVersion:      "test",
+		GalleryWritable: true,
+		GalleryWriteDB:  db,
+		IntakeEnabled:   true,
+		IntakeWriteDB:   db,
+	})
+	for _, method := range []string{http.MethodOptions, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/v1/intake/preview", strings.NewReader(`{"artist":"Lamp","title":"恋人へ"}`))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Origin", "https://cratescout.example.com")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		defaultHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("default %s status=%d body=%s, want 403", method, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("default %s unexpectedly set Access-Control-Allow-Origin=%q", method, got)
+		}
+	}
+
+	// 2. Whitelisted Origin allows OPTIONS (204), POST (200), and GET with CORS headers.
+	corsHandler := NewReadOnlyAPIHandler(NewLedgerService(db), NewAssetService(db), ServeOptions{
+		AppVersion:      "test",
+		GalleryWritable: true,
+		GalleryWriteDB:  db,
+		IntakeEnabled:   true,
+		IntakeWriteDB:   db,
+		CORSOrigins:     []string{"https://cratescout.example.com", "http://192.168.1.10:3000"},
+	})
+
+	optReq := httptest.NewRequest(http.MethodOptions, "/api/v1/intake/preview", nil)
+	optReq.Host = "127.0.0.1:8080"
+	optReq.Header.Set("Origin", "https://cratescout.example.com")
+	optReq.Header.Set("Access-Control-Request-Method", "POST")
+	optReq.Header.Set("Access-Control-Request-Headers", "Content-Type")
+	optRec := httptest.NewRecorder()
+	corsHandler.ServeHTTP(optRec, optReq)
+	if optRec.Code != http.StatusNoContent {
+		t.Fatalf("whitelisted OPTIONS status=%d body=%s, want 204", optRec.Code, optRec.Body.String())
+	}
+	if optRec.Header().Get("Access-Control-Allow-Origin") != "https://cratescout.example.com" {
+		t.Fatalf("bad ACAO: %q", optRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+	if optRec.Header().Get("Vary") != "Origin" {
+		t.Fatalf("bad Vary: %q", optRec.Header().Get("Vary"))
+	}
+	if optRec.Header().Get("Access-Control-Allow-Methods") != "GET, POST, OPTIONS" {
+		t.Fatalf("bad Allow-Methods: %q", optRec.Header().Get("Access-Control-Allow-Methods"))
+	}
+	if optRec.Header().Get("Access-Control-Allow-Headers") != "Content-Type" {
+		t.Fatalf("bad Allow-Headers: %q", optRec.Header().Get("Access-Control-Allow-Headers"))
+	}
+
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/intake/preview", strings.NewReader(`{"artist":"Lamp","title":"恋人へ"}`))
+	postReq.Host = "127.0.0.1:8080"
+	postReq.Header.Set("Origin", "https://cratescout.example.com")
+	postReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	postRec := httptest.NewRecorder()
+	corsHandler.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("whitelisted POST status=%d body=%s, want 200", postRec.Code, postRec.Body.String())
+	}
+	if postRec.Header().Get("Access-Control-Allow-Origin") != "https://cratescout.example.com" {
+		t.Fatalf("whitelisted POST missing ACAO: %q", postRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 3. Non-whitelisted Origin still receives 403 and no CORS headers.
+	for _, method := range []string{http.MethodOptions, http.MethodPost} {
+		req := httptest.NewRequest(method, "/api/v1/intake/preview", strings.NewReader(`{"artist":"Lamp","title":"恋人へ"}`))
+		req.Host = "127.0.0.1:8080"
+		req.Header.Set("Origin", "https://evil.example.com")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		corsHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("unlisted %s status=%d body=%s, want 403", method, rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("unlisted %s unexpectedly set ACAO=%q", method, got)
+		}
+	}
+
+	// 4. Intake disabled + whitelisted Origin OPTIONS still returns 403 without CORS headers.
+	disabledHandler := NewReadOnlyAPIHandler(NewLedgerService(db), NewAssetService(db), ServeOptions{
+		AppVersion:    "test",
+		IntakeEnabled: false,
+		CORSOrigins:   []string{"https://cratescout.example.com"},
+	})
+	disReq := httptest.NewRequest(http.MethodOptions, "/api/v1/intake/preview", nil)
+	disReq.Host = "127.0.0.1:8080"
+	disReq.Header.Set("Origin", "https://cratescout.example.com")
+	disRec := httptest.NewRecorder()
+	disabledHandler.ServeHTTP(disRec, disReq)
+	if disRec.Code != http.StatusForbidden || disRec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("disabled intake OPTIONS status=%d ACAO=%q, want 403 and empty ACAO",
+			disRec.Code, disRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 5. Non-intake routes do NOT emit CORS headers and still block cross-origin writes.
+	metaReq := httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil)
+	metaReq.Host = "127.0.0.1:8080"
+	metaReq.Header.Set("Origin", "https://cratescout.example.com")
+	metaRec := httptest.NewRecorder()
+	corsHandler.ServeHTTP(metaRec, metaReq)
+	if metaRec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("non-intake GET /api/v1/meta leaked ACAO=%q", metaRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+	popReq := httptest.NewRequest(http.MethodPost, "/api/v1/pop/views", strings.NewReader(`{"work_id":"w1"}`))
+	popReq.Host = "127.0.0.1:8080"
+	popReq.Header.Set("Origin", "https://cratescout.example.com")
+	popReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	popRec := httptest.NewRecorder()
+	corsHandler.ServeHTTP(popRec, popReq)
+	if popRec.Code != http.StatusForbidden || popRec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("non-intake POST /api/v1/pop/views status=%d ACAO=%q, want 403 and empty ACAO",
+			popRec.Code, popRec.Header().Get("Access-Control-Allow-Origin"))
+	}
+
+	// 6. RunServe rejects wildcard '*' and invalid Origin strings with ExitUsage.
+	for _, bad := range []string{
+		"*",
+		"https://cratescout.example.com,*",
+		"https://cratescout.example.com/api",
+		"ftp://cratescout.example.com",
+		"cratescout.example.com",
+		"https://cratescout.example.com?a=1",
+	} {
+		code, _, errOut := execCLI(t, func(a []string, o, e *bytes.Buffer) int { return RunServe(a, o, e) },
+			"--db", dbPath, "--enable-intake", "--cors-origin", bad)
+		if code != ExitUsage {
+			t.Fatalf("RunServe --cors-origin %q exit=%d stderr=%s, want %d", bad, code, errOut, ExitUsage)
+		}
 	}
 }
