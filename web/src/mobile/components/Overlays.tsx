@@ -1,16 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  Camera,
-  Compass,
-  Disc3,
-  Home,
-  Layers,
-  Music2,
-  Search,
-  X,
-} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApiPopAlbum,
+  ClassicalComposerSummary,
   ClassicalWorkSummaryDTO,
   DataSourceMode,
   IntakeSearchCandidate,
@@ -20,6 +11,7 @@ import type {
   SearchResponseDTO,
 } from "../types";
 import { mobileApi } from "../api";
+import { ERA_LABELS } from "../palettes";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { BottomSheet } from "./BottomSheet";
 import {
@@ -27,6 +19,7 @@ import {
   formatCatalogueCode,
   resolveSearchHitTarget,
 } from "../navigation";
+import { getArtistInitialChar } from "./shared";
 
 interface BottomDockProps {
   mode: DataSourceMode;
@@ -35,6 +28,7 @@ interface BottomDockProps {
   intakeEnabled: boolean;
   popAlbums: ApiPopAlbum[];
   classicalWorks: ClassicalWorkSummaryDTO[];
+  classicalComposers: ClassicalComposerSummary[];
   currentPopIdx: number;
   currentClassicalIdx: number;
   onSelectView: (view: MobileViewId) => void;
@@ -45,6 +39,15 @@ interface BottomDockProps {
   onIntakeCommitted: () => void;
 }
 
+const MAX_NAVI_HITS = 12;
+const QUICK_SEARCH_HINTS = [
+  { query: "巴赫", tag: "古典作曲家" },
+  { query: "BWV", tag: "作品编号" },
+  { query: "Lamp", tag: "流行艺人" },
+  { query: "OK Computer", tag: "流行专辑" },
+  { query: "Gould", tag: "演绎者" },
+] as const;
+
 export function BottomOverlays({
   mode,
   view,
@@ -52,6 +55,7 @@ export function BottomOverlays({
   intakeEnabled,
   popAlbums,
   classicalWorks,
+  classicalComposers,
   currentPopIdx,
   currentClassicalIdx,
   onSelectView,
@@ -70,6 +74,11 @@ export function BottomOverlays({
   const [navSheetOpen, setNavSheetOpen] = useState(false);
   const [intakeSheetOpen, setIntakeSheetOpen] = useState(false);
 
+  // Quick Navigator state
+  const [naviFilter, setNaviFilter] = useState("");
+  const [naviActiveLetter, setNaviActiveLetter] = useState<string | null>(null);
+  const [scrubIdx, setScrubIdx] = useState(0);
+
   // Intake form state
   const [intakeTab, setIntakeTab] = useState<"lookup" | "ndjson">("lookup");
   const [barcode, setBarcode] = useState("");
@@ -84,6 +93,15 @@ export function BottomOverlays({
 
   const pressTimer = useRef<number | null>(null);
   const longPressed = useRef(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Sync navigator scrubber when opening
+  useEffect(() => {
+    if (!navSheetOpen) return;
+    setNaviFilter("");
+    setNaviActiveLetter(null);
+    setScrubIdx(view === "classical" ? currentClassicalIdx : currentPopIdx);
+  }, [navSheetOpen, view, currentPopIdx, currentClassicalIdx]);
 
   // Debounced (180ms) backend FTS5 search
   useEffect(() => {
@@ -122,7 +140,7 @@ export function BottomOverlays({
     pressTimer.current = window.setTimeout(() => {
       longPressed.current = true;
       setHallPopoverOpen((v) => !v);
-    }, 360);
+    }, 320);
   };
 
   const handleHomePointerUp = () => {
@@ -134,16 +152,21 @@ export function BottomOverlays({
       if (hallPopoverOpen) {
         setHallPopoverOpen(false);
       } else if (view === "lobby") {
-        setHallPopoverOpen(true);
+        document.getElementById("ml-home-scroll")?.scrollTo({ top: 0, behavior: "smooth" });
       } else {
         onSelectView("lobby");
       }
     }
   };
 
-  const handleSelectHit = (hit: SearchHitDTO) => {
+  const closeSearch = () => {
     setSearchFocused(false);
     setSearchQuery("");
+    searchInputRef.current?.blur();
+  };
+
+  const handleSelectHit = (hit: SearchHitDTO) => {
+    closeSearch();
     const target = resolveSearchHitTarget(hit);
     if (target) {
       onOpenDetail(target.type, target.id);
@@ -246,11 +269,96 @@ export function BottomOverlays({
     }
   };
 
-  const searchGroups: Array<{ key: keyof Pick<SearchResponseDTO, "works" | "albums" | "people" | "catalogs">; label: string }> = [
-    { key: "works", label: "古典作品" },
-    { key: "albums", label: "流行专辑" },
-    { key: "people", label: "作曲家 / 艺人 / 演奏" },
-    { key: "catalogs", label: "厂牌 / 编号" },
+  // Quick Navigator computed data
+  const popDecadeCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const a of popAlbums) {
+      if (!a.first_release_year) continue;
+      const dec = `${Math.floor(a.first_release_year / 10) * 10}s`;
+      m.set(dec, (m.get(dec) ?? 0) + 1);
+    }
+    return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [popAlbums]);
+
+  const popByLetter = useMemo(() => {
+    const m = new Map<string, Array<{ album: ApiPopAlbum; idx: number }>>();
+    popAlbums.forEach((album, idx) => {
+      const key = getArtistInitialChar(album.artist_display);
+      const list = m.get(key) ?? [];
+      list.push({ album, idx });
+      m.set(key, list);
+    });
+    return m;
+  }, [popAlbums]);
+
+  const classicalEraCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const w of classicalWorks) {
+      const era = w.era ?? "other";
+      m.set(era, (m.get(era) ?? 0) + 1);
+    }
+    return [...m.entries()];
+  }, [classicalWorks]);
+
+  const naviHits = useMemo(() => {
+    const q = naviFilter.trim().toLowerCase();
+    if (view === "pop") {
+      if (q) {
+        if (q.startsWith("#")) {
+          const n = parseInt(q.slice(1), 10);
+          if (!Number.isNaN(n) && n >= 1 && n <= popAlbums.length) {
+            return [{ idx: n - 1, title: popAlbums[n - 1].title, sub: popAlbums[n - 1].artist_display, meta: `#${n} · ${popAlbums[n - 1].first_release_year ?? ""}` }];
+          }
+          return [];
+        }
+        return popAlbums
+          .map((a, idx) => ({ a, idx }))
+          .filter(({ a }) =>
+            `${a.title} ${a.artist_display} ${a.first_release_year ?? ""}`.toLowerCase().includes(q)
+          )
+          .map(({ a, idx }) => ({ idx, title: a.title, sub: a.artist_display, meta: `#${idx + 1} · ${a.first_release_year ?? ""}` }));
+      }
+      if (naviActiveLetter) {
+        return (popByLetter.get(naviActiveLetter) ?? []).map(({ album, idx }) => ({
+          idx,
+          title: album.title,
+          sub: album.artist_display,
+          meta: `#${idx + 1} · ${album.first_release_year ?? ""}`,
+        }));
+      }
+      return [];
+    }
+
+    if (!q) return [];
+    if (q.startsWith("#")) {
+      const n = parseInt(q.slice(1), 10);
+      if (!Number.isNaN(n) && n >= 1 && n <= classicalWorks.length) {
+        const w = classicalWorks[n - 1];
+        return [{ idx: n - 1, title: w.title, sub: w.composer_display_name, meta: formatCatalogueCode(w.catalogue_system, w.catalogue_number) || `#${n}` }];
+      }
+      return [];
+    }
+    return classicalWorks
+      .map((w, idx) => ({ w, idx }))
+      .filter(({ w }) =>
+        `${w.title} ${w.composer_display_name} ${w.catalogue_system ?? ""} ${w.catalogue_number ?? ""}`.toLowerCase().includes(q)
+      )
+      .map(({ w, idx }) => ({
+        idx,
+        title: w.title,
+        sub: w.composer_display_name,
+        meta: formatCatalogueCode(w.catalogue_system, w.catalogue_number) || `#${idx + 1}`,
+      }));
+  }, [naviFilter, naviActiveLetter, view, popAlbums, popByLetter, classicalWorks]);
+
+  const searchGroups: Array<{
+    key: keyof Pick<SearchResponseDTO, "works" | "albums" | "people" | "catalogs">;
+    label: string;
+  }> = [
+    { key: "works", label: "古典 · 作品" },
+    { key: "albums", label: "流行 · 专辑" },
+    { key: "people", label: "人物 · 艺人 / 作曲家 / 演绎者" },
+    { key: "catalogs", label: "厂牌 · 目录号" },
   ];
 
   const totalHits = searchResult
@@ -260,39 +368,36 @@ export function BottomOverlays({
       searchResult.catalogs.length
     : 0;
 
+  const naviTotal = view === "classical" ? classicalWorks.length : popAlbums.length;
+  const safeScrub = Math.max(0, Math.min(Math.max(0, naviTotal - 1), scrubIdx));
+  const activeScrubPop = view === "pop" ? popAlbums[safeScrub] : undefined;
+  const activeScrubCl = view === "classical" ? classicalWorks[safeScrub] : undefined;
+
   return (
     <>
-      {/* Hall Popover (Long-press Left Home Orb or tap on Lobby) */}
+      {/* Long-press Hall Popover (above Left Home Orb) */}
       {hallPopoverOpen && (
         <div
-          className="fixed inset-0 z-45"
+          className="ml-home-hold-backdrop"
           onClick={() => setHallPopoverOpen(false)}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="ml-glass-strong fixed left-4 bottom-[76px] w-48 rounded-[var(--r-lg)] p-2 space-y-1 z-50"
-            style={{ marginBottom: "env(safe-area-inset-bottom, 0px)" }}
-          >
+          <div className="ml-home-hold-menu" onClick={(e) => e.stopPropagation()}>
             {[
-              { id: "lobby" as const, label: "大堂 Lobby", icon: Home },
-              { id: "pop" as const, label: "流行唱片馆", icon: Disc3 },
-              { id: "classical" as const, label: "古典音乐馆", icon: Music2 },
-            ].map(({ id, label, icon: Icon }) => (
+              { id: "lobby" as const, label: "大堂 · 今日策展" },
+              { id: "pop" as const, label: "流行馆" },
+              { id: "classical" as const, label: "古典馆" },
+            ].map((item) => (
               <button
-                key={id}
+                key={item.id}
                 type="button"
+                className={`ml-hold-item ${view === item.id ? "active" : ""}`}
                 onClick={() => {
                   setHallPopoverOpen(false);
-                  onSelectView(id);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[var(--r-md)] text-xs font-medium text-left"
-                style={{
-                  background: view === id ? "var(--accent-bg)" : "transparent",
-                  color: view === id ? "var(--accent)" : "var(--text)",
+                  onSelectView(item.id);
                 }}
               >
-                <Icon size={15} />
-                <span>{label}</span>
+                <span>{item.label}</span>
+                {view === item.id && <span className="ml-hold-dot-ind" />}
               </button>
             ))}
           </div>
@@ -300,92 +405,130 @@ export function BottomOverlays({
       )}
 
       {/* Upward Smoked-Glass Search Results Sheet */}
-      {searchFocused && searchQuery.trim().length > 0 && (
-        <div className="ml-search-sheet space-y-3" role="region" aria-label="搜索结果">
-          <div className="flex items-center justify-between text-xs opacity-65">
-            <span>{searching ? "检索中…" : `共 ${totalHits} 条匹配`}</span>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery("");
-                setSearchFocused(false);
-              }}
-              className="opacity-70 hover:opacity-100"
-            >
-              关闭
-            </button>
-          </div>
-
-          {!searching && totalHits === 0 && (
-            <div className="py-6 text-center text-xs opacity-60">
-              未找到匹配结果（支持中文、英文与无重音拼写，如 Dvorak / Bohm）。
-            </div>
-          )}
-
-          {searchResult &&
-            searchGroups.map(({ key, label }) => {
-              const list = searchResult[key];
-              if (!list || list.length === 0) return null;
-              const isExp = !!expandedGroups[key];
-              const shown = isExp ? list : list.slice(0, 5);
-              return (
-                <div key={key} className="space-y-1.5">
-                  <div className="text-[11px] font-medium opacity-55 px-1">
-                    {label} ({list.length})
-                  </div>
-                  {shown.map((hit, hitIdx) => (
-                    <button
-                      key={`${hit.group}-${hit.id || hit.title}-${hitIdx}`}
-                      type="button"
-                      onClick={() => handleSelectHit(hit)}
-                      className="w-full rounded-[var(--r-md)] px-2.5 py-2 text-left hover:bg-[var(--glass)] flex items-center justify-between gap-2"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {hit.cover_url && (
-                          <div className="ml-cover w-9 h-9 shrink-0 rounded-[var(--r-sm)] overflow-hidden">
-                            <img
-                              src={toCoverThumbUrl(hit.cover_url, 300) ?? undefined}
-                              alt=""
-                              loading="lazy"
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium truncate">{hit.title}</div>
-                          {hit.subtitle && (
-                            <div className="text-xs opacity-60 truncate">{hit.subtitle}</div>
+      {searchFocused && (
+        <div className="ml-search-up-backdrop" onClick={closeSearch}>
+          <div
+            className="ml-search-up-sheet"
+            role="region"
+            aria-label="全馆检索结果"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {!searchQuery.trim() ? (
+              <>
+                <div className="ml-cmdk-group-title">快捷直达</div>
+                {QUICK_SEARCH_HINTS.map((h) => (
+                  <button
+                    key={h.query}
+                    type="button"
+                    className="ml-cmdk-hit"
+                    onClick={() => {
+                      setSearchQuery(h.query);
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <span>{h.query}</span>
+                    <span className="ml-cmdk-tag">{h.tag}</span>
+                  </button>
+                ))}
+              </>
+            ) : searching ? (
+              <div style={{ padding: "20px 0", textAlign: "center", fontSize: 13, color: "var(--text-3)" }}>
+                检索中…
+              </div>
+            ) : totalHits === 0 ? (
+              <div style={{ padding: "20px 0", textAlign: "center", fontSize: 13, color: "var(--text-3)" }}>
+                未找到「{searchQuery}」
+              </div>
+            ) : (
+              searchResult &&
+              searchGroups.map(({ key, label }) => {
+                const list = searchResult[key];
+                if (!list || list.length === 0) return null;
+                const isExp = Boolean(expandedGroups[key]);
+                const shown = isExp ? list : list.slice(0, 5);
+                return (
+                  <div key={key}>
+                    <div className="ml-cmdk-group-title">
+                      {label} ({list.length})
+                    </div>
+                    {shown.map((hit, hitIdx) => (
+                      <button
+                        key={`${hit.group}-${hit.id || hit.title}-${hitIdx}`}
+                        type="button"
+                        className="ml-cmdk-hit"
+                        onClick={() => handleSelectHit(hit)}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                          {hit.cover_url && (
+                            <div
+                              style={{
+                                width: 34,
+                                height: 34,
+                                borderRadius: 5,
+                                overflow: "hidden",
+                                flexShrink: 0,
+                                background: "var(--hero-grad)",
+                              }}
+                            >
+                              <img
+                                src={toCoverThumbUrl(hit.cover_url, 300) ?? undefined}
+                                alt=""
+                                loading="lazy"
+                                style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                              />
+                            </div>
                           )}
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 560, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {hit.title}
+                            </div>
+                            {hit.subtitle && (
+                              <div style={{ fontSize: 11, color: "var(--text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {hit.subtitle}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <span className="ml-mono text-[10px] opacity-45 shrink-0">
-                        {hit.repertoire === "classical" ? "古典" : "流行"}
-                      </span>
-                    </button>
-                  ))}
-                  {!isExp && list.length > 5 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setExpandedGroups((prev) => ({ ...prev, [key]: true }))
-                      }
-                      className="w-full py-1.5 text-center text-xs font-medium"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      展开全部 {list.length} 条
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                        <span className="ml-cmdk-tag">
+                          {hit.repertoire === "classical" ? "古典" : "流行"}
+                        </span>
+                      </button>
+                    ))}
+                    {!isExp && list.length > 5 && (
+                      <button
+                        type="button"
+                        style={{
+                          width: "100%",
+                          border: "none",
+                          background: "transparent",
+                          color: "var(--accent)",
+                          fontSize: 12,
+                          fontWeight: 560,
+                          padding: "6px 0",
+                          cursor: "pointer",
+                        }}
+                        onClick={() =>
+                          setExpandedGroups((prev) => ({ ...prev, [key]: true }))
+                        }
+                      >
+                        展开全部 {list.length} 条
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
-      {/* 3-Part Liquid Glass Bottom Dock */}
-      <nav aria-label="底部液态玻璃导航栏" className="ml-bottom-dock">
+      {/* 52px 3-Part Liquid Glass Bottom Dock */}
+      <div className="ml-bottom-scrim" aria-hidden="true" />
+      <nav aria-label="主导航" className="ml-bottom-dock">
+        {/* LEFT ORB: Tap = Home/ScrollTop, Long-press = Halls Popover */}
         <button
           type="button"
-          className="ml-dock-orb"
+          className={`ml-dock-orb ${view === "lobby" ? "is-home-active" : ""}`}
           onPointerDown={handleHomePointerDown}
           onPointerUp={handleHomePointerUp}
           onPointerLeave={() => {
@@ -394,283 +537,522 @@ export function BottomOverlays({
               pressTimer.current = null;
             }
           }}
-          aria-label="回大堂或长按切换分馆"
+          aria-label="主页，长按切换分馆"
           title="轻触回大堂，长按切换分馆"
         >
-          {view === "lobby" ? <Layers size={19} /> : <Home size={19} />}
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.95"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5" />
+          </svg>
+          <span className="ml-hold-dot" aria-hidden="true" />
         </button>
 
-        <div className="ml-dock-search">
-          <Search size={16} className="shrink-0 opacity-60" />
+        {/* MIDDLE PILL: Inline Search Input */}
+        <div className={`ml-dock-search-pill ${searchFocused ? "focused" : ""}`}>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            style={{ color: "var(--text-3)", flexShrink: 0 }}
+          >
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
           <input
-            type="search"
+            ref={searchInputRef}
+            type="text"
             value={searchQuery}
             onFocus={() => setSearchFocused(true)}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索作品、专辑、艺人、编号…"
+            placeholder="搜索专辑、作品、艺人…"
             aria-label="全馆检索"
+            autoComplete="off"
           />
           {searchQuery && (
             <button
               type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="清空搜索"
-              className="opacity-60"
+              className="ml-dock-search-clear"
+              onClick={closeSearch}
+              aria-label="清除搜索"
             >
-              <X size={15} />
+              ✕
             </button>
           )}
         </div>
 
+        {/* RIGHT ORB: Quick Navigator (Stage) / Camera Intake (Elsewhere) */}
         <button
           type="button"
-          className="ml-dock-orb"
+          className={`ml-dock-orb ${showNavigatorOrb ? "is-navi-mode" : ""}`}
           onClick={() => {
             if (showNavigatorOrb) setNavSheetOpen(true);
             else setIntakeSheetOpen(true);
           }}
-          aria-label={showNavigatorOrb ? "快速导览目录" : "实体唱片入库"}
-          title={showNavigatorOrb ? "快速导览" : "入库"}
+          aria-label={showNavigatorOrb ? "快速导航" : "拍照识碟与入库"}
+          title={showNavigatorOrb ? "快速导航" : "实体唱片入库"}
         >
-          {showNavigatorOrb ? <Compass size={19} /> : <Camera size={19} />}
+          {showNavigatorOrb ? (
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.95"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <polygon
+                points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"
+                fill="currentColor"
+                stroke="none"
+              />
+            </svg>
+          ) : (
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2" />
+              <circle cx="12" cy="12" r="3.2" />
+            </svg>
+          )}
         </button>
       </nav>
 
-      {/* Quick Navigator Sheet (for Albums / Works immersive stages) */}
+      {/* V5.3.2 Quick Navigator Sheet (Scrubber + #编号 + Decade/Era + A-Z/Composers + Max-12 Hits) */}
       {navSheetOpen && (
-        <BottomSheet onClose={() => setNavSheetOpen(false)} ariaLabel="快速导览">
-            <div className="flex items-center justify-between">
-              <div className="ml-serif text-base font-semibold">
-                {view === "pop" ? `快速导览 · ${popAlbums.length} 张专辑` : `快速导览 · ${classicalWorks.length} 部作品`}
+        <BottomSheet onClose={() => setNavSheetOpen(false)} ariaLabel="快速导航">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div>
+              <div style={{ fontSize: 15.5, fontWeight: 720, color: "var(--text)" }}>
+                {view === "classical" ? "古典快速导航" : "快速导航"}
               </div>
+              <div className="ml-mono" style={{ fontSize: 10.5, color: "var(--text-3)", marginTop: 1 }}>
+                {view === "classical" ? "编号直达 · 时期与作曲家" : "直达编号 · 时间轴速滑 · A–Z 矩阵"}
+              </div>
+            </div>
+            <button type="button" className="ml-md-btn is-quiet" onClick={() => setNavSheetOpen(false)}>
+              ✕
+            </button>
+          </div>
+
+          <div className="ml-navi-filter-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ color: "var(--text-3)", flexShrink: 0 }}>
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+            <input
+              type="text"
+              value={naviFilter}
+              onChange={(e) => {
+                setNaviFilter(e.target.value);
+                setNaviActiveLetter(null);
+              }}
+              placeholder={view === "classical" ? "筛选作品、作曲家或 #编号…" : "筛选艺人/专辑，或输入 #编号 直达…"}
+              autoComplete="off"
+            />
+          </div>
+
+          {naviTotal > 0 && (
+            <div className="ml-navi-scrub-box">
               <button
                 type="button"
-                onClick={() => setNavSheetOpen(false)}
-                className="p-1 opacity-65"
-                aria-label="关闭导览"
+                className="ml-navi-scrub-preview"
+                onClick={() => {
+                  if (view === "classical") onJumpClassicalIdx(safeScrub);
+                  else onJumpPopIdx(safeScrub);
+                  setNavSheetOpen(false);
+                }}
               >
-                <X size={18} />
+                <span className="ml-navi-scrub-title">
+                  {activeScrubCl
+                    ? `${activeScrubCl.title} · ${activeScrubCl.composer_display_name}`
+                    : activeScrubPop
+                    ? `${activeScrubPop.title} · ${activeScrubPop.artist_display}`
+                    : ""}
+                </span>
+                <span className="ml-navi-scrub-meta">
+                  #{safeScrub + 1}
+                  {activeScrubPop?.first_release_year ? ` · ${activeScrubPop.first_release_year}` : ""}
+                </span>
               </button>
+              <input
+                type="range"
+                className="ml-navi-range"
+                min={0}
+                max={Math.max(0, naviTotal - 1)}
+                value={safeScrub}
+                onChange={(e) => setScrubIdx(Number(e.target.value))}
+                onMouseUp={() => {
+                  if (view === "classical") onJumpClassicalIdx(safeScrub);
+                  else onJumpPopIdx(safeScrub);
+                  setNavSheetOpen(false);
+                }}
+                onTouchEnd={() => {
+                  if (view === "classical") onJumpClassicalIdx(safeScrub);
+                  else onJumpPopIdx(safeScrub);
+                  setNavSheetOpen(false);
+                }}
+                aria-label="馆藏位置速滑条"
+              />
             </div>
-            <div className="space-y-1.5 max-h-[55dvh] overflow-y-auto">
-              {view === "pop"
-                ? popAlbums.map((a, idx) => (
+          )}
+
+          {view === "pop" ? (
+            <>
+              <div>
+                <div className="ml-navi-sec-label">
+                  <span>按年代跳转</span>
+                  <span>年代分布</span>
+                </div>
+                <div className="ml-navi-chips">
+                  {popDecadeCounts.map(([dec, cnt]) => (
                     <button
-                      key={a.id}
+                      key={dec}
                       type="button"
+                      className="ml-navi-chip"
                       onClick={() => {
-                        onJumpPopIdx(idx);
-                        setNavSheetOpen(false);
-                      }}
-                      className="w-full rounded-[var(--r-md)] px-3 py-2 text-left flex items-center justify-between gap-2"
-                      style={{
-                        background: idx === currentPopIdx ? "var(--accent-bg)" : "transparent",
-                        color: idx === currentPopIdx ? "var(--accent)" : "var(--text)",
+                        const yr = parseInt(dec.slice(0, 4), 10);
+                        const idx = popAlbums.findIndex(
+                          (a) => a.first_release_year !== null && a.first_release_year >= yr && a.first_release_year <= yr + 9
+                        );
+                        if (idx >= 0) {
+                          onJumpPopIdx(idx);
+                          setNavSheetOpen(false);
+                        }
                       }}
                     >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{a.title}</div>
-                        <div className="text-xs opacity-60 truncate">{a.artist_display}</div>
-                      </div>
-                      <span className="ml-mono text-xs opacity-50 shrink-0">
-                        {a.first_release_year ?? idx + 1}
-                      </span>
-                    </button>
-                  ))
-                : classicalWorks.map((w, idx) => (
-                    <button
-                      key={w.work_id}
-                      type="button"
-                      onClick={() => {
-                        onJumpClassicalIdx(idx);
-                        setNavSheetOpen(false);
-                      }}
-                      className="w-full rounded-[var(--r-md)] px-3 py-2 text-left flex items-center justify-between gap-2"
-                      style={{
-                        background: idx === currentClassicalIdx ? "var(--accent-bg)" : "transparent",
-                        color: idx === currentClassicalIdx ? "var(--accent)" : "var(--text)",
-                      }}
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{w.title}</div>
-                        <div className="text-xs opacity-60 truncate">
-                          {w.composer_display_name} · {formatCatalogueCode(w.catalogue_system, w.catalogue_number)}
-                        </div>
-                      </div>
-                      <span className="ml-mono text-xs opacity-50 shrink-0">
-                        {w.recording_count}版
-                      </span>
+                      {dec}
+                      <span className="ml-cnt">{cnt}</span>
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="ml-navi-sec-label">
+                  <span>按艺人首字母</span>
+                  <span>点亮字母即有馆藏</span>
+                </div>
+                <div className="ml-navi-az-matrix">
+                  {"ABCDEFGHIJKLMNOPQRSTUVWXYZ#".split("").map((ch) => {
+                    const list = popByLetter.get(ch);
+                    const has = Boolean(list && list.length > 0);
+                    return (
+                      <button
+                        key={ch}
+                        type="button"
+                        className={`ml-navi-az-key ${has ? "" : "empty"} ${naviActiveLetter === ch ? "active" : ""}`}
+                        onClick={() => {
+                          if (!has || !list) return;
+                          if (list.length === 1) {
+                            onJumpPopIdx(list[0].idx);
+                            setNavSheetOpen(false);
+                          } else {
+                            setNaviFilter("");
+                            setNaviActiveLetter(ch);
+                          }
+                        }}
+                      >
+                        {ch}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <div className="ml-navi-sec-label">
+                  <span>按时期跳转</span>
+                  <span>作品分布</span>
+                </div>
+                <div className="ml-navi-chips">
+                  {classicalEraCounts.map(([era, cnt]) => (
+                    <button
+                      key={era}
+                      type="button"
+                      className="ml-navi-chip"
+                      onClick={() => {
+                        const idx = classicalWorks.findIndex((w) => (w.era ?? "other") === era);
+                        if (idx >= 0) {
+                          onJumpClassicalIdx(idx);
+                          setNavSheetOpen(false);
+                        }
+                      }}
+                    >
+                      {ERA_LABELS[era] ?? era}
+                      <span className="ml-cnt">{cnt}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="ml-navi-sec-label">
+                  <span>按作曲家直达</span>
+                  <span>点选定位首部作品</span>
+                </div>
+                <div className="ml-navi-chips">
+                  {classicalComposers.slice(0, 12).map((c) => (
+                    <button
+                      key={c.artist_id}
+                      type="button"
+                      className="ml-navi-chip"
+                      onClick={() => {
+                        const idx = classicalWorks.findIndex((w) => w.composer_artist_id === c.artist_id);
+                        if (idx >= 0) {
+                          onJumpClassicalIdx(idx);
+                          setNavSheetOpen(false);
+                        }
+                      }}
+                    >
+                      {c.display_name}
+                      <span className="ml-cnt">{c.work_count}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {naviHits.length > 0 && (
+            <div className="ml-navi-hits-box">
+              {naviHits.slice(0, MAX_NAVI_HITS).map((h) => (
+                <button
+                  key={`${h.idx}-${h.title}`}
+                  type="button"
+                  className="ml-navi-mini-item"
+                  onClick={() => {
+                    if (view === "classical") onJumpClassicalIdx(h.idx);
+                    else onJumpPopIdx(h.idx);
+                    setNavSheetOpen(false);
+                  }}
+                >
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <strong style={{ fontWeight: 640 }}>{h.title}</strong>
+                    <span style={{ color: "var(--text-3)", fontSize: 11.5 }}> · {h.sub}</span>
+                  </span>
+                  <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
+                    {h.meta}
+                  </span>
+                </button>
+              ))}
+              {naviHits.length > MAX_NAVI_HITS && (
+                <div style={{ padding: "6px 4px 2px", fontSize: 11, color: "var(--text-3)", textAlign: "center" }}>
+                  已显示前 {MAX_NAVI_HITS} / {naviHits.length} 条，可输入更精确关键词
+                </div>
+              )}
             </div>
+          )}
+
+          <div className="ml-navi-footer">
+            <button
+              type="button"
+              className="ml-md-btn is-quiet"
+              onClick={() => {
+                if (naviTotal <= 1) return;
+                const cur = view === "classical" ? currentClassicalIdx : currentPopIdx;
+                let next = cur;
+                while (next === cur) next = Math.floor(Math.random() * naviTotal);
+                if (view === "classical") onJumpClassicalIdx(next);
+                else onJumpPopIdx(next);
+                setNavSheetOpen(false);
+              }}
+            >
+              {view === "classical" ? "随机抽一部" : "随机抽一张"}
+            </button>
+            <span className="ml-mono" style={{ fontSize: 13.5, fontWeight: 700, color: "var(--text)" }}>
+              {safeScrub + 1} / {naviTotal}
+            </span>
+          </div>
         </BottomSheet>
       )}
 
-      {/* Physical Intake Sheet (wired to real /api/v1/intake/*; honest read-only notice) */}
+      {/* Physical Intake Sheet (/api/v1/intake/*) */}
       {intakeSheetOpen && (
         <BottomSheet onClose={() => setIntakeSheetOpen(false)} ariaLabel="实体唱片入库">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="ml-serif text-base font-semibold">实体唱片入库</div>
-                <div className="text-[11px] opacity-60">
-                  {intakeEnabled
-                    ? "已连接 /api/v1/intake/*，提交将直接写入收藏账本"
-                    : "当前服务为只读模式（需 --enable-intake 开启写入）"}
-                </div>
+          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 16.5, fontWeight: 700 }}>实体唱片入库</div>
+              <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+                {intakeEnabled
+                  ? "已连接 /api/v1/intake/*，提交将正式写入收藏账本"
+                  : "当前服务为只读模式（需 --enable-intake 开启写入）"}
               </div>
-              <button
-                type="button"
-                onClick={() => setIntakeSheetOpen(false)}
-                className="p-1 opacity-65"
-                aria-label="关闭入库面板"
-              >
-                <X size={18} />
-              </button>
             </div>
+            <button type="button" className="ml-md-btn is-quiet" onClick={() => setIntakeSheetOpen(false)}>
+              ✕
+            </button>
+          </div>
 
-            <div className="ml-glass rounded-[var(--r-md)] p-3 text-xs opacity-75 leading-relaxed">
-              <strong>CrateScout 拍照识碟（M1 独立伴侣）</strong>：当前阶段请先在 CrateScout 中完成现场识碟与查价；若已导出{" "}
-              <code>intake_item/v1</code> JSON/NDJSON，可直接切到下方「批量导入」写入本馆账本。
-            </div>
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: "var(--r-md)",
+              background: "var(--glass-soft)",
+              fontSize: 12,
+              lineHeight: 1.55,
+              color: "var(--text-2)",
+            }}
+          >
+            <strong>CrateScout 拍照识碟（M1 独立伴侣）</strong>：当前阶段请先在 CrateScout 中完成现场识碟与查价；导出 <code>intake_item/v1</code> 后可直接在下方批量导入账本。
+          </div>
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setIntakeTab("lookup")}
-                className="flex-1 py-2 rounded-full text-xs font-medium"
-                style={{
-                  background: intakeTab === "lookup" ? "var(--accent-bg)" : "var(--glass)",
-                  color: intakeTab === "lookup" ? "var(--accent)" : "var(--text-2)",
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className={`ml-md-btn ${intakeTab === "lookup" ? "is-active" : "is-quiet"}`}
+              style={{ flex: 1 }}
+              onClick={() => setIntakeTab("lookup")}
+            >
+              条码 / 手动检索
+            </button>
+            <button
+              type="button"
+              className={`ml-md-btn ${intakeTab === "ndjson" ? "is-active" : "is-quiet"}`}
+              style={{ flex: 1 }}
+              onClick={() => setIntakeTab("ndjson")}
+            >
+              JSON / NDJSON 导入
+            </button>
+          </div>
+
+          {intakeTab === "lookup" ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              <div style={{ fontSize: 11, color: "var(--text-3)" }}>
+                检索时请三选一：条码、艺人+标题，或厂牌+目录编号。
+              </div>
+              <input
+                type="text"
+                className="ml-input"
+                value={barcode}
+                onChange={(e) => {
+                  setBarcode(e.target.value);
+                  setMatchedCandidate(null);
                 }}
-              >
-                条码 / 手动检索
-              </button>
-              <button
-                type="button"
-                onClick={() => setIntakeTab("ndjson")}
-                className="flex-1 py-2 rounded-full text-xs font-medium"
-                style={{
-                  background: intakeTab === "ndjson" ? "var(--accent-bg)" : "var(--glass)",
-                  color: intakeTab === "ndjson" ? "var(--accent)" : "var(--text-2)",
-                }}
-              >
-                JSON / NDJSON 导入
-              </button>
-            </div>
-
-            {intakeTab === "lookup" ? (
-              <div className="space-y-2.5">
-                <div className="text-[11px] opacity-55">
-                  检索时请三选一：条码、艺人+标题，或厂牌+目录编号。
-                </div>
+                placeholder="条码 Barcode（单独检索）"
+              />
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <input
                   type="text"
-                  value={barcode}
+                  className="ml-input"
+                  value={artist}
                   onChange={(e) => {
-                    setBarcode(e.target.value);
+                    setArtist(e.target.value);
                     setMatchedCandidate(null);
                   }}
-                  placeholder="条码 Barcode（单独检索）"
-                  className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
+                  placeholder="艺人 / 作曲家"
                 />
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={artist}
-                    onChange={(e) => {
-                      setArtist(e.target.value);
-                      setMatchedCandidate(null);
-                    }}
-                    placeholder="艺人 / 作曲家"
-                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => {
-                      setTitle(e.target.value);
-                      setMatchedCandidate(null);
-                    }}
-                    placeholder="专辑 / 作品标题"
-                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={label}
-                    onChange={(e) => {
-                      setLabel(e.target.value);
-                      setMatchedCandidate(null);
-                    }}
-                    placeholder="厂牌 Label（与编号配对）"
-                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
-                  />
-                  <input
-                    type="text"
-                    value={catno}
-                    onChange={(e) => {
-                      setCatno(e.target.value);
-                      setMatchedCandidate(null);
-                    }}
-                    placeholder="目录编号 CatNo"
-                    className="ml-glass w-full rounded-[var(--r-md)] px-3 py-2.5 text-sm bg-transparent outline-none"
-                  />
-                </div>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={intakeBusy}
-                    onClick={handleIntakeLookupAndPreview}
-                    className="ml-glass flex-1 h-10 rounded-full text-xs font-medium disabled:opacity-50"
-                  >
-                    检索候选
-                  </button>
-                  <button
-                    type="button"
-                    disabled={intakeBusy || !intakeEnabled}
-                    onClick={handleIntakeCommit}
-                    className="flex-1 h-10 rounded-full text-xs font-semibold disabled:opacity-45"
-                    style={{
-                      background: "var(--accent-bg)",
-                      color: "var(--accent)",
-                      border: "1px solid var(--accent-line)",
-                    }}
-                  >
-                    确认入库
-                  </button>
-                </div>
+                <input
+                  type="text"
+                  className="ml-input"
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    setMatchedCandidate(null);
+                  }}
+                  placeholder="专辑 / 作品标题"
+                />
               </div>
-            ) : (
-              <div className="space-y-2.5">
-                <textarea
-                  rows={5}
-                  value={ndjsonText}
-                  onChange={(e) => setNdjsonText(e.target.value)}
-                  placeholder='粘贴 intake_item/v1 单条 JSON 或多行 NDJSON…'
-                  className="ml-glass w-full rounded-[var(--r-md)] p-3 text-xs ml-mono bg-transparent outline-none"
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <input
+                  type="text"
+                  className="ml-input"
+                  value={label}
+                  onChange={(e) => {
+                    setLabel(e.target.value);
+                    setMatchedCandidate(null);
+                  }}
+                  placeholder="厂牌 Label"
                 />
+                <input
+                  type="text"
+                  className="ml-input"
+                  value={catno}
+                  onChange={(e) => {
+                    setCatno(e.target.value);
+                    setMatchedCandidate(null);
+                  }}
+                  placeholder="目录编号 CatNo"
+                />
+              </div>
+              <div style={{ display: "flex", gap: 8, paddingTop: 4 }}>
                 <button
                   type="button"
+                  className="ml-md-btn is-quiet"
+                  style={{ flex: 1, height: 40 }}
+                  disabled={intakeBusy}
+                  onClick={handleIntakeLookupAndPreview}
+                >
+                  检索候选
+                </button>
+                <button
+                  type="button"
+                  className="ml-md-btn is-active"
+                  style={{ flex: 1, height: 40 }}
                   disabled={intakeBusy || !intakeEnabled}
                   onClick={handleIntakeCommit}
-                  className="w-full h-10 rounded-full text-xs font-semibold disabled:opacity-45"
-                  style={{
-                    background: "var(--accent-bg)",
-                    color: "var(--accent)",
-                    border: "1px solid var(--accent-line)",
-                  }}
                 >
-                  提交导入账本
+                  确认入库
                 </button>
               </div>
-            )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+              <textarea
+                rows={5}
+                className="ml-input ml-mono"
+                value={ndjsonText}
+                onChange={(e) => setNdjsonText(e.target.value)}
+                placeholder="粘贴 intake_item/v1 单条 JSON 或多行 NDJSON…"
+              />
+              <button
+                type="button"
+                className="ml-md-btn is-active"
+                style={{ width: "100%", height: 40 }}
+                disabled={intakeBusy || !intakeEnabled}
+                onClick={handleIntakeCommit}
+              >
+                提交导入账本
+              </button>
+            </div>
+          )}
 
-            {intakeFeedback && (
-              <div className="ml-glass rounded-[var(--r-md)] p-3 text-xs leading-relaxed">
-                {intakeFeedback}
-              </div>
-            )}
+          {intakeFeedback && (
+            <div
+              style={{
+                padding: "10px 12px",
+                borderRadius: "var(--r-md)",
+                background: "var(--glass-soft)",
+                fontSize: 12,
+                lineHeight: 1.55,
+                color: "var(--text)",
+              }}
+            >
+              {intakeFeedback}
+            </div>
+          )}
         </BottomSheet>
       )}
     </>

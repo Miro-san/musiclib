@@ -18,6 +18,8 @@ import type {
 import {
   buildAdaptivePalette,
   CLASSICAL_PALETTE,
+  DECADE_DATA,
+  getDecadePalette,
   POP_NEUTRAL_PALETTE,
 } from "./palettes";
 import {
@@ -33,6 +35,14 @@ import { PopHallScreen } from "./components/PopHallScreen";
 import { ClassicalHallScreen } from "./components/ClassicalHallScreen";
 import { DetailLayer } from "./components/DetailLayers";
 import { BottomOverlays } from "./components/Overlays";
+import {
+  formatAcquiredYM,
+  getAlbumAcquiredRaw,
+  getAlbumDigitalStatus,
+  getAlbumFormatSummary,
+  getAlbumPrimaryLabel,
+} from "./components/shared";
+import { formatCatalogueCode } from "./navigation";
 
 const THEME_STORAGE_KEY = "musiclib_mobile_v5_theme";
 
@@ -58,6 +68,7 @@ export default function MobileGalleryApp({
   const [todayIdx, setTodayIdx] = useState(0);
   const [popAlbumIdx, setPopAlbumIdx] = useState(0);
   const [classicalWorkIdx, setClassicalWorkIdx] = useState(0);
+  const [popActiveDecade, setPopActiveDecade] = useState<string>(DECADE_DATA[0].decade);
 
   // Unified NavigationController stack
   const [navState, setNavState] = useState(createInitialNavState);
@@ -97,7 +108,7 @@ export default function MobileGalleryApp({
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => {
       if (mountedRef.current) setToastMsg(null);
-    }, 2600);
+    }, 2200);
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -135,7 +146,6 @@ export default function MobileGalleryApp({
     loadAll();
   }, [loadAll]);
 
-  // Persist theme
   const handleToggleTheme = () => {
     setTheme((prev) => {
       const next: MobileTheme = prev === "day" ? "night" : "day";
@@ -219,57 +229,87 @@ export default function MobileGalleryApp({
     }
   }, []);
 
-  // Build Lobby Today Curation cards
+  // Build Lobby Today Curation cards with honest metadata
   const todayCards = useMemo<TodayCurationCard[]>(() => {
     const cards: TodayCurationCard[] = [];
     const albumById = new Map(popAlbums.map((a) => [a.id, a]));
 
+    const buildPopCard = (
+      id: string,
+      kind: TodayCurationCard["kind"],
+      tag: string,
+      al: ApiPopAlbum | undefined,
+      fallback: { work_id: string; title: string; artist_name: string; year?: number; meta?: string }
+    ): TodayCurationCard => ({
+      id,
+      kind,
+      hall: "pop",
+      tag,
+      title: al?.title ?? fallback.title,
+      subtitle: al?.artist_display ?? fallback.artist_name,
+      meta: fallback.meta ?? "",
+      year: (al?.first_release_year ?? fallback.year) ? String(al?.first_release_year ?? fallback.year) : undefined,
+      label: al ? getAlbumPrimaryLabel(al) || undefined : undefined,
+      formatSummary: al ? getAlbumFormatSummary(al) || undefined : undefined,
+      acquiredText: al ? formatAcquiredYM(getAlbumAcquiredRaw(al)) || undefined : undefined,
+      digitalStatus: al ? getAlbumDigitalStatus(al) : "none",
+      blurb: al?.archive?.liner_notes?.trim() || undefined,
+      coverUrl: al?.cover_url ?? null,
+      dominantRgb: al?.dominant_rgb ?? null,
+      targetType: "pop-album",
+      targetId: fallback.work_id,
+    });
+
     if (popToday) {
       for (const item of popToday.on_this_day.slice(0, 2)) {
-        const al = albumById.get(item.work_id);
-        cards.push({
-          id: `otd-${item.work_id}`,
-          kind: "on_this_day",
-          hall: "pop",
-          tag: "历史上的今天",
-          title: item.title,
-          subtitle: item.artist_name,
-          meta: `${item.release_year} 年发行`,
-          coverUrl: al?.cover_url ?? null,
-          dominantRgb: al?.dominant_rgb ?? null,
-          targetType: "pop-album",
-          targetId: item.work_id,
-        });
+        cards.push(
+          buildPopCard(`otd-${item.work_id}`, "on_this_day", "历史上的今天", albumById.get(item.work_id), {
+            work_id: item.work_id,
+            title: item.title,
+            artist_name: item.artist_name,
+            year: item.release_year,
+            meta: `${item.release_year} 年发行`,
+          })
+        );
       }
       for (const item of popToday.long_unplayed.slice(0, 2)) {
-        const al = albumById.get(item.work_id);
-        cards.push({
-          id: `unp-${item.work_id}`,
-          kind: "long_unplayed",
-          hall: "pop",
-          tag: "久未翻阅",
-          title: item.title,
-          subtitle: item.artist_name,
-          meta: `已有 ${item.days_unviewed} 天未翻看`,
-          coverUrl: al?.cover_url ?? null,
-          dominantRgb: al?.dominant_rgb ?? null,
-          targetType: "pop-album",
-          targetId: item.work_id,
-        });
+        cards.push(
+          buildPopCard(
+            `unp-${item.work_id}`,
+            "long_unplayed",
+            `${item.days_unviewed} 天未翻`,
+            albumById.get(item.work_id),
+            {
+              work_id: item.work_id,
+              title: item.title,
+              artist_name: item.artist_name,
+              meta: `已有 ${item.days_unviewed} 天未翻看`,
+            }
+          )
+        );
       }
     }
 
-    // Always add a Classical pick if available
     if (classicalWorks.length > 0) {
       const topWork = classicalWorks[0];
+      const cat = formatCatalogueCode(topWork.catalogue_system, topWork.catalogue_number);
+      const rep = topWork.representative_recording;
+      const repText = rep
+        ? `代表录音：${rep.performers.map((p) => p.name).join(" · ") || "未署名"}${rep.recording_year_start ? ` (${rep.recording_year_start})` : ""}`
+        : undefined;
       cards.push({
         id: `cl-pick-${topWork.work_id}`,
         kind: "classical_pick",
         hall: "classical",
-        tag: "古典馆精选",
+        tag: "古典精选",
         title: topWork.title,
         subtitle: topWork.composer_display_name,
-        meta: `${topWork.recording_count} 个录音版本`,
+        meta: cat || `${topWork.recording_count} 录音`,
+        year: topWork.composition_year_text || undefined,
+        label: cat || undefined,
+        formatSummary: `${topWork.recording_count} 录音`,
+        digitalStatus: "none",
+        blurb: repText,
         coverUrl: topWork.cover_url,
         dominantRgb: null,
         targetType: "classical-work",
@@ -277,40 +317,49 @@ export default function MobileGalleryApp({
       });
     }
 
-    // Fallback to first pop album if today is completely empty
     if (cards.length === 0 && popAlbums.length > 0) {
       const first = popAlbums[0];
-      cards.push({
-        id: `pop-first-${first.id}`,
-        kind: "on_this_day",
-        hall: "pop",
-        tag: "馆藏推荐",
-        title: first.title,
-        subtitle: first.artist_display,
-        meta: first.first_release_year ? `${first.first_release_year} 年` : "",
-        coverUrl: first.cover_url ?? null,
-        dominantRgb: first.dominant_rgb ?? null,
-        targetType: "pop-album",
-        targetId: first.id,
-      });
+      cards.push(
+        buildPopCard(`pop-first-${first.id}`, "on_this_day", "馆藏精选", first, {
+          work_id: first.id,
+          title: first.title,
+          artist_name: first.artist_display,
+          year: first.first_release_year ?? undefined,
+        })
+      );
     }
 
     return cards;
   }, [popToday, popAlbums, classicalWorks]);
 
-  // Compute adaptive palette dynamically from active view / active card
+  // V5.3.2 4-Layer Palette Ownership: strictly derived from active topmost identity
   const activePalette = useMemo(() => {
-    const isClassicalDetail =
-      activeDetail &&
-      (activeDetail.type === "classical-work" ||
+    if (activeDetail) {
+      if (
+        activeDetail.type === "classical-work" ||
         activeDetail.type === "classical-composer" ||
-        activeDetail.type === "classical-performer");
+        activeDetail.type === "classical-performer"
+      ) {
+        return CLASSICAL_PALETTE[theme];
+      }
+      if (activeDetail.type === "pop-album") {
+        const alb = popAlbums.find((a) => a.id === activeDetail.id);
+        return buildAdaptivePalette(alb?.dominant_rgb)[theme];
+      }
+      if (activeDetail.type === "pop-artist") {
+        const rep = popAlbums.find((a) => a.primary_artist_id === activeDetail.id);
+        return buildAdaptivePalette(rep?.dominant_rgb)[theme];
+      }
+    }
 
-    if (isClassicalDetail || (!activeDetail && view === "classical")) {
+    if (view === "classical") {
       return CLASSICAL_PALETTE[theme];
     }
 
-    if (!activeDetail && view === "pop") {
+    if (view === "pop") {
+      if (popTab === 2) {
+        return getDecadePalette(popActiveDecade)[theme];
+      }
       if (popTab === 1 || popTab === 3) {
         return POP_NEUTRAL_PALETTE[theme];
       }
@@ -318,16 +367,21 @@ export default function MobileGalleryApp({
       return buildAdaptivePalette(curAlbum?.dominant_rgb)[theme];
     }
 
-    if (!activeDetail && view === "lobby") {
-      const card = todayCards[todayIdx];
-      if (card?.hall === "classical") return CLASSICAL_PALETTE[theme];
-      return buildAdaptivePalette(card?.dominantRgb)[theme];
-    }
+    const card = todayCards[todayIdx];
+    if (card?.hall === "classical") return CLASSICAL_PALETTE[theme];
+    return buildAdaptivePalette(card?.dominantRgb)[theme];
+  }, [
+    activeDetail,
+    view,
+    popTab,
+    popActiveDecade,
+    popAlbums,
+    popAlbumIdx,
+    todayCards,
+    todayIdx,
+    theme,
+  ]);
 
-    return POP_NEUTRAL_PALETTE[theme];
-  }, [activeDetail, view, popTab, popAlbums, popAlbumIdx, todayCards, todayIdx, theme]);
-
-  // Sync mobile theme-color meta tag
   useEffect(() => {
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
@@ -337,12 +391,13 @@ export default function MobileGalleryApp({
 
   const rootStyle = {
     "--bg-base": activePalette.bg,
-    "--orb-1": activePalette.orb1,
-    "--orb-2": activePalette.orb2,
-    "--orb-3": activePalette.orb3,
+    "--shell-bg": activePalette.shellBg,
+    "--silk-1": activePalette.silk1,
+    "--silk-2": activePalette.silk2,
+    "--scrim-bottom": activePalette.scrimBottom,
     "--accent": activePalette.accent,
-    "--accent-bg": activePalette.accentBg,
-    "--accent-line": activePalette.accentLine,
+    "--accent-soft": activePalette.accentSoft,
+    "--accent-glow": activePalette.accentGlow,
     "--hero-grad": activePalette.heroGrad,
   } as React.CSSProperties;
 
@@ -354,7 +409,7 @@ export default function MobileGalleryApp({
   const dataSourceLabel =
     dataSource === "live"
       ? `真实账本 · ${backendMeta?.intake_enabled ? "可入库" : backendMeta?.gallery_writable ? "轻量可写" : "只读"}`
-      : "合成示范样本（只读）";
+      : "合成示范样本 · 只读";
 
   return (
     <div
@@ -362,35 +417,48 @@ export default function MobileGalleryApp({
       data-mobile-theme={theme}
       style={rootStyle}
     >
-      {/* Silk Ambient Background */}
+      {/* 2-Layer Animated Silk Ambient Canvas */}
       <div className="ml-ambient" aria-hidden="true">
-        <div className="ml-ambient-orb ml-ambient-orb-1" />
-        <div className="ml-ambient-orb ml-ambient-orb-2" />
-        <div className="ml-ambient-orb ml-ambient-orb-3" />
+        <div className="ml-silk ml-silk-1" />
+        <div className="ml-silk ml-silk-2" />
       </div>
 
       {/* Main Viewport */}
       <main className="ml-shell">
         {loading ? (
-          <div className="min-h-[70dvh] flex items-center justify-center text-sm opacity-65">
-            正在载入移动唱片馆…
+          <div className="ml-empty-stage">
+            <div className="ml-empty-rule" />
+            <div className="ml-empty-sub">正在载入移动唱片馆…</div>
           </div>
         ) : view === "lobby" ? (
           <LobbyScreen
             theme={theme}
             onToggleTheme={handleToggleTheme}
             dataSourceLabel={dataSourceLabel}
+            isSynthetic={dataSource === "synthetic"}
             todayCards={todayCards}
             todayIdx={todayIdx}
             onTodayIdxChange={setTodayIdx}
             popTotal={popAlbums.length}
+            popArtistsTotal={popArtists.length}
             classicalWorksTotal={classicalWorks.length}
             classicalRecordingsTotal={classicalRecordingsTotal}
             recentPop={popAlbums}
             recentClassical={classicalWorks}
-            onEnterPop={() => setView("pop")}
-            onEnterClassical={() => setView("classical")}
+            onEnterPop={() => {
+              setPopTab(0);
+              setView("pop");
+            }}
+            onEnterPopRecent={() => {
+              setPopTab(3);
+              setView("pop");
+            }}
+            onEnterClassical={() => {
+              setClassicalTab(0);
+              setView("classical");
+            }}
             onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            onToast={showToast}
           />
         ) : view === "pop" ? (
           <PopHallScreen
@@ -403,7 +471,9 @@ export default function MobileGalleryApp({
             artists={popArtists}
             currentAlbumIdx={popAlbumIdx}
             onCurrentAlbumIdxChange={setPopAlbumIdx}
+            onActiveDecadeChange={setPopActiveDecade}
             onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+            onToast={showToast}
           />
         ) : (
           <ClassicalHallScreen
@@ -430,6 +500,7 @@ export default function MobileGalleryApp({
           intakeEnabled={Boolean(backendMeta?.intake_enabled)}
           popAlbums={popAlbums}
           classicalWorks={classicalWorks}
+          classicalComposers={classicalComposers}
           currentPopIdx={popAlbumIdx}
           currentClassicalIdx={classicalWorkIdx}
           onSelectView={(nextView) => setView(nextView)}
@@ -444,6 +515,7 @@ export default function MobileGalleryApp({
       {/* Elevated Detail Layer */}
       {activeDetail && (
         <DetailLayer
+          key={activeDetail.navId}
           mode={dataSource}
           galleryWritable={Boolean(backendMeta?.gallery_writable)}
           entry={activeDetail}
@@ -451,6 +523,10 @@ export default function MobileGalleryApp({
           onPop={handlePopDetail}
           onClearAll={handleClearDetail}
           onPush={handleOpenDetail}
+          onSelectHall={(nextView) => {
+            handleClearDetail();
+            setView(nextView);
+          }}
           onToast={showToast}
         />
       )}

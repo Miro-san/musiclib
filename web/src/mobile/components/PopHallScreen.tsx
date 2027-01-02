@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Disc3, RotateCw, Sun, Moon } from "lucide-react";
 import type {
   ApiPopAlbum,
   ApiPopArtist,
@@ -18,6 +17,17 @@ import {
 } from "../decadeWindow";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { mobileApi } from "../api";
+import {
+  AudioStatusDot,
+  formatAcquiredYM,
+  formatTrackDurationTotal,
+  getAlbumAcquiredRaw,
+  getAlbumDigitalStatus,
+  getAlbumFormatSummary,
+  getAlbumPrimaryLabel,
+  getArtistInitialChar,
+  ThemeToggleIcon,
+} from "./shared";
 
 interface PopHallScreenProps {
   mode: DataSourceMode;
@@ -29,7 +39,9 @@ interface PopHallScreenProps {
   artists: ApiPopArtist[];
   currentAlbumIdx: number;
   onCurrentAlbumIdxChange: (idx: number) => void;
+  onActiveDecadeChange: (decade: string) => void;
   onOpenDetail: (type: NavEntryType, id: string) => void;
+  onToast: (msg: string) => void;
 }
 
 const POP_TABS = ["专辑", "艺人", "年代", "近期"] as const;
@@ -44,7 +56,9 @@ export function PopHallScreen({
   artists,
   currentAlbumIdx,
   onCurrentAlbumIdxChange,
+  onActiveDecadeChange,
   onOpenDetail,
+  onToast,
 }: PopHallScreenProps) {
   const [flippedId, setFlippedId] = useState<string | null>(null);
   const [loadedFullAlbums, setLoadedFullAlbums] = useState<Record<string, ApiPopAlbum>>({});
@@ -53,20 +67,78 @@ export function PopHallScreen({
   const [artistRenderLimit, setArtistRenderLimit] = useState(40);
   const [decadeLimits, setDecadeLimits] = useState<Record<string, number>>({});
 
-  const touchStartX = useRef<number | null>(null);
+  const pagerRef = useRef<HTMLDivElement>(null);
+  const stageScrollRef = useRef<HTMLDivElement>(null);
+  const decadesScrollRef = useRef<HTMLDivElement>(null);
+  const pagerLockUntil = useRef<number>(0);
   const decadeLockUntil = useRef<number>(0);
   const decadeRefs = useRef<Record<string, HTMLElement | null>>({});
 
-  const safeIdx = albums.length > 0 ? Math.max(0, Math.min(albums.length - 1, currentAlbumIdx)) : 0;
-  const windowedIndices = useMemo(
-    () => getWindowedIndices(safeIdx, albums.length, 1),
+  const safeIdx =
+    albums.length > 0 ? Math.max(0, Math.min(albums.length - 1, currentAlbumIdx)) : 0;
+  const windowedSet = useMemo(
+    () => new Set(getWindowedIndices(safeIdx, albums.length, 1)),
     [safeIdx, albums.length]
   );
 
-  // Reset flip when changing active slide
+  // Sync horizontal pager when activeTab changes from parent / tab tap
+  useEffect(() => {
+    const pager = pagerRef.current;
+    if (!pager) return;
+    const target = pager.children[activeTab] as HTMLElement | undefined;
+    if (!target) return;
+    if (Math.abs(pager.scrollLeft - target.offsetLeft) > 8) {
+      pagerLockUntil.current = Date.now() + 380;
+      pager.scrollTo({ left: target.offsetLeft, behavior: "smooth" });
+    }
+  }, [activeTab]);
+
+  // Sync vertical stage scroll when currentAlbumIdx jumps via Quick Navigator
+  useEffect(() => {
+    const sc = stageScrollRef.current;
+    if (!sc || albums.length === 0) return;
+    const h = sc.clientHeight || 1;
+    const curVisIdx = Math.round(sc.scrollTop / h);
+    if (curVisIdx !== safeIdx) {
+      sc.scrollTo({ top: safeIdx * h, behavior: "smooth" });
+    }
+  }, [safeIdx, albums.length]);
+
+  // Clear flip state when moving to another album
   useEffect(() => {
     setFlippedId(null);
   }, [safeIdx]);
+
+  const handlePagerScroll = () => {
+    const pager = pagerRef.current;
+    if (!pager || Date.now() < pagerLockUntil.current) return;
+    const w = pager.offsetWidth || 1;
+    const idx = Math.max(0, Math.min(POP_TABS.length - 1, Math.round(pager.scrollLeft / w))) as PopTabIndex;
+    if (idx !== activeTab) {
+      onTabChange(idx);
+    }
+  };
+
+  const handleStageScroll = () => {
+    const sc = stageScrollRef.current;
+    if (!sc || albums.length === 0) return;
+    const h = sc.clientHeight || 1;
+    const idx = Math.max(0, Math.min(albums.length - 1, Math.round(sc.scrollTop / h)));
+    if (idx !== safeIdx) {
+      onCurrentAlbumIdxChange(idx);
+    }
+  };
+
+  const handleTabClick = (idx: PopTabIndex) => {
+    if (idx === activeTab) return;
+    pagerLockUntil.current = Date.now() + 380;
+    const pager = pagerRef.current;
+    const target = pager?.children[idx] as HTMLElement | undefined;
+    if (pager && target) {
+      pager.scrollTo({ left: target.offsetLeft, behavior: "smooth" });
+    }
+    onTabChange(idx);
+  };
 
   const handleToggleFlip = async (album: ApiPopAlbum) => {
     if (flippedId === album.id) {
@@ -81,22 +153,54 @@ export function PopHallScreen({
         const full = await mobileApi.getPopAlbum(mode, album.id);
         setLoadedFullAlbums((prev) => ({ ...prev, [album.id]: full }));
       } catch {
-        // leave empty state gracefully
+        // leave graceful summary fallback on back face
       } finally {
         setLoadingFlipId(null);
       }
     }
   };
 
-  // Group albums by decade for Pane 2
+  // Sorted artists A–Z
+  const sortedArtists = useMemo(() => {
+    return [...artists].sort((a, b) =>
+      getArtistInitialChar(a.display_name).localeCompare(getArtistInitialChar(b.display_name))
+    );
+  }, [artists]);
+
+  const artistCompleteMap = useMemo(() => {
+    const m = new Map<string, boolean>();
+    for (const a of artists) {
+      m.set(a.artist_id, Boolean(a.badges?.studio_complete));
+    }
+    return m;
+  }, [artists]);
+
+  // Decade grouping
   const albumsByDecade = useMemo(
     () => groupAlbumsByDecade(albums, DECADE_DATA),
     [albums]
   );
 
-  // IntersectionObserver with 450ms programmatic scroll lock for Decades pane
+  const populatedDecades = useMemo(
+    () => DECADE_DATA.filter((d) => (albumsByDecade.map.get(d.decade)?.length ?? 0) > 0),
+    [albumsByDecade]
+  );
+
+  // Ensure activeDecade points to a populated bucket if available
+  useEffect(() => {
+    if (populatedDecades.length === 0) return;
+    if (!populatedDecades.some((d) => d.decade === activeDecade)) {
+      const next = populatedDecades[0].decade;
+      setActiveDecade(next);
+      onActiveDecadeChange(next);
+    }
+  }, [populatedDecades, activeDecade, onActiveDecadeChange]);
+
+  // IntersectionObserver with 450ms jump lock syncing decade anchor & Silk palette
   useEffect(() => {
     if (activeTab !== 2) return;
+    const rootEl = decadesScrollRef.current;
+    if (!rootEl) return;
     const observer = new IntersectionObserver(
       (entries) => {
         const next = resolveActiveDecadeFromIntersections(
@@ -111,389 +215,519 @@ export function PopHallScreen({
         );
         if (next !== activeDecade) {
           setActiveDecade(next);
+          onActiveDecadeChange(next);
         }
       },
-      { rootMargin: "-20% 0px -65% 0px", threshold: 0.05 }
+      { root: rootEl, rootMargin: "-8% 0px -68% 0px", threshold: 0.01 }
     );
-    for (const d of DECADE_DATA) {
+    for (const d of populatedDecades) {
       const el = decadeRefs.current[d.decade];
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [activeTab, albums, activeDecade]);
+  }, [activeTab, populatedDecades, activeDecade, onActiveDecadeChange]);
 
   const jumpToDecade = (decade: string) => {
     decadeLockUntil.current = Date.now() + 450;
     setActiveDecade(decade);
+    onActiveDecadeChange(decade);
     const el = decadeRefs.current[decade];
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    const sc = decadesScrollRef.current;
+    if (el && sc) {
+      sc.scrollTo({ top: Math.max(0, el.offsetTop - 62), behavior: "smooth" });
     }
   };
 
-  const recentAlbums = useMemo(() => {
-    return [...albums]
-      .sort((a, b) => {
-        const ta = a.last_viewed_at ?? "";
-        const tb = b.last_viewed_at ?? "";
-        if (ta !== tb) return tb.localeCompare(ta);
-        return (b.view_count ?? 0) - (a.view_count ?? 0);
-      })
-      .slice(0, 30);
+  // Recent pane grouped by acquisition/viewed year
+  const recentGrouped = useMemo(() => {
+    const decorated = albums.map((a) => {
+      const acq = getAlbumAcquiredRaw(a);
+      const sortKey = acq || a.last_viewed_at || (a.first_release_year ? `${a.first_release_year}-01-01` : "");
+      const yr = acq ? acq.slice(0, 4) : a.last_viewed_at ? a.last_viewed_at.slice(0, 4) : "";
+      return { album: a, acqYM: formatAcquiredYM(acq), sortKey, yr: yr || "近期" };
+    });
+    decorated.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+    const map = new Map<string, typeof decorated>();
+    for (const item of decorated) {
+      const list = map.get(item.yr) ?? [];
+      list.push(item);
+      map.set(item.yr, list);
+    }
+    return [...map.entries()];
   }, [albums]);
 
-  const handleStageTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0]?.clientX ?? null;
-  };
-
-  const handleStageTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null || albums.length <= 1) return;
-    const dx = (e.changedTouches[0]?.clientX ?? 0) - touchStartX.current;
-    touchStartX.current = null;
-    if (Math.abs(dx) < 42) return;
-    if (dx < 0 && safeIdx < albums.length - 1) {
-      onCurrentAlbumIdxChange(safeIdx + 1);
-    } else if (dx > 0 && safeIdx > 0) {
-      onCurrentAlbumIdxChange(safeIdx - 1);
-    }
-  };
-
   return (
-    <div className="pb-6">
-      {/* Top Bar */}
-      <header className="ml-topbar">
-        <div>
-          <div className="ml-serif text-lg font-semibold">流行唱片馆</div>
-          <div className="ml-mono text-[11px] opacity-60">
-            {albums.length} 专辑 · {artists.length} 艺人
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="ml-glass ml-pill-btn"
-          aria-label="切换主题"
-        >
-          {theme === "day" ? <Moon size={14} /> : <Sun size={14} />}
-        </button>
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+      <div className="ml-top-scrim" aria-hidden="true" />
+      <header className="ml-top-chrome">
+        <nav className="ml-pop-top-tabs" role="tablist" aria-label="流行馆子视图">
+          {POP_TABS.map((label, idx) => (
+            <button
+              key={label}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === idx}
+              className={`ml-pop-tab-btn ${activeTab === idx ? "active" : ""}`}
+              onClick={() => handleTabClick(idx as PopTabIndex)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <ThemeToggleIcon theme={theme} onToggle={onToggleTheme} />
       </header>
 
-      {/* 4-pane Segmented Sub-tabs */}
-      <div role="tablist" aria-label="流行馆子视图" className="ml-glass ml-seg-tabs">
-        {POP_TABS.map((label, idx) => (
-          <button
-            key={label}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === idx}
-            onClick={() => onTabChange(idx as PopTabIndex)}
-            className="ml-seg-tab"
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Pane 0: Windowed 3-Slide Immersive Albums Stage */}
-      {activeTab === 0 && (
-        <section
-          aria-label="流行专辑舞台"
-          className="px-4 pt-2"
-          onTouchStart={handleStageTouchStart}
-          onTouchEnd={handleStageTouchEnd}
-        >
+      <div ref={pagerRef} onScroll={handlePagerScroll} className="ml-pager" id="ml-pop-pager">
+        {/* Pane 0: Vertical Snap Frameless Albums Stage (3-Slide Windowed + On-Demand Flip Back) */}
+        <div className="ml-pane" data-pop-view="albums">
           {albums.length === 0 ? (
-            <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-70">
-              当前账本中暂无流行专辑。
+            <div className="ml-empty-stage">
+              <div className="ml-empty-rule" />
+              <div className="ml-empty-title">暂无流行馆藏</div>
+              <div className="ml-empty-sub">通过底部右侧入库按钮登记第一张专辑。</div>
             </div>
           ) : (
-            <>
-              <div className="mb-2 flex items-center justify-between px-1">
-                <span className="ml-mono text-xs opacity-60">
-                  {safeIdx + 1} / {albums.length}
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={safeIdx === 0}
-                    onClick={() => onCurrentAlbumIdxChange(Math.max(0, safeIdx - 1))}
-                    className="ml-glass w-8 h-8 rounded-full flex items-center justify-center disabled:opacity-30"
-                    aria-label="上一张专辑"
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={safeIdx >= albums.length - 1}
-                    onClick={() => onCurrentAlbumIdxChange(Math.min(albums.length - 1, safeIdx + 1))}
-                    className="ml-glass w-8 h-8 rounded-full flex items-center justify-center disabled:opacity-30"
-                    aria-label="下一张专辑"
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Only render the 3-slide window [current-1, current, current+1] */}
-              <div className="relative">
-                {windowedIndices.map((idx) => {
-                  const album = albums[idx];
-                  const isCurrent = idx === safeIdx;
-                  if (!isCurrent) {
-                    // Pre-warm image in hidden adjacent slide without heavy layout cost
-                    return (
-                      <div key={album.id} className="sr-only" aria-hidden="true">
-                        {album.cover_url && <img src={album.cover_url} alt="" />}
-                      </div>
-                    );
-                  }
-
-                  const detailed = loadedFullAlbums[album.id] ?? album;
-                  const tracks = detailed.releases[0]?.tracks ?? [];
-                  const primaryRel = detailed.releases[0]?.release;
-                  const isFlipped = flippedId === album.id;
-
+            <div
+              ref={stageScrollRef}
+              onScroll={handleStageScroll}
+              className="ml-stage-scroll"
+              id="ml-stage-scroll"
+              aria-label="流行专辑舞台"
+            >
+              {albums.map((album, idx) => {
+                const inWindow = windowedSet.has(idx);
+                if (!inWindow) {
+                  // Lightweight snap placeholder keeps scroll height accurate for 1,000+ albums
                   return (
-                    <div key={album.id} className="ml-flip-scene">
-                      <div className={`ml-flip-inner ${isFlipped ? "is-flipped" : ""}`}>
+                    <article
+                      key={album.id}
+                      className="ml-album-slide"
+                      aria-hidden="true"
+                    />
+                  );
+                }
+
+                const isFlipped = flippedId === album.id;
+                const detailed = loadedFullAlbums[album.id] ?? album;
+                const tracks = detailed.releases[0]?.tracks ?? [];
+                const primaryLabel = getAlbumPrimaryLabel(album);
+                const formatSummary = getAlbumFormatSummary(album);
+                const acquiredYM = formatAcquiredYM(getAlbumAcquiredRaw(album));
+                const digStatus = getAlbumDigitalStatus(album);
+                const isGold = album.primary_artist_id
+                  ? Boolean(artistCompleteMap.get(album.primary_artist_id))
+                  : false;
+                const identityLine = [
+                  album.first_release_year ? String(album.first_release_year) : "",
+                  primaryLabel,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                const story = album.archive?.liner_notes?.trim() ?? "";
+
+                return (
+                  <article key={album.id} className="ml-album-slide">
+                    <div className="ml-flip-stage">
+                      <div
+                        className={`ml-flip-inner ${isFlipped ? "is-flipped" : ""}`}
+                        onClick={() => handleToggleFlip(album)}
+                      >
                         {/* Front Face */}
-                        <div className="ml-flip-face ml-glass-hero p-5 space-y-4">
-                          <div
-                            onClick={() => onOpenDetail("pop-album", album.id)}
-                            role="button"
-                            tabIndex={0}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onOpenDetail("pop-album", album.id);
-                              }
-                            }}
-                            className="ml-cover aspect-square w-full max-w-[300px] mx-auto flex items-center justify-center cursor-pointer"
-                          >
-                            {album.cover_url ? (
-                              <img src={album.cover_url} alt={album.title} />
-                            ) : (
-                              <div className="p-6 text-center space-y-2 opacity-65">
-                                <Disc3 size={36} className="mx-auto opacity-50" />
-                                <div className="ml-serif text-lg font-medium">{album.title}</div>
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="space-y-1.5 text-center">
-                            <h2 className="ml-serif text-xl font-semibold leading-snug">
-                              {album.title}
-                            </h2>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (album.primary_artist_id) {
-                                  onOpenDetail("pop-artist", album.primary_artist_id);
-                                }
-                              }}
-                              className="text-sm font-medium hover:underline"
-                              style={{ color: "var(--accent)" }}
-                            >
-                              {album.artist_display}
-                            </button>
-                            <div className="ml-mono text-xs opacity-60 flex items-center justify-center gap-2 flex-wrap">
-                              {album.first_release_year && <span>{album.first_release_year}</span>}
-                              {primaryRel?.format && <span>· {primaryRel.format}</span>}
-                              {primaryRel?.label && <span>· {primaryRel.label}</span>}
-                              <span>· {album.copy_count} 藏品</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => onOpenDetail("pop-album", album.id)}
-                              className="flex-1 h-10 rounded-full text-xs font-semibold transition-transform active:scale-95"
-                              style={{
-                                background: "var(--accent-bg)",
-                                color: "var(--accent)",
-                                border: "1px solid var(--accent-line)",
-                              }}
-                            >
-                              查看档案与版本
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFlip(album)}
-                              className="ml-glass h-10 px-4 rounded-full text-xs font-medium inline-flex items-center gap-1.5"
-                            >
-                              <RotateCw size={13} />
-                              <span>曲目</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Back Face: Tracklist */}
-                        <div className="ml-flip-face ml-flip-back ml-glass-hero p-5 flex flex-col">
-                          <div className="flex items-center justify-between pb-3 border-b border-[var(--glass-border)]">
-                            <div className="min-w-0">
-                              <div className="ml-serif text-base font-semibold truncate">
+                        <div className={`ml-cover-face ml-cover-front ${isGold ? "gold-aura" : ""}`}>
+                          {album.cover_url ? (
+                            <img
+                              src={toCoverThumbUrl(album.cover_url, 600) ?? undefined}
+                              alt={album.title}
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="ml-pop-cover-empty">
+                              {album.first_release_year && (
+                                <div className="ml-mono" style={{ fontSize: 11, color: "var(--accent)", letterSpacing: "0.08em" }}>
+                                  {album.first_release_year}
+                                </div>
+                              )}
+                              <div className="ml-serif" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.2 }}>
                                 {album.title}
                               </div>
-                              <div className="text-xs opacity-60">曲目表</div>
+                              <div style={{ fontSize: 13, color: "var(--text-2)" }}>
+                                {album.artist_display}
+                              </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => setFlippedId(null)}
-                              className="ml-glass ml-pill-btn text-xs"
-                            >
-                              翻回封面
-                            </button>
-                          </div>
+                          )}
+                          <div className="ml-specular-sheen" aria-hidden="true" />
+                        </div>
 
-                          <div className="flex-1 overflow-y-auto py-3 space-y-2">
+                        {/* Back Face: Mounted on demand only when flipped to save DOM/GPU memory */}
+                        {isFlipped && (
+                          <div className="ml-cover-face ml-cover-back">
+                            <div className="ml-back-head">
+                              <span>曲目</span>
+                              <span className="ml-mono">
+                                {loadingFlipId === album.id
+                                  ? "读取中…"
+                                  : tracks.length > 0
+                                  ? `${tracks.length} 首`
+                                  : "暂无曲目"}
+                              </span>
+                            </div>
+
                             {loadingFlipId === album.id ? (
-                              <div className="py-10 text-center text-xs opacity-60">
+                              <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: "var(--text-3)" }}>
                                 正在读取曲目表…
                               </div>
-                            ) : tracks.length === 0 ? (
-                              <div className="py-10 text-center text-xs opacity-60">
-                                该专辑尚未录入曲目表
-                              </div>
+                            ) : tracks.length > 0 ? (
+                              <ul className="ml-back-tracks">
+                                {tracks.map((tr) => (
+                                  <li key={`${tr.disc_number}-${tr.track_number}`}>
+                                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                      <span className="ml-no">
+                                        {String(tr.track_number).padStart(2, "0")}
+                                      </span>
+                                      {tr.title}
+                                    </span>
+                                    {tr.duration && <span className="ml-dur">{tr.duration}</span>}
+                                  </li>
+                                ))}
+                              </ul>
                             ) : (
-                              tracks.map((tr) => (
-                                <div
-                                  key={`${tr.disc_number}-${tr.track_number}`}
-                                  className="flex items-center justify-between gap-3 py-1.5 text-sm border-b border-[var(--glass-border)] last:border-b-0"
-                                >
-                                  <div className="flex items-baseline gap-2.5 min-w-0">
-                                    <span className="ml-mono text-xs opacity-45 w-5 shrink-0">
-                                      {String(tr.track_number).padStart(2, "0")}
-                                    </span>
-                                    <span className="truncate">{tr.title}</span>
-                                  </div>
-                                  {tr.duration && (
-                                    <span className="ml-mono text-xs opacity-50 shrink-0">
-                                      {tr.duration}
-                                    </span>
-                                  )}
+                              <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 8, fontSize: 12.5, color: "var(--text-2)", lineHeight: 1.6 }}>
+                                <div>
+                                  {identityLine || formatSummary || "已登记馆藏版本"}
                                 </div>
-                              ))
+                                {story && (
+                                  <div style={{ color: "var(--text-3)", fontSize: 12 }}>
+                                    {story}
+                                  </div>
+                                )}
+                              </div>
                             )}
+
+                            <div className="ml-cover-back-foot">
+                              <span>
+                                {tracks.length > 0 ? formatTrackDurationTotal(tracks) : "轻点翻回"}
+                              </span>
+                              <button
+                                type="button"
+                                className="ml-back-detail-link"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenDetail("pop-album", album.id);
+                                }}
+                              >
+                                查看完整档案 ›
+                              </button>
+                            </div>
                           </div>
-                        </div>
+                        )}
                       </div>
+                    </div>
+
+                    {/* Frameless Typography Below Cover */}
+                    <div className="ml-slide-info-frameless">
+                      <button
+                        type="button"
+                        className="ml-title-btn ml-today-title-2"
+                        onClick={() => onOpenDetail("pop-album", album.id)}
+                      >
+                        {album.title}
+                      </button>
+                      <button
+                        type="button"
+                        className={`ml-artist-trigger ml-today-artist-line ${isGold ? "studio-complete" : ""}`}
+                        onClick={() => {
+                          if (album.primary_artist_id) {
+                            onOpenDetail("pop-artist", album.primary_artist_id);
+                          } else {
+                            onOpenDetail("pop-album", album.id);
+                          }
+                        }}
+                      >
+                        <span>{album.artist_display}</span>
+                        <span style={{ opacity: 0.5 }}>›</span>
+                      </button>
+                      {identityLine && (
+                        <div className="ml-today-identity-line">{identityLine}</div>
+                      )}
+                      {(formatSummary || acquiredYM || digStatus !== "none") && (
+                        <div className="ml-today-edition-row">
+                          <span className="ml-today-edition-left">{formatSummary}</span>
+                          <span className="ml-today-ownership-right">
+                            {acquiredYM && <span>入藏 {acquiredYM}</span>}
+                            <AudioStatusDot status={digStatus} onToast={onToast} />
+                          </span>
+                        </div>
+                      )}
+                      {story && (
+                        <div
+                          className="ml-today-note-block"
+                          onClick={() => onOpenDetail("pop-album", album.id)}
+                        >
+                          <div className="ml-t-story-2">{story}</div>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Pane 1: Frameless 2-Column Artists Grid */}
+        <div className="ml-pane" data-pop-view="artists">
+          <div className="ml-scroll-page" aria-label="流行艺人列表">
+            {sortedArtists.length === 0 ? (
+              <div className="ml-empty-stage">
+                <div className="ml-empty-rule" />
+                <div className="ml-empty-title">暂无艺人档案</div>
+              </div>
+            ) : (
+              <>
+                <div className="ml-pop-grid-2">
+                  {sortedArtists.slice(0, artistRenderLimit).map((art) => {
+                    const isGold = Boolean(art.badges?.studio_complete);
+                    const total = art.badges?.studio_total || art.badges?.studio_owned || 0;
+                    return (
+                      <button
+                        key={art.artist_id}
+                        type="button"
+                        className="ml-pop-tile"
+                        onClick={() => onOpenDetail("pop-artist", art.artist_id)}
+                      >
+                        <div className="ml-pop-tile-cover">
+                          {art.hero_image_url ? (
+                            <img
+                              src={toCoverThumbUrl(art.hero_image_url, 300) ?? undefined}
+                              alt={art.display_name}
+                              loading="lazy"
+                            />
+                          ) : (
+                            <div className="ml-pop-cover-empty">
+                              <span className="ml-serif" style={{ fontSize: 22, fontWeight: 700, opacity: 0.72 }}>
+                                {art.display_name.slice(0, 2)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div
+                          className="ml-pop-tile-title"
+                          style={isGold ? { color: "var(--gold)" } : undefined}
+                        >
+                          {art.display_name}
+                        </div>
+                        <div className="ml-pop-tile-meta">
+                          <span>
+                            {art.badges.studio_owned}
+                            {total > 0 ? ` / ${total}` : ""} 专辑
+                          </span>
+                          {isGold && (
+                            <span className="ml-gold-breathe" style={{ color: "var(--gold)" }}>
+                              ◎ 全集
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {sortedArtists.length > artistRenderLimit && (
+                  <button
+                    type="button"
+                    className="ml-md-btn is-quiet"
+                    style={{ width: "100%", marginTop: 22 }}
+                    onClick={() => setArtistRenderLimit((n) => n + 40)}
+                  >
+                    展开更多艺人（剩余 {sortedArtists.length - artistRenderLimit}）
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Pane 2: Decades with Wrapping Anchors, Verdict Box & Palette Sync */}
+        <div className="ml-pane" data-pop-view="decades">
+          <div ref={decadesScrollRef} className="ml-scroll-page" aria-label="年代浏览">
+            {albums.length === 0 ? (
+              <div className="ml-empty-stage">
+                <div className="ml-empty-rule" />
+                <div className="ml-empty-title">暂无年代分组</div>
+              </div>
+            ) : (
+              <>
+                {populatedDecades.length > 0 && (
+                  <div className="ml-decade-wrap-strip">
+                    {populatedDecades.map((d) => (
+                      <button
+                        key={d.decade}
+                        type="button"
+                        className={`ml-decade-anchor-btn ${activeDecade === d.decade ? "active" : ""}`}
+                        onClick={() => jumpToDecade(d.decade)}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {populatedDecades.map((d, secIdx) => {
+                  const list = albumsByDecade.map.get(d.decade) ?? [];
+                  if (list.length === 0) return null;
+                  const visibleCount = getDecadeVisibleCount(d.decade, list.length, decadeLimits);
+                  const visibleList = list.slice(0, visibleCount);
+                  return (
+                    <div
+                      key={d.decade}
+                      data-decade={d.decade}
+                      ref={(el) => {
+                        decadeRefs.current[d.decade] = el;
+                      }}
+                    >
+                      <div className={`ml-pop-sec-head ${secIdx === 0 ? "is-first" : ""}`}>
+                        <span className="ml-pop-sec-title">{d.label}</span>
+                        <span className="ml-pop-sec-count">{list.length} 张</span>
+                      </div>
+                      <div className="ml-decade-verdict-box">
+                        <div className="ml-decade-verdict-title">{d.title}</div>
+                        <div className="ml-decade-verdict-text">{d.verdict}</div>
+                      </div>
+                      <div className="ml-pop-grid-2">
+                        {visibleList.map((album) => {
+                          const fmt = getAlbumFormatSummary(album);
+                          return (
+                            <button
+                              key={album.id}
+                              type="button"
+                              className="ml-pop-tile"
+                              onClick={() => onOpenDetail("pop-album", album.id)}
+                            >
+                              <div className="ml-pop-tile-cover">
+                                {album.cover_url ? (
+                                  <img
+                                    src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
+                                    alt={album.title}
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
+                                    <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
+                                      {album.title}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                              <div className="ml-pop-tile-title">{album.title}</div>
+                              <div className="ml-pop-tile-sub">
+                                {[album.artist_display, album.first_release_year ? String(album.first_release_year) : ""]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </div>
+                              {(fmt || getAlbumDigitalStatus(album) !== "none") && (
+                                <div className="ml-pop-tile-meta">
+                                  <span>{fmt}</span>
+                                  <AudioStatusDot status={getAlbumDigitalStatus(album)} onToast={onToast} />
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {list.length > visibleCount && (
+                        <button
+                          type="button"
+                          className="ml-md-btn is-quiet"
+                          style={{ width: "100%", marginTop: 18 }}
+                          onClick={() =>
+                            setDecadeLimits((prev) => expandDecadeLimit(prev, d.decade))
+                          }
+                        >
+                          展开本年代更多（剩余 {list.length - visibleCount} 张）
+                        </button>
+                      )}
                     </div>
                   );
                 })}
-              </div>
-            </>
-          )}
-        </section>
-      )}
 
-      {/* Pane 1: Pop Artists 2-column Grid */}
-      {activeTab === 1 && (
-        <section aria-label="流行艺人列表" className="px-4 pt-1 space-y-3">
-          {artists.length === 0 ? (
-            <div className="ml-glass-hero rounded-[var(--r-lg)] p-8 text-center text-sm opacity-70">
-              暂无艺人档案。
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                {artists.slice(0, artistRenderLimit).map((art) => (
-                  <button
-                    key={art.artist_id}
-                    type="button"
-                    onClick={() => onOpenDetail("pop-artist", art.artist_id)}
-                    className="ml-glass rounded-[var(--r-lg)] p-3.5 text-left space-y-2.5 active:scale-[0.97] transition-transform"
-                  >
-                    <div className="ml-cover aspect-square w-full flex items-center justify-center">
-                      {art.hero_image_url ? (
-                        <img
-                          src={toCoverThumbUrl(art.hero_image_url, 300) ?? undefined}
-                          alt={art.display_name}
-                          loading="lazy"
-                        />
-                      ) : (
-                        <span className="ml-serif text-xl opacity-50">
-                          {art.display_name.slice(0, 2)}
-                        </span>
+                {albumsByDecade.older.length > 0 && (() => {
+                  const olderList = albumsByDecade.older;
+                  const olderVisible = getDecadeVisibleCount("older", olderList.length, decadeLimits);
+                  return (
+                    <div>
+                      <div className={`ml-pop-sec-head ${populatedDecades.length === 0 ? "is-first" : ""}`}>
+                        <span className="ml-pop-sec-title">更早 / 年份未注</span>
+                        <span className="ml-pop-sec-count">{olderList.length} 张</span>
+                      </div>
+                      <div className="ml-pop-grid-2">
+                        {olderList.slice(0, olderVisible).map((album) => (
+                          <button
+                            key={album.id}
+                            type="button"
+                            className="ml-pop-tile"
+                            onClick={() => onOpenDetail("pop-album", album.id)}
+                          >
+                            <div className="ml-pop-tile-cover">
+                              {album.cover_url ? (
+                                <img
+                                  src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
+                                  alt={album.title}
+                                  loading="lazy"
+                                />
+                              ) : (
+                                <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
+                                  <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
+                                    {album.title}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                            <div className="ml-pop-tile-title">{album.title}</div>
+                            <div className="ml-pop-tile-sub">{album.artist_display}</div>
+                          </button>
+                        ))}
+                      </div>
+                      {olderList.length > olderVisible && (
+                        <button
+                          type="button"
+                          className="ml-md-btn is-quiet"
+                          style={{ width: "100%", marginTop: 18 }}
+                          onClick={() => setDecadeLimits((prev) => expandDecadeLimit(prev, "older"))}
+                        >
+                          展开更多（剩余 {olderList.length - olderVisible} 张）
+                        </button>
                       )}
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm truncate">{art.display_name}</div>
-                      <div className="ml-mono text-[11px] opacity-60 mt-0.5">
-                        {art.badges.studio_owned} 张收录
-                        {art.badges.studio_complete ? " · 完集" : ""}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
-              {artists.length > artistRenderLimit && (
-                <button
-                  type="button"
-                  onClick={() => setArtistRenderLimit((n) => n + 40)}
-                  className="ml-glass w-full py-2.5 rounded-full text-xs font-medium"
-                >
-                  展开更多艺人（剩余 {artists.length - artistRenderLimit}）
-                </button>
-              )}
-            </>
-          )}
-        </section>
-      )}
-
-      {/* Pane 2: Decades with IntersectionObserver + 450ms Lock */}
-      {activeTab === 2 && (
-        <section aria-label="年代浏览" className="px-4 pt-1 space-y-4">
-          <div className="ml-snap-row -mx-4 px-4 gap-2 sticky top-[62px] z-10 py-1.5">
-            {DECADE_DATA.map((d) => {
-              const count = albumsByDecade.map.get(d.decade)?.length ?? 0;
-              const isAct = activeDecade === d.decade;
-              return (
-                <button
-                  key={d.decade}
-                  type="button"
-                  onClick={() => jumpToDecade(d.decade)}
-                  className="shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors"
-                  style={{
-                    background: isAct ? "var(--accent-bg)" : "var(--glass-strong)",
-                    color: isAct ? "var(--accent)" : "var(--text-2)",
-                    border: `1px solid ${isAct ? "var(--accent-line)" : "var(--glass-border)"}`,
-                  }}
-                >
-                  {d.label} ({count})
-                </button>
-              );
-            })}
+                  );
+                })()}
+              </>
+            )}
           </div>
+        </div>
 
-          <div className="space-y-6">
-            {DECADE_DATA.map((d) => {
-              const list = albumsByDecade.map.get(d.decade) ?? [];
-              if (list.length === 0) return null;
-              const visibleCount = getDecadeVisibleCount(d.decade, list.length, decadeLimits);
-              const visibleList = list.slice(0, visibleCount);
-              return (
-                <div
-                  key={d.decade}
-                  data-decade={d.decade}
-                  ref={(el) => {
-                    decadeRefs.current[d.decade] = el;
-                  }}
-                  className="space-y-2.5 scroll-mt-28"
-                >
-                  <div className="px-1">
-                    <div className="ml-serif text-lg font-semibold">{d.label}</div>
-                    <div className="text-xs opacity-60">{d.tagline}</div>
+        {/* Pane 3: Year-Grouped Frameless Recent Collection Grid */}
+        <div className="ml-pane" data-pop-view="recent">
+          <div className="ml-scroll-page" aria-label="近期翻阅专辑">
+            {recentGrouped.length === 0 ? (
+              <div className="ml-empty-stage">
+                <div className="ml-empty-rule" />
+                <div className="ml-empty-title">暂无近期记录</div>
+              </div>
+            ) : (
+              recentGrouped.map(([yr, items], groupIdx) => (
+                <div key={yr}>
+                  <div className={`ml-pop-sec-head ${groupIdx === 0 ? "is-first" : ""}`}>
+                    <span className="ml-pop-sec-title">{yr === "近期" ? "近期" : `${yr} 入藏`}</span>
+                    <span className="ml-pop-sec-count">{items.length} 张</span>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    {visibleList.map((album) => (
+                  <div className="ml-pop-grid-2">
+                    {items.map(({ album, acqYM }) => (
                       <button
                         key={album.id}
                         type="button"
+                        className="ml-pop-tile"
                         onClick={() => onOpenDetail("pop-album", album.id)}
-                        className="ml-glass rounded-[var(--r-lg)] p-2.5 text-left space-y-2 active:scale-[0.97] transition-transform"
                       >
-                        <div className="ml-cover aspect-square w-full flex items-center justify-center">
+                        <div className="ml-pop-tile-cover">
                           {album.cover_url ? (
                             <img
                               src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
@@ -501,105 +735,36 @@ export function PopHallScreen({
                               loading="lazy"
                             />
                           ) : (
-                            <span className="ml-serif text-xs opacity-50 px-2 text-center line-clamp-2">
-                              {album.title}
-                            </span>
+                            <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
+                              <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
+                                {album.title}
+                              </div>
+                            </div>
                           )}
                         </div>
-                        <div className="min-w-0 px-0.5">
-                          <div className="text-xs font-semibold truncate">{album.title}</div>
-                          <div className="text-[11px] opacity-60 truncate">
-                            {album.artist_display} · {album.first_release_year ?? ""}
-                          </div>
+                        <div className="ml-pop-tile-title">{album.title}</div>
+                        <div className="ml-pop-tile-sub">{album.artist_display}</div>
+                        <div className="ml-pop-tile-meta">
+                          <span>
+                            {acqYM
+                              ? `入藏 ${acqYM}`
+                              : album.last_viewed_at
+                              ? `翻阅 ${album.last_viewed_at.slice(0, 7).replace("-", ".")}`
+                              : album.first_release_year
+                              ? String(album.first_release_year)
+                              : `${album.copy_count} 藏品`}
+                          </span>
+                          <AudioStatusDot status={getAlbumDigitalStatus(album)} onToast={onToast} />
                         </div>
                       </button>
                     ))}
                   </div>
-                  {list.length > visibleCount && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDecadeLimits((prev) => expandDecadeLimit(prev, d.decade))
-                      }
-                      className="ml-glass w-full py-2 rounded-full text-xs font-medium"
-                    >
-                      展开本年代更多（剩余 {list.length - visibleCount} 张）
-                    </button>
-                  )}
                 </div>
-              );
-            })}
-            {albumsByDecade.older.length > 0 && (() => {
-              const olderList = albumsByDecade.older;
-              const olderVisible = getDecadeVisibleCount("older", olderList.length, decadeLimits);
-              return (
-                <div className="space-y-2.5">
-                  <div className="ml-serif text-base font-semibold px-1">更早 / 年份未注</div>
-                  <div className="grid grid-cols-2 gap-3">
-                    {olderList.slice(0, olderVisible).map((album) => (
-                      <button
-                        key={album.id}
-                        type="button"
-                        onClick={() => onOpenDetail("pop-album", album.id)}
-                        className="ml-glass rounded-[var(--r-lg)] p-2.5 text-left space-y-2"
-                      >
-                        <div className="text-xs font-semibold truncate">{album.title}</div>
-                        <div className="text-[11px] opacity-60 truncate">{album.artist_display}</div>
-                      </button>
-                    ))}
-                  </div>
-                  {olderList.length > olderVisible && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setDecadeLimits((prev) => expandDecadeLimit(prev, "older"))
-                      }
-                      className="ml-glass w-full py-2 rounded-full text-xs font-medium"
-                    >
-                      展开更多（剩余 {olderList.length - olderVisible} 张）
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
+              ))
+            )}
           </div>
-        </section>
-      )}
-
-      {/* Pane 3: Recent */}
-      {activeTab === 3 && (
-        <section aria-label="近期翻阅专辑" className="px-4 pt-1 space-y-2.5">
-          {recentAlbums.map((album) => (
-            <button
-              key={album.id}
-              type="button"
-              onClick={() => onOpenDetail("pop-album", album.id)}
-              className="ml-glass w-full rounded-[var(--r-lg)] p-3 flex items-center gap-3 text-left active:scale-[0.98] transition-transform"
-            >
-              <div className="ml-cover w-14 h-14 shrink-0 flex items-center justify-center">
-                {album.cover_url ? (
-                  <img
-                    src={toCoverThumbUrl(album.cover_url, 300) ?? undefined}
-                    alt={album.title}
-                    loading="lazy"
-                  />
-                ) : (
-                  <Disc3 size={18} className="opacity-45" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold truncate">{album.title}</div>
-                <div className="text-xs opacity-65 truncate">{album.artist_display}</div>
-                <div className="ml-mono text-[11px] opacity-50 mt-0.5">
-                  {album.last_viewed_at
-                    ? `最近翻阅 ${album.last_viewed_at.slice(0, 10)}`
-                    : `${album.first_release_year ?? "年份未注"} · ${album.copy_count} 藏品`}
-                </div>
-              </div>
-            </button>
-          ))}
-        </section>
-      )}
+        </div>
+      </div>
     </div>
   );
 }

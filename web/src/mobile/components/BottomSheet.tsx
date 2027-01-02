@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   computeSheetPullOffset,
   shouldDismissSheet,
@@ -21,89 +21,108 @@ type DragState = {
 };
 
 /**
- * Mobile V5.3 bottom sheet with pull-down-to-dismiss and scroll arbitration.
- * - Stops touch propagation so dragging inside the sheet never triggers
- *   DetailLayer's left-edge swipe-back gesture.
- * - Only pulls the sheet down when `panel.scrollTop <= 0` or dragging from the
- *   grabber handle bar; otherwise lets native vertical scrolling win.
+ * Mobile V5.3.2 floating smoked-glass bottom sheet with pull-down-to-dismiss.
+ * Registers native `touchmove` with `{ passive: false }` so `preventDefault()`
+ * genuinely prevents background scroll bleed on iOS Safari.
  */
 export function BottomSheet({ onClose, ariaLabel, children }: BottomSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const onCloseRef = useRef(onClose);
   const [pullY, setPullY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
 
-  const resetDrag = () => {
-    dragRef.current = null;
-    setIsDragging(false);
-    setPullY(0);
-  };
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    const t = e.touches[0];
-    if (!t) return;
-    const target = e.target as HTMLElement | null;
-    const startedOnHandle = Boolean(target?.closest("[data-sheet-handle='true']"));
-    dragRef.current = {
-      startX: t.clientX,
-      startY: t.clientY,
-      startTime: Date.now(),
-      startedOnHandle,
-      dragging: false,
-      lastDy: 0,
-    };
-  };
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    const drag = dragRef.current;
-    const t = e.touches[0];
+  useEffect(() => {
     const panel = panelRef.current;
-    if (!drag || !t || !panel) return;
+    if (!panel) return;
 
-    const dx = t.clientX - drag.startX;
-    const dy = t.clientY - drag.startY;
-    drag.lastDy = dy;
+    const resetDrag = () => {
+      dragRef.current = null;
+      setIsDragging(false);
+      setPullY(0);
+    };
 
-    if (!drag.dragging) {
-      if (
-        shouldStartSheetPull({
-          scrollTop: panel.scrollTop,
-          startedOnHandle: drag.startedOnHandle,
-          dx,
-          dy,
-        })
-      ) {
-        drag.dragging = true;
-        setIsDragging(true);
-      } else {
-        return;
+    const handleTouchStart = (e: TouchEvent) => {
+      e.stopPropagation();
+      const t = e.touches[0];
+      if (!t) return;
+      const target = e.target as HTMLElement | null;
+      const startedOnHandle = Boolean(target?.closest("[data-sheet-handle='true']"));
+      dragRef.current = {
+        startX: t.clientX,
+        startY: t.clientY,
+        startTime: Date.now(),
+        startedOnHandle,
+        dragging: false,
+        lastDy: 0,
+      };
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      e.stopPropagation();
+      const drag = dragRef.current;
+      const t = e.touches[0];
+      if (!drag || !t) return;
+
+      const dx = t.clientX - drag.startX;
+      const dy = t.clientY - drag.startY;
+      drag.lastDy = dy;
+
+      if (!drag.dragging) {
+        if (
+          shouldStartSheetPull({
+            scrollTop: panel.scrollTop,
+            startedOnHandle: drag.startedOnHandle,
+            dx,
+            dy,
+          })
+        ) {
+          drag.dragging = true;
+          setIsDragging(true);
+        } else {
+          return;
+        }
       }
-    }
 
-    if (drag.dragging) {
-      const offset = computeSheetPullOffset(dy);
-      setPullY(offset);
-      if (offset > 0 && e.cancelable) {
-        e.preventDefault();
+      if (drag.dragging) {
+        const offset = computeSheetPullOffset(dy);
+        setPullY(offset);
+        if (offset > 0 && e.cancelable) {
+          e.preventDefault();
+        }
       }
-    }
-  };
+    };
 
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    const drag = dragRef.current;
-    if (!drag) return;
-    const elapsed = Math.max(1, Date.now() - drag.startTime);
-    const dy = drag.lastDy;
-    const velocityPxPerMs = dy / elapsed;
-    const shouldClose = drag.dragging && shouldDismissSheet({ dy, velocityPxPerMs });
-    resetDrag();
-    if (shouldClose) {
-      onClose();
-    }
-  };
+    const handleTouchEnd = (e: TouchEvent) => {
+      e.stopPropagation();
+      const drag = dragRef.current;
+      if (!drag) return;
+      const elapsed = Math.max(1, Date.now() - drag.startTime);
+      const dy = drag.lastDy;
+      const velocityPxPerMs = dy / elapsed;
+      const shouldClose = drag.dragging && shouldDismissSheet({ dy, velocityPxPerMs });
+      resetDrag();
+      if (shouldClose) {
+        onCloseRef.current();
+      }
+    };
+
+    panel.addEventListener("touchstart", handleTouchStart, { passive: true });
+    panel.addEventListener("touchmove", handleTouchMove, { passive: false });
+    panel.addEventListener("touchend", handleTouchEnd, { passive: true });
+    panel.addEventListener("touchcancel", resetDrag, { passive: true });
+
+    return () => {
+      panel.removeEventListener("touchstart", handleTouchStart);
+      panel.removeEventListener("touchmove", handleTouchMove);
+      panel.removeEventListener("touchend", handleTouchEnd);
+      panel.removeEventListener("touchcancel", resetDrag);
+    };
+  }, []);
 
   return (
     <div
@@ -117,20 +136,16 @@ export function BottomSheet({ onClose, ariaLabel, children }: BottomSheetProps) 
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className="ml-sheet-panel space-y-3"
+        className="ml-sheet-panel"
         style={
           pullY > 0
             ? {
                 transform: `translateY(${pullY}px)`,
-                transition: isDragging ? "none" : "transform 200ms var(--spring-sheet)",
+                transition: isDragging ? "none" : "transform var(--dur-mid) var(--spring-sheet)",
               }
             : undefined
         }
         onClick={(e) => e.stopPropagation()}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={resetDrag}
       >
         <div
           data-sheet-handle="true"
