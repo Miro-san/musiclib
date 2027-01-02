@@ -3,7 +3,7 @@
 > 路线：**先把内核做成可用的收藏账本，再让分支一个个长出来。**（Owner 2026-12-27 确认）
 > 内核定义见 [CORE.md](CORE.md)；已做决定见 [DECISIONS.md](DECISIONS.md)；本文件同时作为**带存档功能的活文档**，每次重要里程碑合入或方向调整时先同步本节再开工。
 
-## 0. 当前进度与红线（2027-01-02 · `main` `4037535` · Schema v9）
+## 0. 当前进度与红线（2027-01-02 · `main` `a930c13` · Schema v9）
 
 > 现阶段策略：**Mac 本地优先 + Mobile `/m` 优先**（PC 馆 `/pc` 与 NAS 部署短期延后）。
 
@@ -13,19 +13,16 @@
 - **B1 数字归档整理 + B5 拆轨首期**：只读 `doctor` + `internal/hygiene` 规则 + `rawmeta` 容器解析 + Apple → MusicBrainz 降级查库；`tidy <plan|apply|resume>` 写入闭环已落地多图无损定点替换、`--embed-cover` 裸轨默认嵌图（过 `before.Verify` 音频流零损门禁）、`H-010` FLAC 流式清洗、`--repertoire classical`、`--split-cue`（FLAC/WAV+CUE 样本级无损拆轨）、递归 `Booklet/` 扫描、专辑标题规格后缀清洗、NFC 指纹规范化、`resume` 保留 `ArchiveRootDir` 以及 `tidy plan` 实体待抓轨只读提示。
 - **B2 数字资产与备份状态**：`asset_*` 5 表（Schema v4）、R-01 状态推导、`musiclib asset <location|register|backup-register|verify|status>` 与列表态 SQL 批量聚合下推均已跑通。
 - **B4 只读外部候选源**：MusicBrainz 实体图谱（含 503 指数退避）与 Discogs 版次/证据（含 `MasterID`）已合入只读适配层与本地缓存。
-- **B3 展厅底座、全库 FTS5 搜索与实体受控入库**：`gallery_*`（Schema v5–v9，含隔离译文表、古典作品/演绎/版本扩展、FTS5 `trigram` + 1–2 字中文 `LIKE` 兜底 + 拉丁变音符折叠、`009_gallery_artist_discography.sql`）；`musiclib gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex>`（LRCLIB 脏数据校验 + 可选 `--translate-lang` 译文通道）；`musiclib classical seed --apply --confirm-reclassify` 单事务重构迁移；实体入库 `--enable-intake` + `/api/v1/intake/{preview,commit,search}` + `musiclib intake import` + `--cors-origin` 精确白名单 + `preview` 幂等重放识别。
+- **B3 展厅底座、全库 FTS5 搜索与实体受控入库**：`gallery_*`（Schema v5–v9，含隔离译文表、古典作品/演绎/版本扩展、FTS5 `trigram` + 1–2 字中文 `LIKE` 兜底 + 拉丁变音符折叠、`009_gallery_artist_discography.sql`）；`musiclib gallery <cover-register|cover-calibrate|lyrics-import|enrich|enrich-batch|sync|status|search-reindex>`（LRCLIB 脏数据校验 + 可选 `--translate-lang` 译文通道）；`musiclib classical seed --apply --confirm-reclassify` 单事务重构迁移；实体入库 `--enable-intake` + `/api/v1/intake/{preview,commit,search,pull-preview,pull-commit}` + `musiclib intake <import|pull>` + `--cors-origin` 精确白名单 + `preview` 幂等重放识别。
 - **Track 1（M2.5 后端自动化 · 已合入 `main` `4037535`，Schema v9）**：① 实体入库后异步 `PostIntakeWorker` 自动补全曲目/Credits/全集目录；② 修复 `StudioComplete` 在 `1/1` 等未同步全集总张数或仍有缺盘时的误报；③ 接线 B4 `GetArtistStudioDiscography` 缓存艺人录音室全集并在 `/api/v1/pop/artists` 透出 `studio_total_source` 与 `missing_studio_albums`；④ 古典馆新增 `GET /api/v1/classical/uncatalogued` 并在 `GET /api/v1/classical/composers` 透出 `uncatalogued_releases` 待编目古典唱片只读兜底列表。
-- **Mobile `/m` V5.3.2 双馆闭环**：独立 `/m` 双馆大堂 + 流行 4 Tab + 古典 4 Tab + 5 详情层 + FTS5 上滑搜索 + 真实主色双缓冲丝绸光效 + 冷启动随机首屏/回馆静默复原 + 实体待抓轨状态区分 + `.ndjson` 文件直选与先预览导入；已完成 Mac 本地 10 专辑 E2E、iPhone 真机联调及与 CrateScout（EdgeOne Makers `c14e859`）导出导入端到端实测。
+- **Track 3（Mobile `/m` V5.4 · 已合入 `main` `357c1d9`）**：流行艺人详情页重设计（肖像 Hero + 无头图模糊封套降级、收集进度微圆环、2 行简介折叠、「最新入藏」焦点卡、2 列馆藏图墙、可折叠未收录录音室专辑 + BottomSheet 手动补充与只读写保护）、4 项色彩修复（Go `ExtractDominantRGB` 极小点缀色保护 + 前端 HSL 黄绿压制、`+24°` 邻近色相、WCAG AA 对比度）、4 项动效修复（画家算法去闪屏、切馆保活、详情/抽屉/Toast 进退场、临界阻尼）、古典待编目区块与流行馆「待抓轨」筛选；已通过真机布局验收。
+- **Track 2（CrateScout → MusicLib 云端待入库队列 · 已合入本地 `main`）**：CrateScout 端（`d97a9e3`）落地 EdgeOne Blob 强一致待入库队列（单条一文件 `queue/pending/<hash>.json`，复用 `SCOUT_ACCESS_TOKEN`）及 `/api/v1/intake-queue/{push,pending,ack}` + 门店单张核对入队 & 存量入库篮一键推送；MusicLib 端（`ddef784`）落地纯 Go 标准库 `internal/adapters/intakequeue`、`musiclib intake pull [--apply]` CLI、`serve` `pull-preview`/`pull-commit` 与 Mobile `/m` 右下角云端同步图标及「云端同步」首 Tab，详见 [branches/intake.md](branches/intake.md)。
+- **Post-Intake Hook-2 与大舞台封面校准（已合入本地 `main` `1601b92`）**：实体入库封面来自 Discogs、非 1:1 或分辨率 `< 600px` 时异步调用 `AppleClient.LookupAlbum`（含多区 storefront 兜底）拉取 `1200×1200bb` 高清正方封面并重算主色，配套 `musiclib gallery cover-calibrate` CLI；Mobile `/m` 大舞台封面改 `object-fit: contain` 防裁切并与下方文字区共用同一居中宽度约束。
 - **Ops 隔离、诊断与工程门禁**：`--data-dir` / `MUSICLIB_DATA_DIR` 统一隔离布局、`logs/server.log` 轮转日志、`reports/` `diagnostic_report/v1`、前端全局/分区 `ErrorBoundary`、`internal/architecture` 五组架构边界测试与 `make check` / `make build-linux` CI 全部就绪。
 
 ### 🚧 做到一半或已知 Bug 的地方
 
-- **Track 2（CrateScout → MusicLib 去手动化 · 已拍板方案 B，待开发）**：目前 iPhone 端仍需导出 `.ndjson` 后手动选文件导入；已拍板走 **EdgeOne 轻量待入库队列（Blob + 个人同步密钥）** 绕开 HTTPS→HTTP Mixed Content（门店扫码确认已购并核对版次后推队列，家里 Mac 拉取自动落账并触发 Post-Intake Hook）。
-- **Track 3（Mobile `/m` V5.4 · 分支 `feat/mobile-artist-redesign-and-polish` 进行中）**：
-  - 流行艺人详情页重设计（肖像 Hero + 无头图模糊封套降级、右上角收集进度微圆环、2 行简介折叠、「最新入藏」焦点卡、2 列馆藏唱片图墙、可折叠「未收录的录音室专辑」与 BottomSheet 手动补充，只读模式写保护，严禁 AI 味引导文案）。
-  - 4 项色彩匹配修复：暗黑/高饱和极小点缀色防发绿/脏黄（含 Go `ExtractDominantRGB` + 前端 HSL 色度压制）、HSL 邻近色相（`+24°`）丝绸光晕与日/夜间 accent 对比度保障、详情层透明复用底层丝绸画布（下层 `.ml-shell` 淡出防透字）、专辑详情冻结头半透明毛玻璃同步。
-  - 4 项动效修复：A/B 双缓冲画家算法去闪屏（旧层 `opacity: 1; z-index: 1` 垫底，新层 `z-index: 2` 淡入）、详情层/BottomSheet/Toast 进退场过渡、`--spring-sheet` 临界阻尼去过冲、切馆保活防闪图并断开非活跃滚动/IO 监听。
-  - 消费 Track 1 古典待编目接口（`uncatalogued_releases`），并在流行馆增加轻量「待抓轨」筛选切换。
+- **Track 2 & Hook-2 端到端实机验收（待 push 后联调）**：两仓代码已合入本地 `main`，待 `git push` 触发 EdgeOne 部署后，配置 `MUSICLIB_INTAKE_QUEUE_URL`/`TOKEN` 做一次从 CrateScout 推送到 Mac `musiclib` 拉取 + Hook-2 封面校准的真实链路验证。
 - **PC 馆（`/pc`）与旧 `/pop` 入口（⏸️ 暂缓）**：PC Gallery V4.0/V4.1 主体已在 `main`，但当前严格优先打透 `/m`，PC 实库联调、旧 `/pop` 下线及 `PopLyricSheet` 增强型逐字 LRC（`<mm:ss.xxx>`）标签剥离均暂缓。
 - **B5 旧数字曲库长尾**：FLAC/WAV + CUE 无损拆轨已落地，但 **APE + CUE** 拆轨、旧曲库批量校验/补正清单与古典乐目录模板（`classical` profile）尚未实现。
 - **B6 / B7 与 NAS 部署（暂缓/未开工）**：NAS 实机部署（含同存储池双共享名物理独立性人工确认）、B6 整箱识碟自动化、B7 播放器适配（Navidrome/Roon）均延后。
@@ -96,9 +93,26 @@ flowchart LR
 ### 1.2 实测沉淀与串行推进队列（2027-01-02）
 
 1. ✅ **Track 1（已合入 `main` `4037535`）**：Post-Intake 自动补全 Hook + 接线 B4 `GetArtistStudioDiscography` 缓存录音室全集与缺盘清单 + 修复 `StudioComplete` 误报 + 古典待编目实体列表。
-2. ⏳ **Track 2（CrateScout / 入库体验升级 · 已拍板方案 B）**：采用 **EdgeOne 轻量待入库队列（Blob + 个人同步密钥）** 绕开 HTTPS→HTTP Mixed Content，完整门店动线为：**店内扫码 → 评估值得买 → 确认已购 → 提示核对具体版本（版次/厂牌/目录号/介质）→ 推入云端待入库队列 → 家里 Mac 拉取自动落账并触发 Post-Intake Hook 补全**。
-3. 🚧 **Track 3（`feat/mobile-artist-redesign-and-polish`，Mobile V5.4）**：基于 `../UI DEMO/musiclib-mobile-artist-v5.4-demo.html` 重设计 `/m` 流行艺人页，修复 4 项色彩与 4 项动效问题，消费古典待编目接口并补流行馆「待抓轨」筛选。
-4. ⏳ **待定专项（文字提取与内容标准）**：专门定一版艺人简介、唱片故事与古典听音定位的文字提取/生成标准（艺人简介为艺人级稳定档案，不随每次入库新专辑重写；事实来源与导赏隔离、字数与语气规范）。
+2. ✅ **Track 2（CrateScout → MusicLib 云端待入库队列 · 已合入本地 `main`）**：CrateScout `d97a9e3`（EdgeOne Blob 强一致队列 + 双场景推送）+ MusicLib `ddef784`（`intake pull` CLI + `pull-preview`/`pull-commit` + `/m` 云端同步 Tab）。
+3. ✅ **Track 3（Mobile V5.4 · 已合入 `main` `357c1d9`）**：重设计 `/m` 流行艺人页，修复 4 项色彩与 4 项动效问题，消费古典待编目接口并补流行馆「待抓轨」筛选。
+4. ✅ **Hook-2 与大舞台封面补丁（已合入本地 `main` `1601b92`）**：iTunes `1200×1200bb` 封面自动校准（含 `gallery cover-calibrate` CLI）+ 大舞台 `.ml-cover-front img` 改 `object-fit: contain` 且与 `.ml-slide-info-frameless` 同宽居中对齐。
+5. ⏳ **下一专项（文字提取与内容标准 + Hook-3）**：专门定一版艺人简介、唱片故事与古典听音定位的文字提取/生成标准（艺人简介为艺人级稳定档案，不随每次入库新专辑重写；事实来源与导赏隔离、字数与语气规范），并推进 Hook-3 古典自动编目。
+
+### 1.3 外部数据源单源单责分工与入库后补全清单（2027-01-02）
+
+为避免多源混用导致封面裁切或字段冲突，全系统统一遵守**单源单责**边界：
+
+| 数据源 | 唯一主责领域 | 兜底/备注 |
+| --- | --- | --- |
+| **Apple / iTunes** | **高清 1:1 封面主源**（`1200×1200bb`）、流行元数据、30 秒试听 | 封面首选；跨区 storefront 兜底（如 `US → DE/JP/GB`）覆盖非美区发行 |
+| **MusicBrainz + CAA** | **艺人完整录音室专辑目录**、古典 `Work/Recording` 关系、MBID | CAA 封面作第 2 顺位兜底 |
+| **Discogs** | **实体唱片版本库**（条码、版次、厂牌/目录号、二手市价） | 实拍/带盒扫图比例不一，封面仅作无数字版时的最后兜底 |
+| **LRCLIB** | 同步 / 纯文本歌词 | 独立歌词通道，不碰封面与目录 |
+
+**入库后自动补全清单（Post-Intake Hook 演进项）**：
+- ✅ **Hook-1（已合入 `main` `4037535`）**：自动补全曲目表、制作人员（Credits）与艺人录音室全集目录/缺盘清单。
+- ✅ **Hook-2（已合入本地 `main` `1601b92`）**：入库落盘封面来自 Discogs、非 1:1 正方形或分辨率 `< 600px` 时，异步调 MusicLib 现成 `AppleClient.LookupAlbum`（含多区 storefront 兜底）拉取 `1200×1200bb` 标准正方封面自动校准并重算主色，配套 `musiclib gallery cover-calibrate` 手动重校与恢复实体原图。
+- ⏳ **Hook-3（古典自动编目与唱片故事）**：扫码/入库阶段识别古典流派并触发 MusicBrainz `GetReleaseGraph` 自动拆作品，唱片故事/听音定位按「文字提取与内容标准」异步落入隔离分支表。
 
 开发环境：macOS（Apple Silicon）直接开发，见 [DEV-MACOS.md](DEV-MACOS.md)。
 
