@@ -22,6 +22,7 @@ interface LobbyScreenProps {
   onToggleTheme: () => void;
   dataSourceLabel: string;
   isSynthetic: boolean;
+  onRetryBackend?: () => void;
   todayCards: TodayCurationCard[];
   todayIdx: number;
   onTodayIdxChange: (idx: number) => void;
@@ -43,6 +44,7 @@ export function LobbyScreen({
   onToggleTheme,
   dataSourceLabel,
   isSynthetic,
+  onRetryBackend,
   todayCards,
   todayIdx,
   onTodayIdxChange,
@@ -348,7 +350,28 @@ export function LobbyScreen({
 
         {/* Quiet non-intrusive mode note strictly below first fold */}
         {isSynthetic && (
-          <div className="ml-subtle-mode-note">{dataSourceLabel}</div>
+          <div className="ml-subtle-mode-note">
+            <span>{dataSourceLabel}</span>
+            {onRetryBackend && (
+              <button
+                type="button"
+                onClick={onRetryBackend}
+                style={{
+                  marginLeft: 10,
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--accent)",
+                  fontSize: "inherit",
+                  fontWeight: 600,
+                  textDecoration: "underline",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              >
+                重试连接真实账本
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

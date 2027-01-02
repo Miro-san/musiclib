@@ -845,6 +845,13 @@ func runGallerySync(args []string, stdout, stderr io.Writer, deps galleryCLIDeps
 	if diagReport != nil {
 		fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, diagReport.Summary.IssueCount)
 	}
+	if !dryRun && summary.SyncedReleases > 0 {
+		if hasDataDir {
+			fmt.Fprintf(stdout, "下一步: 运行 `musiclib gallery search-reindex --data-dir %s` 更新全库搜索索引\n", ShellQuote(layout.Root))
+		} else {
+			fmt.Fprintf(stdout, "下一步: 运行 `musiclib gallery search-reindex --db %s` 更新全库搜索索引\n", ShellQuote(dbPath))
+		}
+	}
 	if releaseID != "" && summary.FailedReleases > 0 {
 		return ExitValidation
 	}

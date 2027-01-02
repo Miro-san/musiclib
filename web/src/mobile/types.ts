@@ -259,6 +259,7 @@ export interface MobileAppProps {
   dataSource: DataSourceMode;
   backendMeta: (ApiMeta & { intake_enabled?: boolean }) | null;
   onDataSourceChange?: (next: DataSourceMode) => void;
+  onRetryBackend?: () => Promise<boolean>;
 }
 
 export type {

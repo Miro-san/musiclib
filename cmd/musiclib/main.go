@@ -28,7 +28,7 @@ func versionLine() string {
 	return fmt.Sprintf("%s %s (go %s, %s/%s)", appName, version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
-const usageLine = "usage: musiclib [--data-dir <dir>] version [--json] | serve [--data-dir <dir>] [--db <db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] | doctor [--data-dir <dir>] [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> [--data-dir <dir>] [--report-out <path>] ... | asset <location|register|backup-register|verify|status> ... | gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> [--data-dir <dir>] [--report-out <path>] ... | classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--json] | intake import [--data-dir <dir>] [--db <db>] --file <items.json> [--cover-dir <dir>] [--report-out <path>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json] | init [--data-dir <dir>] [--db <db>] [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | export-catalog [--data-dir <dir>] [--db <db>] [--out <new-file>] | stats [--data-dir <dir>] [--db <db>] [--json] | backup [--data-dir <dir>] [--db <db>] [--out <file>] [--json] | restore [--data-dir <dir>] --backup <file> [--out <new-db>] [--json] | plan ... | apply ..."
+const usageLine = "usage: musiclib [--data-dir <dir>] version [--json] | serve [--data-dir <dir>] [--db <db>] [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--log-file <path|off>] [--gallery-state] [--enable-intake] [--discogs-token <tok>] [--cache-dir <dir>] [--offline] | doctor [--data-dir <dir>] [--dir <dir>] [--lookup] [--lookup-cache-dir <dir>] [--json] [--verbose] [--strict] [--skip-decode] [--skip-quality] [<dir>] | tidy <plan|apply|resume> [--data-dir <dir>] [--report-out <path>] ... | asset <location|register|backup-register|verify|status> ... | gallery <cover-register|lyrics-import|enrich|enrich-batch|sync|status|search-reindex> [--data-dir <dir>] [--report-out <path>] ... | classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--json] | intake import [--data-dir <dir>] [--db <db>] --file <items.json> [--cover-dir <dir>] [--report-out <path>] [--apply] [--enrich] [--offline] [--discogs-token <tok>] [--cache-dir <dir>] [--json] | init [--data-dir <dir>] [--db <db>] [--with-backup] [--json] | artist <add|update|alias|display-name|list> ... | release <add|update|confirm|list|show> ... | collection <add|update|revoke|list|show> ... | export-catalog [--data-dir <dir>] [--db <db>] [--out <new-file>] | stats [--data-dir <dir>] [--db <db>] [--json] | backup [--data-dir <dir>] [--db <db>] [--out <file>] [--json] | restore [--data-dir <dir>] --backup <file> [--out <new-db>] [--json] | plan [deprecated: use tidy plan] | apply [deprecated: use tidy apply]"
 
 // extractLeadingDataDir parses an optional leading --data-dir <dir> (or
 // --data-dir=<dir> / -data-dir) before the subcommand name.
@@ -155,8 +155,10 @@ func runWithIO(args []string, stdout, stderr io.Writer) int {
 		case "restore":
 			return app.RunRestore(withDataDir(0), stdout, stderr)
 		case "plan":
+			fmt.Fprintln(stderr, "警告 [DEPRECATED]: 顶层 `musiclib plan` 为早期 R-003a 只读预演命令，请改用 `musiclib tidy plan`。")
 			return app.RunPlan(sub, stdout, stderr)
 		case "apply":
+			fmt.Fprintln(stderr, "警告 [DEPRECATED]: 顶层 `musiclib apply` 为早期 R-003a 零写入校验命令，不会落位文件或写账本；请改用 `musiclib tidy apply`。")
 			return app.RunApply(sub, stdout, stderr)
 		}
 	}

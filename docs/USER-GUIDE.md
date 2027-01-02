@@ -222,7 +222,53 @@ library/
 "$ML_BIN" artist display-name --data-dir "$ML_DATA" --artist <COMPOSER_ID> --value "贝多芬" --reason "简体中文展示名"
 ```
 
-再写一份古典种子 YAML（放在仓库外），先不加 `--apply` 预览，确认无误后正式写入并重建搜索索引：
+再写一份古典种子 YAML（放在仓库外，最小示例见下方），先不加 `--apply` 预览，确认无误后正式写入并重建搜索索引：
+
+```yaml
+schema_version: 1
+composers:
+  - artist_id: "<COMPOSER_ID>"
+    era: "classical"
+    birth_year: 1770
+    death_year: 1827
+    bio_short: "德国作曲家，古典主义向浪漫主义过渡的核心人物。"
+works:
+  - id: "w-beethoven-sym5"
+    composer_artist_id: "<COMPOSER_ID>"
+    title: "C小调第五交响曲"
+    original_title: "Symphony No. 5 in C minor"
+    nickname: "命运"
+    catalogue_system: "Op."
+    catalogue_number: "67"
+    work_form: "symphony"
+    key_signature: "C minor"
+    composition_year_text: "1804-1808"
+recordings:
+  - id: "rec-beethoven-sym5-karajan-1961"
+    work_id: "w-beethoven-sym5"
+    performers:
+      - role: "conductor"
+        name: "Herbert von Karajan"
+      - role: "orchestra"
+        name: "Berliner Philharmoniker"
+    recording_year_start: 1961
+    audio_channel: "stereo"
+    is_live: false
+release_profiles:
+  - release_id: "<RELEASE_ID>"
+    repertoire: "classical"
+    disc_count: 1
+    edition_note: "24-bit/96kHz Remaster"
+release_contents:
+  - id: "rc-beethoven-sym5-slot1"
+    release_id: "<RELEASE_ID>"
+    recording_id: "rec-beethoven-sym5-karajan-1961"
+    position: 1
+    disc_start: 1
+    track_start: 1
+    disc_end: 1
+    track_end: 4
+```
 
 ```zsh
 "$ML_BIN" classical seed --data-dir "$ML_DATA" --file /tmp/my-classical.yaml

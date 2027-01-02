@@ -52,6 +52,7 @@ const THEME_STORAGE_KEY = "musiclib_mobile_v5_theme";
 export default function MobileGalleryApp({
   dataSource,
   backendMeta,
+  onRetryBackend,
 }: MobileAppProps) {
   const [theme, setTheme] = useState<MobileTheme>(() => {
     try {
@@ -554,6 +555,14 @@ export default function MobileGalleryApp({
                   onToggleTheme={handleToggleTheme}
                   dataSourceLabel={dataSourceLabel}
                   isSynthetic={dataSource === "synthetic"}
+                  onRetryBackend={
+                    onRetryBackend
+                      ? async () => {
+                          const ok = await onRetryBackend();
+                          showToast(ok ? "已连接真实账本" : "仍未检测到本地服务，请确认 musiclib serve 已启动");
+                        }
+                      : undefined
+                  }
                   todayCards={todayCards}
                   todayIdx={todayIdx}
                   onTodayIdxChange={setTodayIdx}
@@ -604,6 +613,38 @@ export default function MobileGalleryApp({
           )}
         </ErrorBoundary>
       </main>
+
+      {/* Quiet synthetic mode indicator when inside Pop/Classical halls */}
+      {dataSource === "synthetic" && view !== "lobby" && !activeDetail && (
+        <button
+          type="button"
+          onClick={() => {
+            if (onRetryBackend) {
+              void onRetryBackend().then((ok) =>
+                showToast(ok ? "已连接真实账本" : "仍未检测到本地服务，请确认 musiclib serve 已启动")
+              );
+            }
+          }}
+          style={{
+            position: "fixed",
+            left: "50%",
+            bottom: "calc(var(--safe-b) + 74px)",
+            transform: "translateX(-50%)",
+            zIndex: 35,
+            border: "0.5px solid var(--line)",
+            background: "var(--glass)",
+            backdropFilter: "blur(14px)",
+            WebkitBackdropFilter: "blur(14px)",
+            color: "var(--text-2)",
+            fontSize: 11,
+            padding: "4px 10px",
+            borderRadius: 999,
+            cursor: onRetryBackend ? "pointer" : "default",
+          }}
+        >
+          演示样本{onRetryBackend ? " · 点此重连" : ""}
+        </button>
+      )}
 
       {/* Bottom 3-part Dock & Sheets (hidden while inside an elevated detail layer) */}
       {!activeDetail && (

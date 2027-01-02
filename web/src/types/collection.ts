@@ -177,6 +177,7 @@ export type ApiMeta = {
   mode: "live";
   readonly: boolean;
   gallery_writable?: boolean;
+  intake_enabled?: boolean;
   app: string;
   version: string;
   schema_version: number;

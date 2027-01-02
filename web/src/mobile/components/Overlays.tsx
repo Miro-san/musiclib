@@ -603,7 +603,7 @@ export function BottomOverlays({
             if (showNavigatorOrb) setNavSheetOpen(true);
             else setIntakeSheetOpen(true);
           }}
-          aria-label={showNavigatorOrb ? "快速导航" : "拍照识碟与入库"}
+          aria-label={showNavigatorOrb ? "快速导航" : "登记实体唱片与入库"}
           title={showNavigatorOrb ? "快速导航" : "实体唱片入库"}
         >
           {showNavigatorOrb ? (

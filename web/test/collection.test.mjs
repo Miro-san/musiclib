@@ -202,7 +202,7 @@ test("createCollectionApi live mode probes meta, disables synthetic flag and str
       json: async () => body,
     });
     if (url === "/api/v1/meta") {
-      return jsonResp({ mode: "live", readonly: true, app: "MusicLib", version: "dev", schema_version: 4 });
+      return jsonResp({ mode: "live", readonly: true, intake_enabled: true, app: "MusicLib", version: "dev", schema_version: 4 });
     }
     if (url === "/api/v1/copies") {
       return jsonResp({ copies: [singleCopy], total: 1 });
@@ -227,6 +227,7 @@ test("createCollectionApi live mode probes meta, disables synthetic flag and str
   const meta = await api.probeBackend();
   assert.equal(meta.mode, "live");
   assert.equal(meta.schema_version, 4);
+  assert.equal(meta.intake_enabled, true);
 
   api.setDataSource("live");
   const copies = await api.listCopies("stress");

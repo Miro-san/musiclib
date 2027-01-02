@@ -43,6 +43,23 @@ export default function App() {
   const [trayIds, setTrayIds] = useState<string[]>([]);
   const scrollPositionsRef = useRef<Record<string, number>>({});
 
+  const reprobeBackend = async (): Promise<boolean> => {
+    const meta = await collectionApi.probeBackend();
+    if (meta && meta.mode === "live") {
+      setBackendMeta(meta);
+      collectionApi.setDataSource("live");
+      setDataSource("live");
+      setMode("standard");
+      setProbeReady(true);
+      return true;
+    }
+    setBackendMeta(null);
+    collectionApi.setDataSource("synthetic");
+    setDataSource("synthetic");
+    setProbeReady(true);
+    return false;
+  };
+
   useEffect(() => {
     let cancelled = false;
     collectionApi.probeBackend().then((meta) => {
@@ -181,6 +198,7 @@ export default function App() {
               setDataSource(next);
               setMode("standard");
             }}
+            onRetryBackend={reprobeBackend}
           />
         </Suspense>
       </ErrorBoundary>

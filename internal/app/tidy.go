@@ -419,7 +419,7 @@ func runTidyPlan(args []string, stdout, stderr io.Writer) int {
 	if asJSON {
 		_ = writeJSON(stdout, plan)
 	} else {
-		fmt.Fprint(stdout, RenderTidyPlanSummary(plan))
+		fmt.Fprint(stdout, RenderTidyPlanSummaryFor(plan, outPath))
 		if diagReport != nil {
 			fmt.Fprintf(stdout, "诊断报告: %s（异常 %d 条）\n", reportPath, diagReport.Summary.IssueCount)
 		}
@@ -596,7 +596,7 @@ func runTidyApply(args []string, stdout, stderr io.Writer) int {
 			_ = writeJSON(stdout, map[string]any{"status": "dry_run", "plan": plan})
 			return ExitOK
 		}
-		fmt.Fprint(stdout, RenderTidyPlanSummary(plan))
+		fmt.Fprint(stdout, RenderTidyPlanSummaryFor(plan, planPath))
 		fmt.Fprintln(stdout, "（当前为 dry-run 预览，未执行任何写入）")
 		if strings.TrimSpace(reportOut) != "" && reportPath != "" {
 			fmt.Fprintf(stdout, "诊断报告: %s\n", reportPath)

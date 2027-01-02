@@ -9,6 +9,13 @@ import (
 
 // RenderTidyPlanSummary formats a tidy_plan/v1 into a clear Chinese review summary.
 func RenderTidyPlanSummary(plan tidy.TidyPlan) string {
+	return RenderTidyPlanSummaryFor(plan, "")
+}
+
+// RenderTidyPlanSummaryFor formats a tidy_plan/v1 into a clear Chinese review
+// summary and substitutes the real --out plan path into the next-step command
+// when provided.
+func RenderTidyPlanSummaryFor(plan tidy.TidyPlan, planPath string) string {
 	var b strings.Builder
 	ready, skipped, needs, blocked := 0, 0, 0, 0
 	for _, a := range plan.Albums {
@@ -134,7 +141,11 @@ func RenderTidyPlanSummary(plan tidy.TidyPlan) string {
 
 	fmt.Fprintf(&b, "\nrequest_hash: %s\n", plan.RequestHash)
 	if plan.Status == tidy.PlanStatusReady {
-		fmt.Fprintf(&b, "下一步: 保存提案后执行\n  musiclib tidy apply --plan <提案.json> --approve --confirm-hash %s\n", plan.RequestHash)
+		pathArg := "<提案.json>"
+		if strings.TrimSpace(planPath) != "" {
+			pathArg = ShellQuote(planPath)
+		}
+		fmt.Fprintf(&b, "下一步: 保存提案后执行\n  musiclib tidy apply --plan %s --approve --confirm-hash %s\n", pathArg, plan.RequestHash)
 	}
 	return b.String()
 }
