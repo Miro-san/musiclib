@@ -7,10 +7,12 @@ import type {
   ClassicalComposerSummary,
   ClassicalPerformerSummaryDTO,
   ClassicalTabIndex,
+  ClassicalUncataloguedReleaseDTO,
   ClassicalWorkSummaryDTO,
   MobileAppProps,
   MobileTheme,
   MobileViewId,
+  NavEntry,
   NavEntryType,
   PopTabIndex,
   TodayCurationCard,
@@ -24,12 +26,15 @@ import {
 } from "./palettes";
 import {
   createInitialNavState,
+  formatCatalogueCode,
   navClearAll,
   navPop,
   navPush,
   navTop,
   pickInitialStageIndex,
 } from "./navigation";
+import { isAlbumPendingRip } from "./copyStatus";
+import { normalizeUncataloguedClassicalReleases } from "./artistDetail";
 import { mobileApi } from "./api";
 import { LobbyScreen } from "./components/LobbyScreen";
 import { PopHallScreen } from "./components/PopHallScreen";
@@ -44,10 +49,33 @@ import {
   getAlbumFormatSummary,
   getAlbumPrimaryLabel,
 } from "./components/shared";
-import { formatCatalogueCode } from "./navigation";
 import { resolveDisplayName } from "./artistFallback";
 
 const THEME_STORAGE_KEY = "musiclib_mobile_v5_theme";
+const SILK_FADE_MS = 680;
+const DETAIL_EXIT_MS = 190;
+const TOAST_EXIT_MS = 220;
+
+interface AmbientLayerData {
+  shellBg: string;
+  silk1: string;
+  silk2: string;
+}
+
+interface AmbientState {
+  baseSlot: 0 | 1;
+  incomingSlot: 0 | 1 | null;
+  fading: boolean;
+  key: string;
+  layers: [AmbientLayerData, AmbientLayerData];
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 export default function MobileGalleryApp({
   dataSource,
@@ -65,8 +93,14 @@ export default function MobileGalleryApp({
   });
 
   const [view, setView] = useState<MobileViewId>("lobby");
+  const [visitedViews, setVisitedViews] = useState<Record<MobileViewId, boolean>>({
+    lobby: true,
+    pop: false,
+    classical: false,
+  });
   const [popTab, setPopTab] = useState<PopTabIndex>(0);
   const [classicalTab, setClassicalTab] = useState<ClassicalTabIndex>(0);
+  const [popOnlyPendingRip, setPopOnlyPendingRip] = useState(false);
 
   // Separate stage indices: Pop Hall NEVER mutates Lobby todayIdx
   const [todayIdx, setTodayIdx] = useState(0);
@@ -78,9 +112,13 @@ export default function MobileGalleryApp({
   const popColdPickedRef = useRef(false);
   const classicalColdPickedRef = useRef(false);
 
-  // Unified NavigationController stack
+  // Unified NavigationController stack + exit animation state
   const [navState, setNavState] = useState(createInitialNavState);
   const activeDetail = navTop(navState);
+  const [renderedDetail, setRenderedDetail] = useState<NavEntry | null>(activeDetail);
+  const [detailExiting, setDetailExiting] = useState(false);
+  const detailExitTimerRef = useRef<number | null>(null);
+  const skipDetailExitRef = useRef(false);
 
   // Loaded data
   const [popToday, setPopToday] = useState<ApiPopTodayResponse | null>(null);
@@ -89,11 +127,15 @@ export default function MobileGalleryApp({
   const [classicalWorks, setClassicalWorks] = useState<ClassicalWorkSummaryDTO[]>([]);
   const [classicalComposers, setClassicalComposers] = useState<ClassicalComposerSummary[]>([]);
   const [classicalPerformers, setClassicalPerformers] = useState<ClassicalPerformerSummaryDTO[]>([]);
+  const [classicalUncatalogued, setClassicalUncatalogued] = useState<ClassicalUncataloguedReleaseDTO[]>([]);
   const [classicalRecordingsTotal, setClassicalRecordingsTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  // Toast with smooth enter/exit transition
+  const [toastText, setToastText] = useState<string>("");
+  const [toastVisible, setToastVisible] = useState(false);
   const toastTimer = useRef<number | null>(null);
+  const toastClearTimer = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const loadSeqRef = useRef(0);
   const historyDepthRef = useRef(0);
@@ -107,16 +149,67 @@ export default function MobileGalleryApp({
         window.clearTimeout(toastTimer.current);
         toastTimer.current = null;
       }
+      if (toastClearTimer.current !== null) {
+        window.clearTimeout(toastClearTimer.current);
+        toastClearTimer.current = null;
+      }
+      if (detailExitTimerRef.current !== null) {
+        window.clearTimeout(detailExitTimerRef.current);
+        detailExitTimerRef.current = null;
+      }
     };
   }, []);
 
+  // Track visited views for keep-alive (prevents cover re-decode flicker on hall switches)
+  useEffect(() => {
+    setVisitedViews((prev) => (prev[view] ? prev : { ...prev, [view]: true }));
+  }, [view]);
+
+  // Keep detail mounted briefly during vertical exit transition (swipe-back skips vertical exit)
+  useEffect(() => {
+    if (activeDetail) {
+      if (detailExitTimerRef.current !== null) {
+        window.clearTimeout(detailExitTimerRef.current);
+        detailExitTimerRef.current = null;
+      }
+      skipDetailExitRef.current = false;
+      setDetailExiting(false);
+      setRenderedDetail(activeDetail);
+      return;
+    }
+
+    if (!renderedDetail) return;
+
+    if (skipDetailExitRef.current || prefersReducedMotion()) {
+      skipDetailExitRef.current = false;
+      setDetailExiting(false);
+      setRenderedDetail(null);
+      return;
+    }
+
+    setDetailExiting(true);
+    detailExitTimerRef.current = window.setTimeout(() => {
+      detailExitTimerRef.current = null;
+      if (mountedRef.current) {
+        setDetailExiting(false);
+        setRenderedDetail(null);
+      }
+    }, DETAIL_EXIT_MS);
+  }, [activeDetail, renderedDetail]);
+
   const showToast = useCallback((msg: string) => {
     if (!mountedRef.current) return;
-    setToastMsg(msg);
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    if (toastClearTimer.current !== null) window.clearTimeout(toastClearTimer.current);
+    setToastText(msg);
+    setToastVisible(true);
     toastTimer.current = window.setTimeout(() => {
-      if (mountedRef.current) setToastMsg(null);
-    }, 2200);
+      if (!mountedRef.current) return;
+      setToastVisible(false);
+      toastClearTimer.current = window.setTimeout(() => {
+        if (mountedRef.current) setToastText("");
+      }, TOAST_EXIT_MS);
+    }, 2100);
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -139,6 +232,9 @@ export default function MobileGalleryApp({
       setClassicalWorks(worksRes.works);
       setClassicalComposers(compRes.composers);
       setClassicalRecordingsTotal(compRes.summary.recording_count);
+      setClassicalUncatalogued(
+        normalizeUncataloguedClassicalReleases(compRes.uncatalogued_releases)
+      );
       setClassicalPerformers(perfRes.performers);
     } catch (err) {
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
@@ -154,16 +250,42 @@ export default function MobileGalleryApp({
     loadAll();
   }, [loadAll]);
 
+  const pendingRipCount = useMemo(
+    () => popAlbums.filter(isAlbumPendingRip).length,
+    [popAlbums]
+  );
+
+  const visiblePopAlbums = useMemo(
+    () => (popOnlyPendingRip ? popAlbums.filter(isAlbumPendingRip) : popAlbums),
+    [popAlbums, popOnlyPendingRip]
+  );
+
+  // Clamp popAlbumIdx cleanly when filter shrinks visible list
+  useEffect(() => {
+    if (visiblePopAlbums.length === 0) {
+      if (popAlbumIdx !== 0) setPopAlbumIdx(0);
+    } else if (popAlbumIdx >= visiblePopAlbums.length) {
+      setPopAlbumIdx(visiblePopAlbums.length - 1);
+    }
+  }, [visiblePopAlbums.length, popAlbumIdx]);
+
+  // Auto-reset pending-rip filter if real data reload leaves zero pending-rip discs
+  useEffect(() => {
+    if (popOnlyPendingRip && pendingRipCount === 0 && !loading) {
+      setPopOnlyPendingRip(false);
+    }
+  }, [popOnlyPendingRip, pendingRipCount, loading]);
+
   const enterPopHall = useCallback(
     (initialTab: PopTabIndex = 0) => {
-      if (!popColdPickedRef.current && popAlbums.length > 0) {
+      if (!popColdPickedRef.current && visiblePopAlbums.length > 0) {
         popColdPickedRef.current = true;
-        setPopAlbumIdx(pickInitialStageIndex(popAlbums.length));
+        setPopAlbumIdx(pickInitialStageIndex(visiblePopAlbums.length));
       }
       setPopTab(initialTab);
       setView("pop");
     },
-    [popAlbums.length]
+    [visiblePopAlbums.length]
   );
 
   const enterClassicalHall = useCallback(
@@ -181,9 +303,9 @@ export default function MobileGalleryApp({
   // If user navigated straight into a hall while initial data was still loading,
   // pick its cold-start random item once data arrives.
   useEffect(() => {
-    if (view === "pop" && !popColdPickedRef.current && popAlbums.length > 0) {
+    if (view === "pop" && !popColdPickedRef.current && visiblePopAlbums.length > 0) {
       popColdPickedRef.current = true;
-      setPopAlbumIdx(pickInitialStageIndex(popAlbums.length));
+      setPopAlbumIdx(pickInitialStageIndex(visiblePopAlbums.length));
     } else if (
       view === "classical" &&
       !classicalColdPickedRef.current &&
@@ -192,7 +314,7 @@ export default function MobileGalleryApp({
       classicalColdPickedRef.current = true;
       setClassicalWorkIdx(pickInitialStageIndex(classicalWorks.length));
     }
-  }, [view, popAlbums.length, classicalWorks.length]);
+  }, [view, visiblePopAlbums.length, classicalWorks.length]);
 
   const handleToggleTheme = () => {
     setTheme((prev) => {
@@ -251,7 +373,10 @@ export default function MobileGalleryApp({
     []
   );
 
-  const handlePopDetail = useCallback(() => {
+  const handlePopDetail = useCallback((fromSwipe = false) => {
+    if (fromSwipe) {
+      skipDetailExitRef.current = true;
+    }
     if (historyDepthRef.current > 0) {
       try {
         window.history.back();
@@ -380,7 +505,7 @@ export default function MobileGalleryApp({
     return cards;
   }, [popToday, popAlbums, classicalWorks]);
 
-  // V5.3.2 4-Layer Palette Ownership: strictly derived from active topmost identity
+  // V5.4 4-Layer Palette Ownership: strictly derived from active topmost identity
   const activePalette = useMemo(() => {
     if (activeDetail) {
       if (
@@ -396,7 +521,10 @@ export default function MobileGalleryApp({
       }
       if (activeDetail.type === "pop-artist") {
         const rep = popAlbums.find((a) => a.primary_artist_id === activeDetail.id);
-        return buildAdaptivePalette(rep?.dominant_rgb)[theme];
+        const artistFallbackRgb = popArtists
+          .find((a) => a.artist_id === activeDetail.id)
+          ?.works?.find((w) => (w.dominant_rgb ?? "").trim())?.dominant_rgb;
+        return buildAdaptivePalette(rep?.dominant_rgb ?? artistFallbackRgb)[theme];
       }
     }
 
@@ -411,7 +539,7 @@ export default function MobileGalleryApp({
       if (popTab === 1 || popTab === 3) {
         return POP_NEUTRAL_PALETTE[theme];
       }
-      const curAlbum = popAlbums[popAlbumIdx];
+      const curAlbum = visiblePopAlbums[popAlbumIdx];
       return buildAdaptivePalette(curAlbum?.dominant_rgb)[theme];
     }
 
@@ -424,6 +552,8 @@ export default function MobileGalleryApp({
     popTab,
     popActiveDecade,
     popAlbums,
+    popArtists,
+    visiblePopAlbums,
     popAlbumIdx,
     todayCards,
     todayIdx,
@@ -437,40 +567,96 @@ export default function MobileGalleryApp({
     }
   }, [activePalette.bg]);
 
-  // A/B Dual-Buffer Silk Cross-Fade: CSS gradients cannot transition natively,
-  // so we write each new palette into the inactive buffer and cross-fade opacity.
+  // Painter's Algorithm A/B Dual-Buffer Silk (zero flash):
+  // Base layer stays at opacity: 1 / z-index: 1 underneath while incoming layer
+  // fades from opacity: 0 -> 1 at z-index: 2, then swaps role silently on finish.
   const ambientKey = `${activePalette.shellBg}|${activePalette.silk1}|${activePalette.silk2}`;
-  const [ambientState, setAmbientState] = useState<{
-    active: 0 | 1;
-    key: string;
-    layers: [
-      { shellBg: string; silk1: string; silk2: string },
-      { shellBg: string; silk1: string; silk2: string },
-    ];
-  }>(() => ({
-    active: 0,
-    key: ambientKey,
-    layers: [
-      { shellBg: activePalette.shellBg, silk1: activePalette.silk1, silk2: activePalette.silk2 },
-      { shellBg: activePalette.shellBg, silk1: activePalette.silk1, silk2: activePalette.silk2 },
-    ],
-  }));
+  const [ambientState, setAmbientState] = useState<AmbientState>(() => {
+    const initial: AmbientLayerData = {
+      shellBg: activePalette.shellBg,
+      silk1: activePalette.silk1,
+      silk2: activePalette.silk2,
+    };
+    return {
+      baseSlot: 0,
+      incomingSlot: null,
+      fading: false,
+      key: ambientKey,
+      layers: [initial, initial],
+    };
+  });
 
   useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    let finishTimer: number | null = null;
+
+    const nextLayer: AmbientLayerData = {
+      shellBg: activePalette.shellBg,
+      silk1: activePalette.silk1,
+      silk2: activePalette.silk2,
+    };
+
+    if (ambientState.key === ambientKey) return;
+
+    if (prefersReducedMotion()) {
+      setAmbientState((prev) => {
+        const nextSlot: 0 | 1 = prev.baseSlot === 0 ? 1 : 0;
+        const layers: [AmbientLayerData, AmbientLayerData] = [prev.layers[0], prev.layers[1]];
+        layers[nextSlot] = nextLayer;
+        return {
+          baseSlot: nextSlot,
+          incomingSlot: null,
+          fading: false,
+          key: ambientKey,
+          layers,
+        };
+      });
+      return;
+    }
+
+    const nextSlot: 0 | 1 = ambientState.baseSlot === 0 ? 1 : 0;
     setAmbientState((prev) => {
-      if (prev.key === ambientKey) return prev;
-      const nextActive: 0 | 1 = prev.active === 0 ? 1 : 0;
-      const nextLayers: [
-        { shellBg: string; silk1: string; silk2: string },
-        { shellBg: string; silk1: string; silk2: string },
-      ] = [prev.layers[0], prev.layers[1]];
-      nextLayers[nextActive] = {
-        shellBg: activePalette.shellBg,
-        silk1: activePalette.silk1,
-        silk2: activePalette.silk2,
+      const layers: [AmbientLayerData, AmbientLayerData] = [prev.layers[0], prev.layers[1]];
+      layers[nextSlot] = nextLayer;
+      return {
+        baseSlot: prev.baseSlot,
+        incomingSlot: nextSlot,
+        fading: false,
+        key: ambientKey,
+        layers,
       };
-      return { active: nextActive, key: ambientKey, layers: nextLayers };
     });
+
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (!mountedRef.current) return;
+        setAmbientState((prev) =>
+          prev.incomingSlot === nextSlot && prev.key === ambientKey
+            ? { ...prev, fading: true }
+            : prev
+        );
+        finishTimer = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setAmbientState((prev) =>
+            prev.incomingSlot === nextSlot && prev.key === ambientKey
+              ? {
+                  ...prev,
+                  baseSlot: nextSlot,
+                  incomingSlot: null,
+                  fading: false,
+                }
+              : prev
+          );
+        }, SILK_FADE_MS);
+      });
+    });
+
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      if (finishTimer !== null) window.clearTimeout(finishTimer);
+    };
   }, [ambientKey, activePalette.shellBg, activePalette.silk1, activePalette.silk2]);
 
   const rootStyle = {
@@ -487,7 +673,7 @@ export default function MobileGalleryApp({
 
   const showNavigatorOrb =
     !activeDetail &&
-    ((view === "pop" && popTab === 0 && popAlbums.length > 0) ||
+    ((view === "pop" && popTab === 0 && visiblePopAlbums.length > 0) ||
       (view === "classical" && classicalTab === 0 && classicalWorks.length > 0));
 
   const dataSourceLabel =
@@ -495,21 +681,32 @@ export default function MobileGalleryApp({
       ? `真实账本 · ${backendMeta?.intake_enabled ? "可入库" : backendMeta?.gallery_writable ? "轻量可写" : "只读"}`
       : "合成示范样本 · 只读";
 
+  const hideShellBehindDetail = Boolean(activeDetail) && !detailExiting;
+
   return (
     <div
       className="ml-mobile-root"
       data-mobile-theme={theme}
       style={rootStyle}
     >
-      {/* A/B Dual-Buffer Animated Silk Ambient Canvas */}
+      {/* Painter's Algorithm A/B Dual-Buffer Animated Silk Ambient Canvas */}
       <div className="ml-ambient" aria-hidden="true">
-        {[0, 1].map((slot) => {
+        {([0, 1] as const).map((slot) => {
           const layer = ambientState.layers[slot];
-          const isActive = ambientState.active === slot;
+          const isBase = ambientState.baseSlot === slot;
+          const isIncoming = ambientState.incomingSlot === slot;
+          const cls = [
+            "ml-ambient-layer",
+            isBase ? "is-base" : "",
+            isIncoming ? "is-incoming" : "",
+            isIncoming && ambientState.fading ? "is-fading" : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
           return (
             <div
               key={slot}
-              className={`ml-ambient-layer ${isActive ? "is-active" : ""}`}
+              className={cls}
               style={
                 {
                   "--layer-shell-bg": layer.shellBg,
@@ -527,8 +724,8 @@ export default function MobileGalleryApp({
         })}
       </div>
 
-      {/* Main Viewport */}
-      <main className="ml-shell">
+      {/* Main Viewport (fades out cleanly while detail layer is elevated to prevent text bleed) */}
+      <main className={`ml-shell ${hideShellBehindDetail ? "is-behind-detail" : ""}`}>
         <ErrorBoundary
           scope="section"
           scopeLabel={
@@ -548,66 +745,96 @@ export default function MobileGalleryApp({
               <div className="ml-empty-sub">正在载入移动唱片馆…</div>
             </div>
           ) : (
-            <div key={view} className="ml-view-stage">
-              {view === "lobby" ? (
-                <LobbyScreen
-                  theme={theme}
-                  onToggleTheme={handleToggleTheme}
-                  dataSourceLabel={dataSourceLabel}
-                  isSynthetic={dataSource === "synthetic"}
-                  onRetryBackend={
-                    onRetryBackend
-                      ? async () => {
-                          const ok = await onRetryBackend();
-                          showToast(ok ? "已连接真实账本" : "仍未检测到本地服务，请确认 musiclib serve 已启动");
-                        }
-                      : undefined
-                  }
-                  todayCards={todayCards}
-                  todayIdx={todayIdx}
-                  onTodayIdxChange={setTodayIdx}
-                  popTotal={popAlbums.length}
-                  popArtistsTotal={popArtists.length}
-                  classicalWorksTotal={classicalWorks.length}
-                  classicalRecordingsTotal={classicalRecordingsTotal}
-                  recentPop={popAlbums}
-                  recentClassical={classicalWorks}
-                  onEnterPop={() => enterPopHall(0)}
-                  onEnterPopRecent={() => enterPopHall(3)}
-                  onEnterClassical={() => enterClassicalHall(0)}
-                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-                  onToast={showToast}
-                />
-              ) : view === "pop" ? (
-                <PopHallScreen
-                  mode={dataSource}
-                  theme={theme}
-                  onToggleTheme={handleToggleTheme}
-                  activeTab={popTab}
-                  onTabChange={setPopTab}
-                  albums={popAlbums}
-                  artists={popArtists}
-                  currentAlbumIdx={popAlbumIdx}
-                  jumpToken={popJumpToken}
-                  onCurrentAlbumIdxChange={setPopAlbumIdx}
-                  onActiveDecadeChange={setPopActiveDecade}
-                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-                  onToast={showToast}
-                />
-              ) : (
-                <ClassicalHallScreen
-                  theme={theme}
-                  onToggleTheme={handleToggleTheme}
-                  activeTab={classicalTab}
-                  onTabChange={setClassicalTab}
-                  works={classicalWorks}
-                  composers={classicalComposers}
-                  performers={classicalPerformers}
-                  currentWorkIdx={classicalWorkIdx}
-                  jumpToken={classicalJumpToken}
-                  onCurrentWorkIdxChange={setClassicalWorkIdx}
-                  onOpenDetail={(type, id) => handleOpenDetail(type, id)}
-                />
+            <div className="ml-view-stage">
+              {visitedViews.lobby && (
+                <div
+                  className={`ml-view-pane ${view === "lobby" ? "is-active" : ""}`}
+                  aria-hidden={view !== "lobby"}
+                >
+                  <LobbyScreen
+                    isActive={view === "lobby" && !activeDetail}
+                    theme={theme}
+                    onToggleTheme={handleToggleTheme}
+                    dataSourceLabel={dataSourceLabel}
+                    isSynthetic={dataSource === "synthetic"}
+                    onRetryBackend={
+                      onRetryBackend
+                        ? async () => {
+                            const ok = await onRetryBackend();
+                            showToast(ok ? "已连接真实账本" : "仍未检测到本地服务，请确认 musiclib serve 已启动");
+                          }
+                        : undefined
+                    }
+                    todayCards={todayCards}
+                    todayIdx={todayIdx}
+                    onTodayIdxChange={setTodayIdx}
+                    popTotal={popAlbums.length}
+                    popArtistsTotal={popArtists.length}
+                    classicalWorksTotal={classicalWorks.length}
+                    classicalRecordingsTotal={classicalRecordingsTotal}
+                    recentPop={popAlbums}
+                    recentClassical={classicalWorks}
+                    onEnterPop={() => enterPopHall(0)}
+                    onEnterPopRecent={() => enterPopHall(3)}
+                    onEnterClassical={() => enterClassicalHall(0)}
+                    onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+
+              {visitedViews.pop && (
+                <div
+                  className={`ml-view-pane ${view === "pop" ? "is-active" : ""}`}
+                  aria-hidden={view !== "pop"}
+                >
+                  <PopHallScreen
+                    isActive={view === "pop" && !activeDetail}
+                    mode={dataSource}
+                    theme={theme}
+                    onToggleTheme={handleToggleTheme}
+                    activeTab={popTab}
+                    onTabChange={setPopTab}
+                    albums={visiblePopAlbums}
+                    allAlbums={popAlbums}
+                    pendingRipCount={pendingRipCount}
+                    onlyPendingRip={popOnlyPendingRip}
+                    onToggleOnlyPendingRip={() => {
+                      setPopOnlyPendingRip((v) => !v);
+                      setPopAlbumIdx(0);
+                    }}
+                    artists={popArtists}
+                    currentAlbumIdx={popAlbumIdx}
+                    jumpToken={popJumpToken}
+                    onCurrentAlbumIdxChange={setPopAlbumIdx}
+                    onActiveDecadeChange={setPopActiveDecade}
+                    onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                    onToast={showToast}
+                  />
+                </div>
+              )}
+
+              {visitedViews.classical && (
+                <div
+                  className={`ml-view-pane ${view === "classical" ? "is-active" : ""}`}
+                  aria-hidden={view !== "classical"}
+                >
+                  <ClassicalHallScreen
+                    isActive={view === "classical" && !activeDetail}
+                    theme={theme}
+                    onToggleTheme={handleToggleTheme}
+                    activeTab={classicalTab}
+                    onTabChange={setClassicalTab}
+                    works={classicalWorks}
+                    composers={classicalComposers}
+                    performers={classicalPerformers}
+                    uncataloguedReleases={classicalUncatalogued}
+                    currentWorkIdx={classicalWorkIdx}
+                    jumpToken={classicalJumpToken}
+                    onCurrentWorkIdxChange={setClassicalWorkIdx}
+                    onOpenDetail={(type, id) => handleOpenDetail(type, id)}
+                  />
+                </div>
               )}
             </div>
           )}
@@ -628,10 +855,10 @@ export default function MobileGalleryApp({
           style={{
             position: "fixed",
             left: "50%",
-            bottom: "calc(var(--safe-b) + 74px)",
+            bottom: "calc(var(--safe-b, var(--safe-bottom)) + 74px)",
             transform: "translateX(-50%)",
             zIndex: 35,
-            border: "0.5px solid var(--line)",
+            border: "0.5px solid var(--hairline-strong)",
             background: "var(--glass)",
             backdropFilter: "blur(14px)",
             WebkitBackdropFilter: "blur(14px)",
@@ -660,7 +887,7 @@ export default function MobileGalleryApp({
             view={view}
             showNavigatorOrb={showNavigatorOrb}
             intakeEnabled={Boolean(backendMeta?.intake_enabled)}
-            popAlbums={popAlbums}
+            popAlbums={visiblePopAlbums}
             classicalWorks={classicalWorks}
             classicalComposers={classicalComposers}
             currentPopIdx={popAlbumIdx}
@@ -685,21 +912,22 @@ export default function MobileGalleryApp({
         </ErrorBoundary>
       )}
 
-      {/* Elevated Detail Layer */}
-      {activeDetail && (
+      {/* Elevated Detail Layer (transparent over live Silk canvas + enter/exit transitions) */}
+      {renderedDetail && (
         <ErrorBoundary
           scope="overlay"
           scopeLabel="移动馆详情层"
           appVersion={backendMeta?.version ?? "dev"}
-          resetKey={`${activeDetail.type}:${activeDetail.id}`}
+          resetKey={`${renderedDetail.type}:${renderedDetail.id}`}
           homeHref="/m"
-          onReset={handlePopDetail}
+          onReset={() => handlePopDetail(false)}
         >
           <DetailLayer
-            key={activeDetail.navId}
+            key={renderedDetail.navId}
             mode={dataSource}
             galleryWritable={Boolean(backendMeta?.gallery_writable)}
-            entry={activeDetail}
+            entry={renderedDetail}
+            exiting={detailExiting}
             stackDepth={navState.stack.length}
             popAlbums={popAlbums}
             onPop={handlePopDetail}
@@ -716,12 +944,15 @@ export default function MobileGalleryApp({
         </ErrorBoundary>
       )}
 
-      {/* Toast */}
-      {toastMsg && (
-        <div className="ml-toast" role="status" aria-live="polite">
-          {toastMsg}
-        </div>
-      )}
+      {/* Toast (CSS transition enter/exit instead of unmount pop) */}
+      <div
+        className={`ml-toast ${toastVisible ? "is-show" : ""}`}
+        role="status"
+        aria-live="polite"
+        aria-hidden={!toastVisible}
+      >
+        {toastText}
+      </div>
     </div>
   );
 }

@@ -431,61 +431,253 @@ export const ROLE_LABELS: Record<string, string> = {
   artist: "演奏家",
 };
 
+export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = clamp(r, 0, 255) / 255;
+  const gn = clamp(g, 0, 255) / 255;
+  const bn = clamp(b, 0, 255) / 255;
+  const maxC = Math.max(rn, gn, bn);
+  const minC = Math.min(rn, gn, bn);
+  const l = (maxC + minC) / 2;
+  const d = maxC - minC;
+  if (d === 0) return [0, 0, l];
+  const s = l > 0.5 ? d / (2 - maxC - minC) : d / (maxC + minC);
+  let h = 0;
+  if (maxC === rn) {
+    h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+  } else if (maxC === gn) {
+    h = ((bn - rn) / d + 2) / 6;
+  } else {
+    h = ((rn - gn) / d + 4) / 6;
+  }
+  return [h * 360, s, l];
+}
+
+export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360 / 360;
+  const sat = clamp(s, 0, 1);
+  const lig = clamp(l, 0, 1);
+  if (sat === 0) {
+    const v = Math.round(lig * 255);
+    return [v, v, v];
+  }
+  const q = lig < 0.5 ? lig * (1 + sat) : lig + sat - lig * sat;
+  const p = 2 * lig - q;
+  const hue2rgb = (t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return [
+    Math.round(hue2rgb(hue + 1 / 3) * 255),
+    Math.round(hue2rgb(hue) * 255),
+    Math.round(hue2rgb(hue - 1 / 3) * 255),
+  ];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = (v: number) => {
+    const c = clamp(v, 0, 255) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+export function contrastRatio(
+  a: [number, number, number],
+  b: [number, number, number]
+): number {
+  const la = relativeLuminance(a);
+  const lb = relativeLuminance(b);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function ensureAccentContrast(
+  h: number,
+  s: number,
+  startL: number,
+  bgRgb: [number, number, number],
+  direction: "darker" | "lighter",
+  minRatio = 4.5
+): [number, number, number] {
+  let l = startL;
+  let rgb = hslToRgb(h, s, l);
+  if (direction === "darker") {
+    while (contrastRatio(rgb, bgRgb) < minRatio && l > 0.16) {
+      l = Math.max(0.16, l - 0.02);
+      rgb = hslToRgb(h, s, l);
+    }
+  } else {
+    while (contrastRatio(rgb, bgRgb) < minRatio && l < 0.88) {
+      l = Math.min(0.88, l + 0.02);
+      rgb = hslToRgb(h, s, l);
+    }
+  }
+  return rgb;
+}
+
 /**
  * Generates a calm Day/Night Liquid Glass Silk palette from a cover's
  * dominant RGB hex ("#325892") or backend CSV ("50,88,146") / "rgb(...)"
- * string. Falls back to DEFAULT_POP_PALETTE if absent or malformed.
+ * string. Operates in HSL space to:
+ *  - Keep neutral/dark/near-white covers on clean warm/cool paper bases;
+ *  - Suppress yellow/yellow-green chroma so dark+yellow covers never turn muddy green;
+ *  - Derive silk2 from an adjacent hue (+24°) instead of fixed RGB offsets;
+ *  - Guarantee WCAG AA (>= 4.5:1) accent contrast in both Day and Night modes.
  */
 export function buildAdaptivePalette(dominantRgb: string | null | undefined): AdaptivePalettePair {
   const rgb = parseHexRgb(dominantRgb);
   if (!rgb) return DEFAULT_POP_PALETTE;
 
-  // Day: Warm Porcelain mist tinted subtly by the sleeve primary tone.
-  const dayBgRgb = mixRgb([240, 243, 247], rgb, 0.14);
+  const [h, rawS, rawL] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+
+  // Near-neutral, very dark, or near-white guard: clean paper/obsidian base.
+  if (rawS < 0.12 || rawL < 0.08 || rawL > 0.94) {
+    const isWarm = h <= 75 || h >= 315;
+    const dayBaseHex = isWarm ? "#EFECE8" : "#ECEFF3";
+    const dayBaseRgb = parseHexRgb(dayBaseHex) ?? [239, 236, 232];
+    const dayTop = isWarm ? "#F7F5F2" : "#F5F7FA";
+    const dayMid = isWarm ? "#EAE5DF" : "#E5E9EF";
+    const dayEnd = isWarm ? "#F1EEE9" : "#EDEFF4";
+    const dayAccentRgb = isWarm ? ([74, 62, 52] as [number, number, number]) : ([50, 66, 86] as [number, number, number]);
+    const daySilk1Rgb = isWarm ? "156, 138, 122" : "118, 132, 150";
+    const daySilk2Rgb = isWarm ? "174, 158, 138" : "148, 154, 166";
+
+    const nightBaseRgb: [number, number, number] = [10, 13, 20];
+    const nightBaseHex = "#0A0D14";
+    const nightTop = "#090C13";
+    const nightMid = isWarm ? "#181512" : "#121722";
+    const nightEnd = "#0B0E16";
+    const nightAccentRgb: [number, number, number] = isWarm ? [216, 198, 174] : [168, 188, 214];
+    const nightSilk1Rgb = isWarm ? "152, 134, 114" : "120, 142, 172";
+    const nightSilk2Rgb = isWarm ? "132, 118, 102" : "104, 124, 152";
+
+    const dayAccent = rgbToHex(
+      contrastRatio(dayAccentRgb, dayBaseRgb) >= 4.5 ? dayAccentRgb : [44, 48, 56]
+    );
+    const nightAccent = rgbToHex(
+      contrastRatio(nightAccentRgb, nightBaseRgb) >= 4.5 ? nightAccentRgb : [214, 222, 232]
+    );
+
+    return {
+      day: {
+        bg: dayBaseHex,
+        shellBg: `linear-gradient(162deg, ${dayTop} 0%, ${dayMid} 52%, ${dayEnd} 100%)`,
+        silk1: `radial-gradient(ellipse 76% 54% at 16% 12%, rgba(${daySilk1Rgb}, 0.24) 0%, rgba(${daySilk1Rgb}, 0.06) 52%, transparent 78%)`,
+        silk2: `radial-gradient(ellipse 70% 54% at 86% 74%, rgba(${daySilk2Rgb}, 0.18) 0%, rgba(${daySilk2Rgb}, 0.05) 54%, transparent 78%)`,
+        scrimBottom: `linear-gradient(180deg, rgba(${dayBaseRgb[0]}, ${dayBaseRgb[1]}, ${dayBaseRgb[2]}, 0) 0%, rgba(${dayBaseRgb[0]}, ${dayBaseRgb[1]}, ${dayBaseRgb[2]}, 0.76) 66%, rgba(${dayBaseRgb[0]}, ${dayBaseRgb[1]}, ${dayBaseRgb[2]}, 0.95) 100%)`,
+        accent: dayAccent,
+        accentSoft: `rgba(${dayAccentRgb[0]}, ${dayAccentRgb[1]}, ${dayAccentRgb[2]}, 0.12)`,
+        accentGlow: `rgba(${daySilk1Rgb}, 0.22)`,
+        heroGrad: `linear-gradient(148deg, ${dayTop} 0%, ${dayMid} 100%)`,
+      },
+      night: {
+        bg: nightBaseHex,
+        shellBg: `linear-gradient(162deg, ${nightTop} 0%, ${nightMid} 52%, ${nightEnd} 100%)`,
+        silk1: `radial-gradient(ellipse 78% 56% at 18% 12%, rgba(${nightSilk1Rgb}, 0.34) 0%, rgba(${nightSilk1Rgb}, 0.08) 52%, transparent 78%)`,
+        silk2: `radial-gradient(ellipse 70% 56% at 84% 72%, rgba(${nightSilk2Rgb}, 0.24) 0%, rgba(${nightSilk2Rgb}, 0.06) 52%, transparent 76%)`,
+        scrimBottom: `linear-gradient(180deg, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0) 0%, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0.80) 56%, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0.97) 100%)`,
+        accent: nightAccent,
+        accentSoft: `rgba(${nightAccentRgb[0]}, ${nightAccentRgb[1]}, ${nightAccentRgb[2]}, 0.18)`,
+        accentGlow: `rgba(${nightSilk1Rgb}, 0.34)`,
+        heroGrad: `linear-gradient(148deg, ${nightMid} 0%, ${nightTop} 100%)`,
+      },
+    };
+  }
+
+  const inYellowGreenPaperZone = h >= 42 && h <= 150;
+  const inYellowGreenSilkZone = h >= 45 && h <= 145;
+
+  // Tinted neutral paper base (never mix yellow into cool blue porcelain).
+  const paperTintS = inYellowGreenPaperZone
+    ? Math.min(rawS, 0.14)
+    : Math.min(rawS, 0.22);
+  const paperTintL = inYellowGreenPaperZone
+    ? clamp(rawL, 0.42, 0.56)
+    : clamp(rawL, 0.38, 0.58);
+  const paperTintRgb = hslToRgb(h, paperTintS, paperTintL);
+  const dayPaperNeutral: [number, number, number] = inYellowGreenPaperZone
+    ? [245, 242, 237]
+    : [241, 243, 247];
+  const dayMixFactor = inYellowGreenPaperZone ? 0.10 : 0.14;
+
+  const dayBgRgb = mixRgb(dayPaperNeutral, paperTintRgb, dayMixFactor);
   const dayBg = rgbToHex(dayBgRgb);
-  const dayTop = rgbToHex(mixRgb([252, 253, 255], rgb, 0.08));
-  const dayMid = rgbToHex(mixRgb([236, 240, 246], rgb, 0.18));
-  const dayEnd = rgbToHex(mixRgb([242, 244, 248], rgb, 0.12));
-  const dayAccentRgb = mixRgb([16, 22, 32], rgb, 0.58);
+  const dayTop = rgbToHex(mixRgb([252, 251, 249], paperTintRgb, inYellowGreenPaperZone ? 0.06 : 0.08));
+  const dayMid = rgbToHex(mixRgb(inYellowGreenPaperZone ? [239, 235, 228] : [236, 240, 246], paperTintRgb, inYellowGreenPaperZone ? 0.12 : 0.16));
+  const dayEnd = rgbToHex(mixRgb(dayPaperNeutral, paperTintRgb, inYellowGreenPaperZone ? 0.08 : 0.11));
+
+  // Silk 1 & adjacent HSL Silk 2 (hue + 24°, reduced saturation).
+  const silk1S = inYellowGreenSilkZone
+    ? clamp(rawS * 0.65, 0.16, 0.42)
+    : clamp(rawS, 0.22, 0.78);
+  const silk1L = inYellowGreenSilkZone
+    ? clamp(rawL, 0.34, 0.56)
+    : clamp(rawL, 0.28, 0.62);
+  const silk1Rgb = hslToRgb(h, silk1S, silk1L);
+  const silk2Hue = (h + 24) % 360;
+  const silk2S = clamp(silk1S * 0.76, 0.14, 0.60);
+  const silk2L = clamp(silk1L + 0.04, 0.32, 0.64);
+  const silk2Rgb = hslToRgb(silk2Hue, silk2S, silk2L);
+
+  const daySilk1Alpha = inYellowGreenSilkZone ? 0.22 : 0.32;
+  const daySilk2Alpha = inYellowGreenSilkZone ? 0.15 : 0.24;
+  const nightSilk1Alpha = inYellowGreenSilkZone ? 0.32 : 0.46;
+  const nightSilk2Alpha = inYellowGreenSilkZone ? 0.22 : 0.34;
+
+  // Night obsidian base tinted gently by silk1Rgb.
+  const nightBaseRgb = mixRgb([7, 10, 16], silk1Rgb, inYellowGreenSilkZone ? 0.08 : 0.11);
+  const nightBg = rgbToHex(nightBaseRgb);
+  const nightTop = rgbToHex(mixRgb([6, 9, 15], silk1Rgb, inYellowGreenSilkZone ? 0.07 : 0.10));
+  const nightMid = rgbToHex(mixRgb([12, 17, 26], silk1Rgb, inYellowGreenSilkZone ? 0.18 : 0.26));
+  const nightEnd = rgbToHex(mixRgb([7, 10, 16], silk1Rgb, inYellowGreenSilkZone ? 0.09 : 0.12));
+
+  // Accent contrast guarantees (>= 4.5:1 against respective base background).
+  const dayAccentS = inYellowGreenSilkZone
+    ? clamp(rawS * 0.68, 0.26, 0.56)
+    : clamp(rawS * 0.85, 0.30, 0.72);
+  const dayAccentStartL = h >= 42 && h <= 78 ? 0.32 : clamp(rawL * 0.60, 0.24, 0.38);
+  const dayAccentRgb = ensureAccentContrast(h, dayAccentS, dayAccentStartL, dayBgRgb, "darker", 4.5);
   const dayAccent = rgbToHex(dayAccentRgb);
 
-  // Night: Obsidian Aurora deep base with luminous Silk glow.
-  const nightBgRgb = mixRgb([7, 10, 16], rgb, 0.11);
-  const nightBg = rgbToHex(nightBgRgb);
-  const nightTop = rgbToHex(mixRgb([6, 9, 15], rgb, 0.10));
-  const nightMid = rgbToHex(mixRgb([12, 18, 30], rgb, 0.28));
-  const nightEnd = rgbToHex(mixRgb([7, 10, 16], rgb, 0.12));
-  const nightAccentRgb = mixRgb([238, 244, 255], rgb, 0.52);
+  const nightAccentS = inYellowGreenSilkZone
+    ? clamp(rawS * 0.68, 0.28, 0.62)
+    : clamp(rawS * 0.82, 0.32, 0.76);
+  const nightAccentStartL = clamp(Math.max(rawL, 0.68), 0.68, 0.80);
+  const nightAccentRgb = ensureAccentContrast(h, nightAccentS, nightAccentStartL, nightBaseRgb, "lighter", 4.5);
   const nightAccent = rgbToHex(nightAccentRgb);
 
-  const [r, g, b] = rgb;
-  const s2r = clamp(r + 34, 0, 255);
-  const s2g = clamp(g + 22, 0, 255);
-  const s2b = clamp(b - 14, 0, 255);
+  const [s1r, s1g, s1b] = silk1Rgb;
+  const [s2r, s2g, s2b] = silk2Rgb;
   const [dr, dg, db] = dayAccentRgb;
   const [nr, ng, nb] = nightAccentRgb;
 
   const day: MobilePalette = {
     bg: dayBg,
     shellBg: `linear-gradient(162deg, ${dayTop} 0%, ${dayMid} 50%, ${dayEnd} 100%)`,
-    silk1: `radial-gradient(ellipse 76% 54% at 16% 12%, rgba(${r}, ${g}, ${b}, 0.34) 0%, rgba(${r}, ${g}, ${b}, 0.09) 52%, transparent 78%)`,
-    silk2: `radial-gradient(ellipse 70% 54% at 86% 74%, rgba(${s2r}, ${s2g}, ${s2b}, 0.26) 0%, rgba(${s2r}, ${s2g}, ${s2b}, 0.07) 54%, transparent 78%)`,
+    silk1: `radial-gradient(ellipse 76% 54% at 16% 12%, rgba(${s1r}, ${s1g}, ${s1b}, ${daySilk1Alpha}) 0%, rgba(${s1r}, ${s1g}, ${s1b}, ${(daySilk1Alpha * 0.28).toFixed(3)}) 52%, transparent 78%)`,
+    silk2: `radial-gradient(ellipse 70% 54% at 86% 74%, rgba(${s2r}, ${s2g}, ${s2b}, ${daySilk2Alpha}) 0%, rgba(${s2r}, ${s2g}, ${s2b}, ${(daySilk2Alpha * 0.28).toFixed(3)}) 54%, transparent 78%)`,
     scrimBottom: `linear-gradient(180deg, rgba(${dayBgRgb[0]}, ${dayBgRgb[1]}, ${dayBgRgb[2]}, 0) 0%, rgba(${dayBgRgb[0]}, ${dayBgRgb[1]}, ${dayBgRgb[2]}, 0.74) 66%, rgba(${dayBgRgb[0]}, ${dayBgRgb[1]}, ${dayBgRgb[2]}, 0.95) 100%)`,
     accent: dayAccent,
     accentSoft: `rgba(${dr}, ${dg}, ${db}, 0.13)`,
-    accentGlow: `rgba(${r}, ${g}, ${b}, 0.28)`,
+    accentGlow: `rgba(${s1r}, ${s1g}, ${s1b}, ${inYellowGreenSilkZone ? 0.20 : 0.28})`,
     heroGrad: `linear-gradient(148deg, ${dayTop} 0%, ${dayMid} 100%)`,
   };
 
   const night: MobilePalette = {
     bg: nightBg,
     shellBg: `linear-gradient(162deg, ${nightTop} 0%, ${nightMid} 50%, ${nightEnd} 100%)`,
-    silk1: `radial-gradient(ellipse 78% 56% at 18% 12%, rgba(${r}, ${g}, ${b}, 0.48) 0%, rgba(${r}, ${g}, ${b}, 0.12) 52%, transparent 78%)`,
-    silk2: `radial-gradient(ellipse 70% 56% at 84% 72%, rgba(${s2r}, ${s2g}, ${s2b}, 0.36) 0%, rgba(${s2r}, ${s2g}, ${s2b}, 0.09) 52%, transparent 76%)`,
-    scrimBottom: `linear-gradient(180deg, rgba(${nightBgRgb[0]}, ${nightBgRgb[1]}, ${nightBgRgb[2]}, 0) 0%, rgba(${nightBgRgb[0]}, ${nightBgRgb[1]}, ${nightBgRgb[2]}, 0.78) 56%, rgba(${nightBgRgb[0]}, ${nightBgRgb[1]}, ${nightBgRgb[2]}, 0.96) 100%)`,
+    silk1: `radial-gradient(ellipse 78% 56% at 18% 12%, rgba(${s1r}, ${s1g}, ${s1b}, ${nightSilk1Alpha}) 0%, rgba(${s1r}, ${s1g}, ${s1b}, ${(nightSilk1Alpha * 0.26).toFixed(3)}) 52%, transparent 78%)`,
+    silk2: `radial-gradient(ellipse 70% 56% at 84% 72%, rgba(${s2r}, ${s2g}, ${s2b}, ${nightSilk2Alpha}) 0%, rgba(${s2r}, ${s2g}, ${s2b}, ${(nightSilk2Alpha * 0.26).toFixed(3)}) 52%, transparent 76%)`,
+    scrimBottom: `linear-gradient(180deg, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0) 0%, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0.78) 56%, rgba(${nightBaseRgb[0]}, ${nightBaseRgb[1]}, ${nightBaseRgb[2]}, 0.96) 100%)`,
     accent: nightAccent,
     accentSoft: `rgba(${nr}, ${ng}, ${nb}, 0.20)`,
-    accentGlow: `rgba(${nr}, ${ng}, ${nb}, 0.42)`,
+    accentGlow: `rgba(${nr}, ${ng}, ${nb}, 0.38)`,
     heroGrad: `linear-gradient(148deg, ${nightMid} 0%, ${nightTop} 100%)`,
   };
 

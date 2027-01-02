@@ -424,6 +424,12 @@ export type ApiPopWishlistItem = {
   created_at?: string;
 };
 
+export type ApiPopMissingStudioAlbum = {
+  title: string;
+  first_release_year: number | null;
+  mbid: string;
+};
+
 export type ApiPopArtist = {
   artist_id: string;
   canonical_name: string;
@@ -431,11 +437,13 @@ export type ApiPopArtist = {
   bio_short?: string;
   hero_image_url?: string;
   studio_total_override: number | null;
+  studio_total_source?: "manual" | "musicbrainz" | "";
   badges: ApiPopArtistBadges;
   celebrated_studio_at: string | null;
   celebrated_vinyl_at: string | null;
   celebrated_lossless_at: string | null;
   wishlist: ApiPopWishlistItem[];
+  missing_studio_albums?: ApiPopMissingStudioAlbum[];
   works: ApiPopArtistWork[];
 };
 

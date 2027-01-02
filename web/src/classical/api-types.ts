@@ -58,10 +58,25 @@ export interface ClassicalComposerSummary {
   hero_image_url: string | null;
 }
 
+export interface ClassicalUncataloguedReleaseDTO {
+  release_id: string;
+  title: string;
+  artist_display: string;
+  label: string | null;
+  catalog_number: string | null;
+  format: string | null;
+  release_year: number | null;
+  cover_url: string | null;
+  copy_count: number;
+  has_digital: boolean;
+  added_at: string;
+}
+
 export interface ClassicalComposersResponse {
   summary: ClassicalSummary;
   curation_works: ClassicalCurationWork[];
   composers: ClassicalComposerSummary[];
+  uncatalogued_releases?: ClassicalUncataloguedReleaseDTO[];
 }
 
 // ── 2) GET /api/v1/classical/composers/{artist_id}/works (P2) ────────────────

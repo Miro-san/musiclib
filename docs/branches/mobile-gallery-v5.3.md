@@ -90,3 +90,31 @@
 
 - 后端：`make check`（`gofmt` / `go vet` / `go test ./...`）全绿；覆盖 `classical/works`、`classical/performers`（含合集去重计数）、搜索变音符折叠、`pop/albums` 摘要/分页与无参数向后兼容回归测试。
 - 前端：`npm --prefix web test` 与 `npm --prefix web run build` 全绿；PC `/pc/*` 零回归；1,000 张合成数据下冷启动、滑动、搜索、历史栈返回位置恢复均无卡顿与错位。
+
+## 7. Mobile V5.4 演进记录（流行艺人页重设计、色彩与动效修复、待编目与待抓轨）
+
+> **状态**：在分支 `feat/mobile-artist-redesign-and-polish`（基于 `main` `4037535` Schema v9）中落地。
+> **视觉参考**：`../UI DEMO/musiclib-mobile-artist-v5.4-demo.html`（严禁保留任何 AI 味/解释性引导文案，严禁堆砌药丸式筛选条）。
+
+### 7.1 流行艺人详情页重设计
+- **API DTO 对齐（Track 1 `4037535`）**：补齐 `ApiPopArtist` 的 `hero_image_url`、`bio_short`、`studio_total_source`（`"manual" | "musicbrainz" | ""`）、`badges` 与 `missing_studio_albums`（`Array<{ title, first_release_year, mbid }>`）。
+- **愿望单写入协议对齐**：后端 `PUT /api/v1/pop/wishlist`（`UpsertWishlistRequest` 仅接受 `PUT`，不接受 `POST`），前端一键 `+ 想收` 透传 `external_mbid: album.mbid` 与 `release_type: "studio"`，取消时调 `DELETE /api/v1/pop/wishlist/{id}`；当 `mode !== "live"` 或 `backendMeta?.gallery_writable !== true` 时隐藏写按钮防止触发 403/503。
+- **肖像 Hero 与吸顶紧凑栏**：顶部 ~318px 肖像 Hero（无 `hero_image_url` 或加载失败时降级为「封面模糊底 + 居中 124×124 实体封套」）；滚过 Hero 淡入半透明毛玻璃吸顶栏。
+- **右上角微圆环进度徽标**：取消正文进度条卡片，按 `badges.studio_total` 与 `studio_complete` 呈现金色 `◎ 全集 X/X`、微圆环 `馆藏 X/Y` 或 `馆藏 X 张`；仅当存在未收录/待补齐区时点击展开并平滑滚动。
+- **内容层级**：有 `bio_short` 才占位的 2 行折叠简介 → 单行轻量状态微标 → 「最新入藏」焦点卡（关联 `popAlbums` 补全入藏时间/介质/待抓轨状态） → 2 列无框「馆藏唱片」图墙（支持年份/入藏排序与按需「待抓轨」切换） → 可折叠「未收录的录音室专辑」（合并 `missing_studio_albums` 与 studio 类 `wishlist`，避免标记想收后条目消失） → `+ 手动补充` 收入 `BottomSheet`。
+
+### 7.2 四项色彩匹配修复
+1. **暗黑/高饱和极小点缀色防发绿/脏黄**：Go `internal/branches/gallery/cover.go`（`ExtractDominantRGB`）对高饱和像素占比 `< 4%` 且暗黑/灰度/纯白占比 `>= 85%` 的封面回退至中性均值；前端 `web/src/mobile/palettes.ts`（`buildAdaptivePalette`）在 HSL 空间对黄/黄绿区（`42°–150°`）做色度压制与明度约束，保持干净中性纸底。
+2. **HSL 邻近色相丝绸光晕**：将 `silk2` 的机械 RGB 偏移替换为 HSL `hue + 24°` 邻近色相并降饱和度；同时在日间/夜间模式下校验并调整 `accent` 与底色的对比度 `>= 4.5:1`。
+3. **详情层透明复用底层丝绸画布**：`.ml-detail-overlay` 移除不透明底色，打开详情层时下层 `.ml-shell` 淡出隐藏（`.is-behind-detail`），杜绝透字并保留丝绸连续流动。
+4. **专辑详情冻结头半透明毛玻璃**：`.ml-detail-frozen-head` 改为 `color-mix(in srgb, var(--bg-base) 58%, transparent)` + `backdrop-filter: blur(28px) saturate(1.5)`，与底层丝绸交叉淡化同步。
+
+### 7.3 四项动效修复
+1. **A/B 双缓冲丝绸去闪屏**：画家算法分层——旧层保持 `opacity: 1; z-index: 1` 垫底，新层在 `z-index: 2` 从 `opacity: 0 → 1` 覆写淡入，结束后静默交换层角色。
+2. **详情层 / BottomSheet / Toast 进退场过渡**：补齐 `opacity + translateY` 入场及退场完成再卸载机制（左边缘右滑返回跳过纵向退场延迟）。
+3. **底部弹层弹簧去过冲**：`--spring-sheet` 统一采用临界阻尼 `cubic-bezier(0.32, 0.72, 0, 1)`，移除 `@supports` 中的过冲 `linear()` 定义。
+4. **切馆保活防闪图**：`Lobby / Pop / Classical` 按需首次挂载后保活（`visibility` / `opacity` 切换），通过 `isActive` 守卫滚动处理器与 `PopHallScreen` 年代 `IntersectionObserver`。
+
+### 7.4 古典待编目兜底区与流行馆待抓轨筛选
+- **古典馆**：消费 `GET /api/v1/classical/composers` 返回的 `uncatalogued_releases`（并封装 `GET /api/v1/classical/uncatalogued`），仅在非空时于「近期」顶部（以及「作品/作曲家」空态下）展示「待编目古典唱片」与 `!has_digital` 待抓轨标记。
+- **流行馆**：顶栏右侧提供轻量文字切换「待抓轨」（复用 `copyStatus.ts` `isAlbumPendingRip`），仅在存在待抓轨藏品或用户显式开启时展示，并与舞台/丝绸色板/导航器联动。

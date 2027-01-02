@@ -20,6 +20,7 @@ import {
   groupAlbumsByDecade,
   resolveActiveDecadeFromIntersections,
 } from "../decadeWindow";
+import { isAlbumPendingRip } from "../copyStatus";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { mobileApi } from "../api";
 import {
@@ -35,12 +36,17 @@ import {
 } from "./shared";
 
 interface PopHallScreenProps {
+  isActive?: boolean;
   mode: DataSourceMode;
   theme: MobileTheme;
   onToggleTheme: () => void;
   activeTab: PopTabIndex;
   onTabChange: (tab: PopTabIndex) => void;
   albums: ApiPopAlbum[];
+  allAlbums?: ApiPopAlbum[];
+  pendingRipCount?: number;
+  onlyPendingRip?: boolean;
+  onToggleOnlyPendingRip?: () => void;
   artists: ApiPopArtist[];
   currentAlbumIdx: number;
   jumpToken?: number;
@@ -53,12 +59,17 @@ interface PopHallScreenProps {
 const POP_TABS = ["专辑", "艺人", "年代", "近期"] as const;
 
 export function PopHallScreen({
+  isActive = true,
   mode,
   theme,
   onToggleTheme,
   activeTab,
   onTabChange,
   albums,
+  allAlbums,
+  pendingRipCount = 0,
+  onlyPendingRip = false,
+  onToggleOnlyPendingRip,
   artists,
   currentAlbumIdx,
   jumpToken = 0,
@@ -90,13 +101,13 @@ export function PopHallScreen({
     [safeIdx, albums.length]
   );
 
-  // Silent synchronous restore on mount (and when list loads from 0 -> N) so
-  // returning from Lobby lands immediately on the remembered album with zero fly-scroll.
+  // Silent synchronous restore on mount & when kept-alive hall becomes active
   useLayoutEffect(() => {
+    if (!isActive) return;
     const pager = pagerRef.current;
-    if (pager && activeTab > 0) {
+    if (pager) {
       const target = pager.children[activeTab] as HTMLElement | undefined;
-      if (target) {
+      if (target && Math.abs(pager.scrollLeft - target.offsetLeft) > 8) {
         pager.scrollLeft = target.offsetLeft;
       }
     }
@@ -105,10 +116,11 @@ export function PopHallScreen({
     const h = sc.clientHeight || 1;
     sc.scrollTop = safeIdx * h;
     stageRestoredRef.current = true;
-  }, [albums.length, safeIdx, activeTab]);
+  }, [isActive, albums.length, safeIdx, activeTab]);
 
   // Sync horizontal pager when activeTab changes from parent / tab tap
   useEffect(() => {
+    if (!isActive) return;
     const pager = pagerRef.current;
     if (!pager) return;
     const target = pager.children[activeTab] as HTMLElement | undefined;
@@ -117,7 +129,7 @@ export function PopHallScreen({
       pagerLockUntil.current = Date.now() + 380;
       pager.scrollTo({ left: target.offsetLeft, behavior: "smooth" });
     }
-  }, [activeTab]);
+  }, [isActive, activeTab]);
 
   // Smooth vertical stage scroll ONLY when triggered explicitly via Quick Navigator jumpToken
   useEffect(() => {
@@ -135,6 +147,7 @@ export function PopHallScreen({
   }, [safeIdx]);
 
   const handlePagerScroll = () => {
+    if (!isActive) return;
     const pager = pagerRef.current;
     if (!pager || Date.now() < pagerLockUntil.current) return;
     const w = pager.offsetWidth || 1;
@@ -145,6 +158,7 @@ export function PopHallScreen({
   };
 
   const handleStageScroll = () => {
+    if (!isActive) return;
     const sc = stageScrollRef.current;
     if (!sc || albums.length === 0) return;
     const h = sc.clientHeight || 1;
@@ -195,14 +209,26 @@ export function PopHallScreen({
     }
   };
 
-  // Sorted artists A–Z
+  // Sorted artists A–Z (filtered to pending-rip artists when toggle is active)
+  const pendingArtistIds = useMemo(() => {
+    if (!onlyPendingRip) return null;
+    const ids = new Set<string>();
+    for (const a of albums) {
+      if (a.primary_artist_id) ids.add(a.primary_artist_id);
+    }
+    return ids;
+  }, [onlyPendingRip, albums]);
+
   const sortedArtists = useMemo(() => {
-    return [...artists].sort((a, b) =>
+    const base = pendingArtistIds
+      ? artists.filter((a) => pendingArtistIds.has(a.artist_id))
+      : artists;
+    return [...base].sort((a, b) =>
       getArtistInitialChar(resolveDisplayName(a.display_name, a.canonical_name)).localeCompare(
         getArtistInitialChar(resolveDisplayName(b.display_name, b.canonical_name))
       )
     );
-  }, [artists]);
+  }, [artists, pendingArtistIds]);
 
   const artistCompleteMap = useMemo(() => {
     const m = new Map<string, boolean>();
@@ -235,7 +261,7 @@ export function PopHallScreen({
 
   // IntersectionObserver with 450ms jump lock syncing decade anchor & Silk palette
   useEffect(() => {
-    if (activeTab !== 2) return;
+    if (!isActive || activeTab !== 2) return;
     const rootEl = decadesScrollRef.current;
     if (!rootEl) return;
     const observer = new IntersectionObserver(
@@ -262,7 +288,7 @@ export function PopHallScreen({
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
-  }, [activeTab, populatedDecades, activeDecade, onActiveDecadeChange]);
+  }, [isActive, activeTab, populatedDecades, activeDecade, onActiveDecadeChange]);
 
   const jumpToDecade = (decade: string) => {
     decadeLockUntil.current = Date.now() + 450;
@@ -311,7 +337,22 @@ export function PopHallScreen({
             </button>
           ))}
         </nav>
-        <ThemeToggleIcon theme={theme} onToggle={onToggleTheme} />
+        <div className="ml-top-right-actions">
+          {onToggleOnlyPendingRip && (pendingRipCount > 0 || onlyPendingRip) && (
+            <button
+              type="button"
+              className={`ml-pending-filter-btn ${onlyPendingRip ? "active" : ""}`}
+              aria-pressed={onlyPendingRip}
+              onClick={onToggleOnlyPendingRip}
+            >
+              <span className="ml-dot-mini wait" aria-hidden="true" />
+              <span>
+                {onlyPendingRip ? "待抓轨" : `待抓轨 ${pendingRipCount}`}
+              </span>
+            </button>
+          )}
+          <ThemeToggleIcon theme={theme} onToggle={onToggleTheme} />
+        </div>
       </header>
 
       <div ref={pagerRef} onScroll={handlePagerScroll} className="ml-pager" id="ml-pop-pager">
@@ -524,7 +565,7 @@ export function PopHallScreen({
                 <div className="ml-pop-grid-2">
                   {sortedArtists.slice(0, artistRenderLimit).map((art) => {
                     const artistName = resolveDisplayName(art.display_name, art.canonical_name);
-                    const coverUrl = resolvePopArtistCoverUrl(art, albums);
+                    const coverUrl = resolvePopArtistCoverUrl(art, allAlbums ?? albums);
                     const countInfo = formatPopArtistCardCount(art);
                     return (
                       <button
@@ -775,6 +816,9 @@ export function PopHallScreen({
                                 {album.title}
                               </div>
                             </div>
+                          )}
+                          {isAlbumPendingRip(album) && (
+                            <span className="ml-tile-badge">待抓轨</span>
                           )}
                         </div>
                         <div className="ml-pop-tile-title">{album.title}</div>

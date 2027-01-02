@@ -2,6 +2,7 @@ import type {
   ApiMeta,
   ApiPopAlbum,
   ApiPopArtist,
+  ApiPopMissingStudioAlbum,
   ApiPopTodayResponse,
   ApiPopTrackLyrics,
   DataSourceMode,
@@ -13,6 +14,7 @@ import type {
   ClassicalPerformer,
   ClassicalRecording,
   ClassicalRecordingRelease,
+  ClassicalUncataloguedReleaseDTO,
   ClassicalWorkDetailResponse,
   PerformerRole,
 } from "../classical/api-types";
@@ -124,6 +126,11 @@ export interface ClassicalPerformerRecordingDTO {
   is_excerpt: boolean;
   cover_url: string | null;
   releases: ClassicalPerformerReleaseDTO[];
+}
+
+export interface ClassicalUncataloguedResponse {
+  uncatalogued_releases: ClassicalUncataloguedReleaseDTO[];
+  total: number;
 }
 
 export interface ClassicalPerformerDetailResponse {
@@ -288,6 +295,7 @@ export type {
   ApiMeta,
   ApiPopAlbum,
   ApiPopArtist,
+  ApiPopMissingStudioAlbum,
   ApiPopTodayResponse,
   ApiPopTrackLyrics,
   ClassicalComposerSummary,
@@ -296,6 +304,7 @@ export type {
   ClassicalPerformer,
   ClassicalRecording,
   ClassicalRecordingRelease,
+  ClassicalUncataloguedReleaseDTO,
   ClassicalWorkDetailResponse,
   DataSourceMode,
   PerformerRole,

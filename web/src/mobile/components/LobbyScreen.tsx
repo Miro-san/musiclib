@@ -18,6 +18,7 @@ import {
 } from "./shared";
 
 interface LobbyScreenProps {
+  isActive?: boolean;
   theme: MobileTheme;
   onToggleTheme: () => void;
   dataSourceLabel: string;
@@ -40,6 +41,7 @@ interface LobbyScreenProps {
 }
 
 export function LobbyScreen({
+  isActive = true,
   theme,
   onToggleTheme,
   dataSourceLabel,
@@ -67,15 +69,17 @@ export function LobbyScreen({
 
   // Restore scroll position to current todayIdx when returning to Lobby
   useEffect(() => {
+    if (!isActive) return;
     const el = carouselRef.current;
     if (!el || todayIdx <= 0) return;
     const child = el.children[todayIdx] as HTMLElement | undefined;
     if (child && Math.abs(el.scrollLeft - child.offsetLeft) > 8) {
       el.scrollLeft = child.offsetLeft;
     }
-  }, [todayIdx, todayCards.length]);
+  }, [isActive, todayIdx, todayCards.length]);
 
   const handleScroll = () => {
+    if (!isActive) return;
     const el = carouselRef.current;
     if (!el || todayCards.length === 0) return;
     const first = el.children[0] as HTMLElement | undefined;

@@ -107,6 +107,53 @@ func TestExtractDominantRGBDarkWithAccent(t *testing.T) {
 	}
 }
 
+func TestExtractDominantRGBDarkWithTinyHighSatAccent(t *testing.T) {
+	cases := []struct {
+		name   string
+		accent color.NRGBA
+	}{
+		{name: "bright yellow logo", accent: color.NRGBA{R: 230, G: 194, B: 41, A: 255}},
+		{name: "neon green logo", accent: color.NRGBA{R: 175, G: 230, B: 45, A: 255}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			img := solidImage(128, 128, color.NRGBA{R: 14, G: 14, B: 16, A: 255})
+			// Paint an 18x18 accent block (~2.0% of the 64x64 sampled canvas).
+			for y := 50; y < 68; y++ {
+				for x := 50; x < 68; x++ {
+					img.Set(x, y, tc.accent)
+				}
+			}
+			got := ExtractDominantRGB(img)
+			r, g, b := parseRGBTuple(t, got)
+			if max(r, g, b) >= 40 || max(r, g, b)-min(r, g, b) >= 16 {
+				t.Fatalf("expected low-chroma dark neutral fallback for tiny accent, got %q", got)
+			}
+			if got2 := ExtractDominantRGB(img); got2 != got {
+				t.Fatalf("non-deterministic dominant rgb: %q vs %q", got, got2)
+			}
+		})
+	}
+}
+
+func TestExtractDominantRGBLightWithTinyAccent(t *testing.T) {
+	img := solidImage(128, 128, color.NRGBA{R: 245, G: 245, B: 246, A: 255})
+	// Paint an 18x18 bright-yellow block (~2.0% of the canvas).
+	for y := 50; y < 68; y++ {
+		for x := 50; x < 68; x++ {
+			img.Set(x, y, color.NRGBA{R: 230, G: 194, B: 41, A: 255})
+		}
+	}
+	got := ExtractDominantRGB(img)
+	r, g, b := parseRGBTuple(t, got)
+	if min(r, g, b) <= 225 {
+		t.Fatalf("expected clean light neutral fallback for tiny accent, got %q", got)
+	}
+	if got2 := ExtractDominantRGB(img); got2 != got {
+		t.Fatalf("non-deterministic dominant rgb: %q vs %q", got, got2)
+	}
+}
+
 func TestExtractDominantRGBFallbackAndInvalid(t *testing.T) {
 	if got := ExtractDominantRGB(solidImage(16, 16, color.Black)); got != "0,0,0" {
 		t.Fatalf("pure black fallback = %q, want 0,0,0", got)

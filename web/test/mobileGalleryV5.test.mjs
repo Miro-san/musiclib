@@ -17,11 +17,23 @@ import {
 import {
   buildAdaptivePalette,
   CLASSICAL_PALETTE,
+  contrastRatio,
   DECADE_DATA,
   DEFAULT_POP_PALETTE,
   getDecadePalette,
+  hslToRgb,
   POP_NEUTRAL_PALETTE,
+  rgbToHsl,
 } from "../src/mobile/palettes.ts";
+import {
+  buildArtistDiscographyEntries,
+  buildArtistOwnedAlbumViews,
+  computeArtistHeroBadge,
+  formatUncataloguedMeta,
+  normalizeUncataloguedClassicalReleases,
+  pickLatestAcquiredWork,
+  sortAndFilterArtistWorks,
+} from "../src/mobile/artistDetail.ts";
 import {
   formatCreditRole,
   formatPopArtistCardCount,
@@ -33,6 +45,7 @@ import {
 import {
   getAlbumHeaderOwnershipStatus,
   getCopyOwnershipBadge,
+  isAlbumPendingRip,
 } from "../src/mobile/copyStatus.ts";
 import {
   countIntakeTextRecords,
@@ -102,10 +115,10 @@ test("buildAdaptivePalette generates valid day/night Silk tokens and falls back 
   assert.match(pal.night.bg, /^#[0-9a-f]{6}$/i);
   assert.notEqual(pal.day.bg, pal.night.bg);
 
-  // Backend /api/v1/pop/albums returns dominant_rgb as CSV "R,G,B" (e.g. "211,234,172")
-  const csvPal = buildAdaptivePalette("211,234,172");
+  // Backend /api/v1/pop/albums returns dominant_rgb as CSV "R,G,B" (e.g. "50,88,146")
+  const csvPal = buildAdaptivePalette("50,88,146");
   assert.notEqual(csvPal.day.bg, DEFAULT_POP_PALETTE.day.bg);
-  assert.match(csvPal.day.silk1, /rgba\(211, 234, 172,/);
+  assert.match(csvPal.day.silk1, /rgba\(50, 88, 146,/);
   assert.deepEqual(buildAdaptivePalette("300,0,0"), DEFAULT_POP_PALETTE);
   assert.deepEqual(buildAdaptivePalette("rgb(3, 67, 155)").day.silk1, buildAdaptivePalette("#03439b").day.silk1);
   assert.match(pal.day.accent, /^#[0-9a-f]{6}$/i);
@@ -349,8 +362,19 @@ test("mobile motion polish, search header, and classical detail parity contracts
 
   const css = await fs.readFile(new URL("../src/mobile/mobile.css", import.meta.url), "utf8");
   assert.ok(css.includes(".ml-ambient-layer"));
+  assert.ok(css.includes(".ml-ambient-layer.is-base"));
+  assert.ok(css.includes(".ml-ambient-layer.is-incoming"));
   assert.ok(css.includes(".ml-view-stage"));
+  assert.ok(css.includes(".ml-view-pane"));
   assert.ok(css.includes("prefers-reduced-motion"));
+  // --spring-sheet must remain critically damped (no linear() overshoot inside @supports)
+  const supportsBlock = css.slice(css.indexOf("@supports"), css.indexOf(".ml-mobile-root[data-mobile-theme="));
+  assert.ok(!supportsBlock.includes("--spring-sheet:"), "--spring-sheet must not override with linear() overshoot");
+  // Detail overlay must be transparent and frozen head must be frosted translucent
+  const detailOverlayMatch = css.match(/\.ml-mobile-root \.ml-detail-overlay \{[\s\S]*?\}/);
+  assert.ok(detailOverlayMatch && detailOverlayMatch[0].includes("background: transparent;"));
+  const frozenHeadMatch = css.match(/\.ml-mobile-root \.ml-detail-frozen-head \{[\s\S]*?\}/);
+  assert.ok(frozenHeadMatch && frozenHeadMatch[0].includes("backdrop-filter:"));
 
   const detail = await fs.readFile(new URL("../src/mobile/components/DetailLayers.tsx", import.meta.url), "utf8");
   assert.ok(detail.includes("data.work.nickname"));
@@ -359,6 +383,150 @@ test("mobile motion polish, search header, and classical detail parity contracts
   assert.ok(detail.includes("ml-cl-track-row"));
   assert.ok(detail.includes("getCopyOwnershipBadge"));
   assert.ok(detail.includes("getAlbumHeaderOwnershipStatus"));
+  assert.ok(detail.includes("external_mbid"));
+  assert.ok(!detail.includes("来自 MusicBrainz 全集目录缓存"));
+  assert.ok(!detail.includes("通常直接从下方"));
+  assert.ok(!detail.includes("逛唱片店前一眼对齐缺口"));
+
+  const apiSrc = await fs.readFile(new URL("../src/mobile/api.ts", import.meta.url), "utf8");
+  assert.ok(apiSrc.includes('"/api/v1/pop/wishlist"'));
+  assert.ok(apiSrc.includes('method: "PUT"'));
+  assert.ok(apiSrc.includes('"/api/v1/classical/uncatalogued"'));
+});
+
+test("buildAdaptivePalette suppresses yellow-green chroma, uses HSL +24° silk2, and enforces WCAG AA contrast", () => {
+  const parseFirstRgba = (grad) => {
+    const m = grad.match(/rgba\((\d+),\s*(\d+),\s*(\d+),/);
+    assert.ok(m, `expected rgba in ${grad}`);
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  };
+  const hexToRgb = (hex) => [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ];
+
+  // Bright yellow accent from dark sleeve ("230,194,41"): warm neutral paper, suppressed chroma, high contrast
+  const yellowPal = buildAdaptivePalette("230,194,41");
+  const yBg = hexToRgb(yellowPal.day.bg);
+  assert.ok(yBg[0] >= yBg[1] && yBg[1] >= yBg[2], `yellow day bg should stay warm-neutral, got ${yellowPal.day.bg}`);
+  const [, ySilkSat] = rgbToHsl(...parseFirstRgba(yellowPal.day.silk1));
+  assert.ok(ySilkSat <= 0.44, `yellow silk1 saturation should be suppressed, got ${ySilkSat}`);
+  assert.ok(contrastRatio(hexToRgb(yellowPal.day.accent), yBg) >= 4.5);
+  assert.ok(contrastRatio(hexToRgb(yellowPal.night.accent), hexToRgb(yellowPal.night.bg)) >= 4.5);
+
+  // Yellow-green ("211,234,172") must also stay calm & suppressed
+  const ygPal = buildAdaptivePalette("211,234,172");
+  const [, ygSilkSat] = rgbToHsl(...parseFirstRgba(ygPal.day.silk1));
+  assert.ok(ygSilkSat <= 0.44, `yellow-green silk1 saturation should be suppressed, got ${ygSilkSat}`);
+  assert.ok(contrastRatio(hexToRgb(ygPal.day.accent), hexToRgb(ygPal.day.bg)) >= 4.5);
+  assert.ok(contrastRatio(hexToRgb(ygPal.night.accent), hexToRgb(ygPal.night.bg)) >= 4.5);
+
+  // Near-black / grayscale cover falls back to clean neutral paper/obsidian
+  const darkPal = buildAdaptivePalette("16,17,19");
+  assert.equal(darkPal.day.bg, "#ECEFF3");
+  assert.equal(darkPal.night.bg, "#0A0D14");
+  assert.ok(contrastRatio(hexToRgb(darkPal.day.accent), hexToRgb(darkPal.day.bg)) >= 4.5);
+  assert.ok(contrastRatio(hexToRgb(darkPal.night.accent), hexToRgb(darkPal.night.bg)) >= 4.5);
+
+  // Adjacent silk2 uses HSL hue + 24° (not fixed +34/+22/-14 RGB shift)
+  const bluePal = buildAdaptivePalette("50,88,146");
+  const [h1] = rgbToHsl(...parseFirstRgba(bluePal.day.silk1));
+  const [h2] = rgbToHsl(...parseFirstRgba(bluePal.day.silk2));
+  const delta = ((h2 - h1) + 360) % 360;
+  assert.ok(delta >= 18 && delta <= 30, `expected silk2 hue delta ~24°, got ${delta.toFixed(1)}°`);
+
+  // Round-trip sanity for hslToRgb / rgbToHsl
+  const rt = hslToRgb(...rgbToHsl(60, 120, 200));
+  assert.ok(Math.abs(rt[0] - 60) <= 2 && Math.abs(rt[1] - 120) <= 2 && Math.abs(rt[2] - 200) <= 2);
+});
+
+test("artistDetail helpers compute hero badges, spotlight, sort/filter, discography merge, and uncatalogued classical formatting", () => {
+  assert.deepEqual(
+    computeArtistHeroBadge({ badges: { studio_owned: 9, studio_total: 9, studio_complete: true }, works: [] }),
+    { kind: "complete", label: "◎ 全集 9/9", owned: 9, total: 9, pct: 100 }
+  );
+  assert.deepEqual(
+    computeArtistHeroBadge({ badges: { studio_owned: 2, studio_total: 8, studio_complete: false }, works: [] }),
+    { kind: "progress", label: "馆藏 2/8", owned: 2, total: 8, pct: 25 }
+  );
+  assert.deepEqual(
+    computeArtistHeroBadge({ badges: { studio_owned: 1, studio_total: 0, studio_complete: false }, works: [{ owned: true }, { owned: true }] }),
+    { kind: "count", label: "馆藏 2 张", owned: 2, total: 0, pct: 0 }
+  );
+
+  const makeCopy = (kind, playable, acquiredOn) => ({
+    item: { id: `${kind}-${acquiredOn}`, release_id: "r1", kind, status: "active", acquired_on: acquiredOn, version: 1, created_at: "", updated_at: "" },
+    release: { id: "r1", title: "T", label: "JKP", catalog_number: "", barcode: "", release_year: 2008, year_precision: "exact", release_date_text: "", country: "DE", format: "CD", status: "confirmed", notes: "", artist_display: "", artists: [], version: 1, created_at: "", updated_at: "" },
+    duplicate_count: 1,
+    duplicate_index: 1,
+    asset_status: {
+      digitization_status: playable ? "archived" : "not_recorded",
+      backup_status: "no_files",
+      consistency_verified: playable,
+      storage_independence: "unknown",
+      last_verified_at: null,
+      playable,
+      copy_count: playable ? 1 : 0,
+      file_set_count: playable ? 1 : 0,
+      distinct_locations: 0,
+      verified_locations: 0,
+      file_sets: [],
+    },
+  });
+
+  const albums = [
+    { id: "w-old", work_id: "w-old", title: "Old Playable", artist_display: "A", first_release_year: 2015, vinyl_available: false, studio_catalog_order: 2, archive: { tier: "minimal", credits: [], liner_notes: "", release_status: "confirmed" }, last_viewed_at: null, view_count: 0, copy_count: 1, release_count: 1, releases: [{ release: { id: "r1", title: "T", label: "L1", catalog_number: "", barcode: "", release_year: 2015, year_precision: "exact", release_date_text: "", country: "", format: "CD", status: "confirmed", notes: "", artist_display: "", artists: [], version: 1, created_at: "", updated_at: "" }, copies: [makeCopy("physical", true, "2025-02-01")], tracks: [], archive: { tier: "minimal", credits: [], liner_notes: "", release_status: "confirmed" }, repertoire: "popular" }] },
+    { id: "w-new", work_id: "w-new", title: "New Pending", artist_display: "A", first_release_year: 2008, vinyl_available: true, studio_catalog_order: 1, archive: { tier: "minimal", credits: [], liner_notes: "", release_status: "confirmed" }, last_viewed_at: null, view_count: 0, copy_count: 1, release_count: 1, releases: [{ release: { id: "r2", title: "T", label: "JKP", catalog_number: "", barcode: "", release_year: 2008, year_precision: "exact", release_date_text: "", country: "", format: "LP", status: "confirmed", notes: "", artist_display: "", artists: [], version: 1, created_at: "", updated_at: "" }, copies: [makeCopy("physical", false, "2027-01-01")], tracks: [], archive: { tier: "minimal", credits: [], liner_notes: "", release_status: "confirmed" }, repertoire: "popular" }] },
+  ];
+
+  assert.equal(isAlbumPendingRip(albums[0]), false);
+  assert.equal(isAlbumPendingRip(albums[1]), true);
+
+  const artist = {
+    artist_id: "a1",
+    canonical_name: "A",
+    display_name: "A",
+    studio_total_override: 5,
+    badges: { studio_owned: 2, studio_total: 5, studio_complete: false, vinyl_owned: 1, vinyl_total: 3, vinyl_complete: false, lossless_verified_count: 1, lossless_verified: true },
+    celebrated_studio_at: null,
+    celebrated_vinyl_at: null,
+    celebrated_lossless_at: null,
+    wishlist: [
+      { id: "wl-1", work_title: "Ballast", release_year: 2012, release_type: "studio", external_mbid: "mb-ballast" },
+      { id: "wl-2", work_title: "Live in Wien", release_year: 2005, release_type: "live", note: "2LP" },
+    ],
+    missing_studio_albums: [
+      { title: "Ballast", first_release_year: 2012, mbid: "mb-ballast" },
+      { title: "Laune der Natur", first_release_year: 2017, mbid: "mb-laune" },
+    ],
+    works: [
+      { work_id: "w-old", title: "Old Playable", first_release_year: 2015, vinyl_available: false, studio_catalog_order: 2, owned: true, has_vinyl_copy: false, lossless_verified: true },
+      { work_id: "w-new", title: "New Pending", first_release_year: 2008, vinyl_available: true, studio_catalog_order: 1, owned: true, has_vinyl_copy: true, lossless_verified: false },
+    ],
+  };
+
+  const views = buildArtistOwnedAlbumViews(artist, albums);
+  assert.equal(pickLatestAcquiredWork(views)?.work_id, "w-new");
+  assert.deepEqual(sortAndFilterArtistWorks(views, "year", false).map((w) => w.work_id), ["w-old", "w-new"]);
+  assert.deepEqual(sortAndFilterArtistWorks(views, "acquired", false).map((w) => w.work_id), ["w-new", "w-old"]);
+  assert.deepEqual(sortAndFilterArtistWorks(views, "year", true).map((w) => w.work_id), ["w-new"]);
+
+  const discog = buildArtistDiscographyEntries(artist);
+  assert.equal(discog.studioGapItems.length, 2);
+  assert.equal(discog.studioGapItems[0].title, "Laune der Natur");
+  assert.equal(discog.studioGapItems[0].wished, false);
+  assert.equal(discog.studioGapItems[1].title, "Ballast");
+  assert.equal(discog.studioGapItems[1].wished, true);
+  assert.equal(discog.otherWishlist.length, 1);
+  assert.equal(discog.wishedCount, 2);
+
+  const uncat = normalizeUncataloguedClassicalReleases([
+    { release_id: "rel-c1", title: "Mahler 5", artist_display: "Bernstein", label: "DG", catalog_number: "423 608-2", format: "CD", release_year: 1988, cover_url: null, copy_count: 1, has_digital: false, added_at: "2027-01-01" },
+    { release_id: "", title: "Invalid", artist_display: "", label: null, catalog_number: null, format: null, release_year: null, cover_url: null, copy_count: 0, has_digital: false, added_at: "" },
+  ]);
+  assert.equal(uncat.length, 1);
+  assert.equal(formatUncataloguedMeta(uncat[0]), "DG · 423 608-2 · CD · 1988");
 });
 
 test("copyStatus distinguishes physical pending-rip, physical+playable, digital, and mixed albums", () => {

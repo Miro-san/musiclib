@@ -96,6 +96,8 @@ func ExtractDominantRGB(img image.Image) string {
 	buckets := make(map[int]*colorBucket)
 	var allSumR, allSumG, allSumB float64
 	allCount := 0
+	chromaticCount := 0
+	achromaticOrDarkCount := 0
 
 	for y := b.Min.Y; y < b.Max.Y; y += stepY {
 		for x := b.Min.X; x < b.Max.X; x += stepX {
@@ -124,10 +126,12 @@ func ExtractDominantRGB(img image.Image) string {
 			minC := min(r, g, bl)
 			chroma := maxC - minC
 			if maxC < 26 || minC > 230 || chroma < 16 {
+				achromaticOrDarkCount++
 				continue
 			}
 			hsvSat := float64(chroma) / float64(maxC)
 			if hsvSat < 0.18 {
+				achromaticOrDarkCount++
 				continue
 			}
 
@@ -142,6 +146,7 @@ func ExtractDominantRGB(img image.Image) string {
 			bk.sumB += float64(bl)
 			bk.count++
 			bk.weight += 1.0 + 1.5*hsvSat
+			chromaticCount++
 		}
 	}
 
@@ -149,6 +154,20 @@ func ExtractDominantRGB(img image.Image) string {
 		if allCount == 0 {
 			return "0,0,0"
 		}
+		return formatRGB(
+			allSumR/float64(allCount),
+			allSumG/float64(allCount),
+			allSumB/float64(allCount),
+		)
+	}
+
+	// Tiny-accent guard: when a cover is overwhelmingly dark/grayscale/white
+	// (>= 85%) and chromatic pixels occupy < 4% of the sampled canvas (e.g. a
+	// small bright-yellow title on a black sleeve), avoid letting the accent
+	// hijack the ambient backdrop and fall back to the neutral opaque average.
+	if allCount > 0 &&
+		float64(chromaticCount)/float64(allCount) < 0.04 &&
+		float64(achromaticOrDarkCount)/float64(allCount) >= 0.85 {
 		return formatRGB(
 			allSumR/float64(allCount),
 			allSumG/float64(allCount),

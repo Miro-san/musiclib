@@ -62,6 +62,21 @@ export function getCopyOwnershipBadge(copy: ApiCopySummary): CopyOwnershipBadge 
 }
 
 /**
+ * Returns true when any active copy across the album's releases is a physical
+ * disc that has not yet been ripped to a playable digital asset.
+ */
+export function isAlbumPendingRip(album: ApiPopAlbum): boolean {
+  for (const rel of album.releases ?? []) {
+    for (const c of rel.copies ?? []) {
+      if (getCopyOwnershipBadge(c).kind === "physical_pending_rip") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Aggregates ownership and playability across all releases/copies of a pop album
  * for the frozen detail header. Handles pure physical pending-rip, physical+ripped,
  * digital-only, and mixed multi-release albums accurately.

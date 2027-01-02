@@ -703,9 +703,12 @@ export function BottomOverlays({
         </button>
       </nav>
 
-      {/* V5.3.2 Quick Navigator Sheet (Scrubber + #编号 + Decade/Era + A-Z/Composers + Max-12 Hits) */}
-      {navSheetOpen && (
-        <BottomSheet onClose={() => setNavSheetOpen(false)} ariaLabel="快速导航">
+      {/* V5.4 Quick Navigator Sheet (Scrubber + #编号 + Decade/Era + A-Z/Composers + Max-12 Hits) */}
+      <BottomSheet
+        open={navSheetOpen}
+        onClose={() => setNavSheetOpen(false)}
+        ariaLabel="快速导航"
+      >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div>
               <div style={{ fontSize: 15.5, fontWeight: 720, color: "var(--text)" }}>
@@ -955,12 +958,14 @@ export function BottomOverlays({
               {safeScrub + 1} / {naviTotal}
             </span>
           </div>
-        </BottomSheet>
-      )}
+      </BottomSheet>
 
       {/* Physical Intake Sheet (/api/v1/intake/*) */}
-      {intakeSheetOpen && (
-        <BottomSheet onClose={() => setIntakeSheetOpen(false)} ariaLabel="实体唱片入库">
+      <BottomSheet
+        open={intakeSheetOpen}
+        onClose={() => setIntakeSheetOpen(false)}
+        ariaLabel="实体唱片入库"
+      >
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
             <div>
               <div style={{ fontSize: 16.5, fontWeight: 700 }}>实体唱片入库</div>
@@ -1213,8 +1218,7 @@ export function BottomOverlays({
               {intakeFeedback}
             </div>
           )}
-        </BottomSheet>
-      )}
+      </BottomSheet>
     </>
   );
 }

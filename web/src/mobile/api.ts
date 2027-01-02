@@ -7,6 +7,7 @@ import type {
   ClassicalComposersResponse,
   ClassicalPerformerDetailResponse,
   ClassicalPerformersResponse,
+  ClassicalUncataloguedResponse,
   ClassicalWorkDetailResponse,
   ClassicalWorksResponse,
   DataSourceMode,
@@ -188,7 +189,57 @@ const SYNTHETIC_POP_ALBUMS: ApiPopAlbum[] = [
           created_at: "2026-01-01T00:00:00Z",
           updated_at: "2026-01-01T00:00:00Z",
         },
-        copies: [],
+        copies: [
+          {
+            item: {
+              id: "syn-item-okc-1",
+              release_id: "syn-rel-okc-lp",
+              kind: "physical",
+              status: "active",
+              condition: "NM / NM",
+              shelf_location: "A1-04",
+              acquired_on: "2026-11-12",
+              notes: "UK 初版折页封套",
+              version: 1,
+              created_at: "2026-11-12T00:00:00Z",
+              updated_at: "2026-11-12T00:00:00Z",
+            },
+            release: {
+              id: "syn-rel-okc-lp",
+              title: "OK Computer",
+              label: "Parlophone",
+              catalog_number: "NODATA 02",
+              barcode: "724385522918",
+              release_year: 1997,
+              year_precision: "exact",
+              release_date_text: "1997-05-21",
+              country: "UK",
+              format: "2LP",
+              status: "confirmed",
+              notes: "",
+              artist_display: "Radiohead",
+              artists: [],
+              version: 1,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            duplicate_count: 1,
+            duplicate_index: 1,
+            asset_status: {
+              digitization_status: "not_recorded",
+              backup_status: "no_files",
+              consistency_verified: false,
+              storage_independence: "unknown",
+              last_verified_at: null,
+              playable: false,
+              copy_count: 0,
+              file_set_count: 0,
+              distinct_locations: 0,
+              verified_locations: 0,
+              file_sets: [],
+            },
+          },
+        ],
         tracks: [
           { disc_number: 1, track_number: 1, title: "Airbag", duration: "4:44", has_lyrics: false },
           { disc_number: 1, track_number: 2, title: "Paranoid Android", duration: "6:23", has_lyrics: false },
@@ -258,6 +309,111 @@ const SYNTHETIC_POP_ALBUMS: ApiPopAlbum[] = [
       },
     ],
   },
+  {
+    id: "syn-pop-4",
+    work_id: "syn-pop-4",
+    title: "In Aller Stille",
+    primary_artist_id: "syn-art-dth",
+    artist_display: "Die Toten Hosen",
+    release_type: "studio",
+    first_release_year: 2008,
+    first_release_date: "2008-11-14",
+    vinyl_available: true,
+    studio_catalog_order: 13,
+    dominant_rgb: "230,194,41",
+    archive: {
+      tier: "credits",
+      credits: [{ role: "制作", value: "Vincent Sorg" }],
+      liner_notes: "德国杜塞尔多夫乐队第十三张录音室专辑，黑底黄字极简封套。",
+      release_status: "confirmed",
+    },
+    last_viewed_at: "2027-01-01T10:00:00Z",
+    view_count: 3,
+    copy_count: 1,
+    release_count: 1,
+    releases: [
+      {
+        release: {
+          id: "syn-rel-dth-ias",
+          title: "In Aller Stille",
+          label: "JKP",
+          catalog_number: "52450-108",
+          barcode: "4047179184820",
+          release_year: 2008,
+          year_precision: "exact",
+          release_date_text: "2008-11-14",
+          country: "DE",
+          format: "CD",
+          status: "confirmed",
+          notes: "德版首版 CD",
+          artist_display: "Die Toten Hosen",
+          artists: [{ artist_id: "syn-art-dth", position: 1, role: "main", credited_name: "Die Toten Hosen", display_name: "Die Toten Hosen" }],
+          version: 1,
+          created_at: "2027-01-01T00:00:00Z",
+          updated_at: "2027-01-01T00:00:00Z",
+        },
+        copies: [
+          {
+            item: {
+              id: "syn-item-dth-1",
+              release_id: "syn-rel-dth-ias",
+              kind: "physical",
+              status: "active",
+              condition: "NM / NM",
+              shelf_location: "B3-02",
+              acquired_on: "2027-01-01",
+              notes: "待 XLD 抓轨",
+              version: 1,
+              created_at: "2027-01-01T00:00:00Z",
+              updated_at: "2027-01-01T00:00:00Z",
+            },
+            release: {
+              id: "syn-rel-dth-ias",
+              title: "In Aller Stille",
+              label: "JKP",
+              catalog_number: "52450-108",
+              barcode: "4047179184820",
+              release_year: 2008,
+              year_precision: "exact",
+              release_date_text: "2008-11-14",
+              country: "DE",
+              format: "CD",
+              status: "confirmed",
+              notes: "",
+              artist_display: "Die Toten Hosen",
+              artists: [],
+              version: 1,
+              created_at: "2027-01-01T00:00:00Z",
+              updated_at: "2027-01-01T00:00:00Z",
+            },
+            duplicate_count: 1,
+            duplicate_index: 1,
+            asset_status: {
+              digitization_status: "not_recorded",
+              backup_status: "no_files",
+              consistency_verified: false,
+              storage_independence: "unknown",
+              last_verified_at: null,
+              playable: false,
+              copy_count: 0,
+              file_set_count: 0,
+              distinct_locations: 0,
+              verified_locations: 0,
+              file_sets: [],
+            },
+          },
+        ],
+        tracks: [
+          { disc_number: 1, track_number: 1, title: "Strom", duration: "2:49", has_lyrics: false },
+          { disc_number: 1, track_number: 2, title: "Innen alles neu", duration: "2:57", has_lyrics: false },
+          { disc_number: 1, track_number: 3, title: "Disco", duration: "3:22", has_lyrics: false },
+        ],
+        archive: { tier: "credits", credits: [], liner_notes: "", release_status: "confirmed" },
+        repertoire: "popular",
+        dominant_rgb: "230,194,41",
+      },
+    ],
+  },
 ];
 
 const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
@@ -267,6 +423,7 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     display_name: "Lamp",
     bio_short: "2000 年结成于东京的三人独立乐队，以精致的和声与巴西律动著称。",
     studio_total_override: 7,
+    studio_total_source: "musicbrainz",
     badges: {
       studio_owned: 1,
       studio_total: 7,
@@ -283,6 +440,10 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     wishlist: [
       { id: "syn-wish-1", artist_id: "syn-art-lamp", work_title: "ゆめ", release_year: 2014, release_type: "studio", note: "优先寻找日版黑胶再版" },
     ],
+    missing_studio_albums: [
+      { title: "東京ユウトピア通信", first_release_year: 2011, mbid: "11111111-1111-4111-8111-111111111101" },
+      { title: "彼女の時計", first_release_year: 2018, mbid: "11111111-1111-4111-8111-111111111102" },
+    ],
     works: [
       { work_id: "syn-pop-1", title: "恋人へ", release_type: "studio", first_release_year: 2004, vinyl_available: true, studio_catalog_order: 2, owned: true, has_vinyl_copy: false, lossless_verified: true, dominant_rgb: "#3D6A9E" },
     ],
@@ -293,6 +454,7 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     display_name: "Radiohead",
     bio_short: "英国牛津摇滚乐队，九十年代至新世纪最具实验精神的摇滚代表之一。",
     studio_total_override: 9,
+    studio_total_source: "musicbrainz",
     badges: {
       studio_owned: 1,
       studio_total: 9,
@@ -307,6 +469,11 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     celebrated_vinyl_at: null,
     celebrated_lossless_at: null,
     wishlist: [],
+    missing_studio_albums: [
+      { title: "Kid A", first_release_year: 2000, mbid: "22222222-2222-4222-8222-222222222201" },
+      { title: "In Rainbows", first_release_year: 2007, mbid: "22222222-2222-4222-8222-222222222202" },
+      { title: "A Moon Shaped Pool", first_release_year: 2016, mbid: "22222222-2222-4222-8222-222222222203" },
+    ],
     works: [
       { work_id: "syn-pop-2", title: "OK Computer", release_type: "studio", first_release_year: 1997, vinyl_available: true, studio_catalog_order: 3, owned: true, has_vinyl_copy: true, lossless_verified: false, dominant_rgb: "#4A647B" },
     ],
@@ -317,6 +484,7 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     display_name: "山下達郎",
     bio_short: "日本创作歌手、编曲家与制作人，City Pop 美学的核心奠基者。",
     studio_total_override: 14,
+    studio_total_source: "manual",
     badges: {
       studio_owned: 1,
       studio_total: 14,
@@ -331,8 +499,52 @@ const SYNTHETIC_POP_ARTISTS: ApiPopArtist[] = [
     celebrated_vinyl_at: null,
     celebrated_lossless_at: null,
     wishlist: [],
+    missing_studio_albums: [],
     works: [
       { work_id: "syn-pop-3", title: "For You", release_type: "studio", first_release_year: 1982, vinyl_available: true, studio_catalog_order: 6, owned: true, has_vinyl_copy: true, lossless_verified: false, dominant_rgb: "#B6733F" },
+    ],
+  },
+  {
+    artist_id: "syn-art-dth",
+    canonical_name: "Die Toten Hosen",
+    display_name: "Die Toten Hosen",
+    hero_image_url: "",
+    bio_short: "德国最具代表性的朋克摇滚乐队之一，1982 年成立于杜塞尔多夫，兼具直白旋律与社会观察。",
+    studio_total_override: 17,
+    studio_total_source: "musicbrainz",
+    badges: {
+      studio_owned: 1,
+      studio_total: 17,
+      studio_complete: false,
+      vinyl_owned: 0,
+      vinyl_total: 10,
+      vinyl_complete: false,
+      lossless_verified_count: 0,
+      lossless_verified: false,
+    },
+    celebrated_studio_at: null,
+    celebrated_vinyl_at: null,
+    celebrated_lossless_at: null,
+    wishlist: [
+      {
+        id: "syn-wish-dth-1",
+        artist_id: "syn-art-dth",
+        work_title: "Ballast der Republik",
+        release_year: 2012,
+        release_type: "studio",
+        external_mbid: "44444444-4444-4444-8444-444444444402",
+        note: "",
+      },
+    ],
+    missing_studio_albums: [
+      { title: "Laune der Natur", first_release_year: 2017, mbid: "44444444-4444-4444-8444-444444444401" },
+      { title: "Zurück zum Glück", first_release_year: 2004, mbid: "44444444-4444-4444-8444-444444444403" },
+      { title: "Auswärtsspiel", first_release_year: 2002, mbid: "44444444-4444-4444-8444-444444444404" },
+      { title: "Unsterblich", first_release_year: 1999, mbid: "44444444-4444-4444-8444-444444444405" },
+      { title: "Opium fürs Volk", first_release_year: 1996, mbid: "44444444-4444-4444-8444-444444444406" },
+    ],
+    works: [
+      { work_id: "syn-pop-4", title: "In Aller Stille", release_type: "studio", first_release_year: 2008, vinyl_available: true, studio_catalog_order: 13, owned: true, has_vinyl_copy: false, lossless_verified: false, dominant_rgb: "230,194,41" },
     ],
   },
 ];
@@ -433,6 +645,21 @@ const SYNTHETIC_CLASSICAL_COMPOSERS: ClassicalComposersResponse = {
       work_count: 1,
       recording_count: 1,
       hero_image_url: null,
+    },
+  ],
+  uncatalogued_releases: [
+    {
+      release_id: "syn-cl-uncat-1",
+      title: "Mahler: Symphony No. 5",
+      artist_display: "Leonard Bernstein · Wiener Philharmoniker",
+      label: "Deutsche Grammophon",
+      catalog_number: "423 608-2",
+      format: "CD",
+      release_year: 1988,
+      cover_url: null,
+      copy_count: 1,
+      has_digital: false,
+      added_at: "2027-01-01T12:00:00Z",
     },
   ],
 };
@@ -873,7 +1100,14 @@ export const mobileApi = {
 
   async upsertWishlist(
     mode: DataSourceMode,
-    payload: { artist_id: string; work_title: string; release_year?: number | null; release_type?: string; note?: string }
+    payload: {
+      artist_id: string;
+      work_title: string;
+      release_year?: number | null;
+      release_type?: string;
+      external_mbid?: string;
+      note?: string;
+    }
   ): Promise<void> {
     if (mode === "synthetic") {
       throw new Error("合成样本模式为只读，无法写入愿望单");
@@ -923,6 +1157,14 @@ export const mobileApi = {
       return SYNTHETIC_CLASSICAL_COMPOSERS;
     }
     return fetchJSON<ClassicalComposersResponse>("/api/v1/classical/composers");
+  },
+
+  async listClassicalUncatalogued(mode: DataSourceMode): Promise<ClassicalUncataloguedResponse> {
+    if (mode === "synthetic") {
+      const items = SYNTHETIC_CLASSICAL_COMPOSERS.uncatalogued_releases ?? [];
+      return { uncatalogued_releases: items, total: items.length };
+    }
+    return fetchJSON<ClassicalUncataloguedResponse>("/api/v1/classical/uncatalogued");
   },
 
   async getClassicalComposerWorks(mode: DataSourceMode, composerId: string): Promise<ClassicalComposerWorksResponse> {

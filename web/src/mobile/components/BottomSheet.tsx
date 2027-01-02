@@ -6,6 +6,7 @@ import {
 } from "../sheetGesture";
 
 interface BottomSheetProps {
+  open?: boolean;
   onClose: () => void;
   ariaLabel?: string;
   children: ReactNode;
@@ -20,23 +21,73 @@ type DragState = {
   lastDy: number;
 };
 
+const SHEET_EXIT_MS = 190;
+
 /**
- * Mobile V5.3.2 floating smoked-glass bottom sheet with pull-down-to-dismiss.
- * Registers native `touchmove` with `{ passive: false }` so `preventDefault()`
- * genuinely prevents background scroll bleed on iOS Safari.
+ * Mobile V5.4 floating smoked-glass bottom sheet with pull-down-to-dismiss
+ * and crisp enter/exit transitions. Registers native `touchmove` with
+ * `{ passive: false }` so `preventDefault()` genuinely prevents background
+ * scroll bleed on iOS Safari.
  */
-export function BottomSheet({ onClose, ariaLabel, children }: BottomSheetProps) {
+export function BottomSheet({
+  open = true,
+  onClose,
+  ariaLabel,
+  children,
+}: BottomSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const onCloseRef = useRef(onClose);
+  const exitTimerRef = useRef<number | null>(null);
   const [pullY, setPullY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [shouldRender, setShouldRender] = useState(open);
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   useEffect(() => {
+    let raf1 = 0;
+    let raf2 = 0;
+    if (open) {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+      setShouldRender(true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setVisible(true);
+        });
+      });
+    } else if (shouldRender) {
+      setVisible(false);
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = null;
+        setShouldRender(false);
+        setPullY(0);
+        setIsDragging(false);
+      }, SHEET_EXIT_MS);
+    }
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [open, shouldRender]);
+
+  useEffect(() => {
+    return () => {
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!shouldRender) return;
     const panel = panelRef.current;
     if (!panel) return;
 
@@ -122,11 +173,14 @@ export function BottomSheet({ onClose, ariaLabel, children }: BottomSheetProps) 
       panel.removeEventListener("touchend", handleTouchEnd);
       panel.removeEventListener("touchcancel", resetDrag);
     };
-  }, []);
+  }, [shouldRender]);
+
+  if (!shouldRender) return null;
 
   return (
     <div
-      className="ml-sheet-backdrop"
+      className={`ml-sheet-backdrop ${visible ? "is-open" : ""}`}
+      aria-hidden={!visible}
       onClick={onClose}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchEnd={(e) => e.stopPropagation()}
@@ -136,7 +190,7 @@ export function BottomSheet({ onClose, ariaLabel, children }: BottomSheetProps) 
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
-        className="ml-sheet-panel"
+        className={`ml-sheet-panel ${visible ? "is-open" : ""}`}
         style={
           pullY > 0
             ? {

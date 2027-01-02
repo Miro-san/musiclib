@@ -3,17 +3,75 @@ import type {
   ClassicalComposerSummary,
   ClassicalPerformerSummaryDTO,
   ClassicalTabIndex,
+  ClassicalUncataloguedReleaseDTO,
   ClassicalWorkSummaryDTO,
   MobileTheme,
   NavEntryType,
 } from "../types";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
 import { formatCatalogueCode, getWindowedIndices } from "../navigation";
+import { formatUncataloguedMeta } from "../artistDetail";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
 import { ThemeToggleIcon } from "./shared";
 import { resolveDisplayName } from "../artistFallback";
 
+function UncataloguedClassicalSection({
+  items,
+}: {
+  items: ReadonlyArray<ClassicalUncataloguedReleaseDTO>;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section className="ml-cl-uncat-section" aria-label="待编目古典唱片">
+      <div className="ml-cl-uncat-head">
+        <span className="ml-cl-uncat-title">待编目古典唱片</span>
+        <span className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+          {items.length} 张
+        </span>
+      </div>
+      <div>
+        {items.map((item) => {
+          const meta = formatUncataloguedMeta(item);
+          return (
+            <div key={item.release_id} className="ml-cl-uncat-row">
+              <div className="ml-cl-uncat-cover">
+                {item.cover_url ? (
+                  <img
+                    src={toCoverThumbUrl(item.cover_url, 300) ?? undefined}
+                    alt={item.title}
+                    loading="lazy"
+                  />
+                ) : (
+                  <div className="ml-vinyl-empty" style={{ padding: 6 }} />
+                )}
+              </div>
+              <div className="ml-cl-uncat-info">
+                <div className="ml-cl-uncat-name ml-serif">{item.title}</div>
+                {item.artist_display && (
+                  <div className="ml-cl-uncat-artist">{item.artist_display}</div>
+                )}
+                {meta && <div className="ml-cl-uncat-meta">{meta}</div>}
+              </div>
+              <div className="ml-cl-uncat-tags">
+                {!item.has_digital && (
+                  <span className="ml-copy-status-pill is-pending">待抓轨</span>
+                )}
+                {item.copy_count > 1 && (
+                  <span className="ml-mono" style={{ fontSize: 10.5, color: "var(--text-3)" }}>
+                    ×{item.copy_count}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 interface ClassicalHallScreenProps {
+  isActive?: boolean;
   theme: MobileTheme;
   onToggleTheme: () => void;
   activeTab: ClassicalTabIndex;
@@ -21,6 +79,7 @@ interface ClassicalHallScreenProps {
   works: ClassicalWorkSummaryDTO[];
   composers: ClassicalComposerSummary[];
   performers: ClassicalPerformerSummaryDTO[];
+  uncataloguedReleases?: ClassicalUncataloguedReleaseDTO[];
   currentWorkIdx: number;
   jumpToken?: number;
   onCurrentWorkIdxChange: (idx: number) => void;
@@ -31,6 +90,7 @@ const CLASSICAL_TABS = ["作品", "作曲家", "演绎者", "近期"] as const;
 const CANDIDATE_ROLES = ["conductor", "soloist", "orchestra", "ensemble", "vocalist"] as const;
 
 export function ClassicalHallScreen({
+  isActive = true,
   theme,
   onToggleTheme,
   activeTab,
@@ -38,6 +98,7 @@ export function ClassicalHallScreen({
   works,
   composers,
   performers,
+  uncataloguedReleases = [],
   currentWorkIdx,
   jumpToken = 0,
   onCurrentWorkIdxChange,
@@ -60,13 +121,13 @@ export function ClassicalHallScreen({
     [safeIdx, works.length]
   );
 
-  // Silent synchronous restore on mount (and when list loads from 0 -> N) so
-  // returning from Lobby lands immediately on the remembered work with zero fly-scroll.
+  // Silent synchronous restore on mount & when kept-alive hall becomes active
   useLayoutEffect(() => {
+    if (!isActive) return;
     const pager = pagerRef.current;
-    if (pager && activeTab > 0) {
+    if (pager) {
       const target = pager.children[activeTab] as HTMLElement | undefined;
-      if (target) {
+      if (target && Math.abs(pager.scrollLeft - target.offsetLeft) > 8) {
         pager.scrollLeft = target.offsetLeft;
       }
     }
@@ -75,10 +136,11 @@ export function ClassicalHallScreen({
     const h = sc.clientHeight || 1;
     sc.scrollTop = safeIdx * h;
     stageRestoredRef.current = true;
-  }, [works.length, safeIdx, activeTab]);
+  }, [isActive, works.length, safeIdx, activeTab]);
 
   // Sync horizontal pager when activeTab changes
   useEffect(() => {
+    if (!isActive) return;
     const pager = pagerRef.current;
     if (!pager) return;
     const target = pager.children[activeTab] as HTMLElement | undefined;
@@ -87,7 +149,7 @@ export function ClassicalHallScreen({
       pagerLockUntil.current = Date.now() + 380;
       pager.scrollTo({ left: target.offsetLeft, behavior: "smooth" });
     }
-  }, [activeTab]);
+  }, [isActive, activeTab]);
 
   // Smooth vertical stage scroll ONLY when triggered explicitly via Quick Navigator jumpToken
   useEffect(() => {
@@ -104,6 +166,7 @@ export function ClassicalHallScreen({
   }, [safeIdx]);
 
   const handlePagerScroll = () => {
+    if (!isActive) return;
     const pager = pagerRef.current;
     if (!pager || Date.now() < pagerLockUntil.current) return;
     const w = pager.offsetWidth || 1;
@@ -117,6 +180,7 @@ export function ClassicalHallScreen({
   };
 
   const handleStageScroll = () => {
+    if (!isActive) return;
     const sc = stageScrollRef.current;
     if (!sc || works.length === 0) return;
     const h = sc.clientHeight || 1;
@@ -218,13 +282,19 @@ export function ClassicalHallScreen({
         {/* Pane 0: Vertical Snap Frameless Classical Works Stage */}
         <div className="ml-pane" data-cl-pane="works">
           {works.length === 0 ? (
-            <div className="ml-empty-stage">
-              <div className="ml-empty-rule" />
-              <div className="ml-empty-title">暂无古典作品</div>
-              <div className="ml-empty-sub">
-                古典馆按「作品 → 录音 → 版本」组织收藏。通过入库登记或导入古典目录后将在此呈现。
+            uncataloguedReleases.length > 0 ? (
+              <div className="ml-scroll-page" aria-label="待编目古典唱片">
+                <UncataloguedClassicalSection items={uncataloguedReleases} />
               </div>
-            </div>
+            ) : (
+              <div className="ml-empty-stage">
+                <div className="ml-empty-rule" />
+                <div className="ml-empty-title">暂无古典作品</div>
+                <div className="ml-empty-sub">
+                  古典馆按「作品 → 录音 → 版本」组织收藏。通过入库登记或导入古典目录后将在此呈现。
+                </div>
+              </div>
+            )
           ) : (
             <div
               ref={stageScrollRef}
@@ -396,10 +466,14 @@ export function ClassicalHallScreen({
         <div className="ml-pane" data-cl-pane="composers">
           <div className="ml-scroll-page" aria-label="作曲家列表">
             {composers.length === 0 ? (
-              <div className="ml-empty-stage">
-                <div className="ml-empty-rule" />
-                <div className="ml-empty-title">暂无作曲家记录</div>
-              </div>
+              uncataloguedReleases.length > 0 ? (
+                <UncataloguedClassicalSection items={uncataloguedReleases} />
+              ) : (
+                <div className="ml-empty-stage">
+                  <div className="ml-empty-rule" />
+                  <div className="ml-empty-title">暂无作曲家记录</div>
+                </div>
+              )
             ) : (
               <>
                 {availableEras.length > 1 && (
@@ -563,11 +637,14 @@ export function ClassicalHallScreen({
         {/* Pane 3: Recent / Multi-Recording Classical Works */}
         <div className="ml-pane" data-cl-pane="recent">
           <div className="ml-scroll-page" aria-label="近期与多版本作品">
+            <UncataloguedClassicalSection items={uncataloguedReleases} />
             {recentWorks.length === 0 ? (
-              <div className="ml-empty-stage">
-                <div className="ml-empty-rule" />
-                <div className="ml-empty-title">暂无古典作品记录</div>
-              </div>
+              uncataloguedReleases.length === 0 ? (
+                <div className="ml-empty-stage">
+                  <div className="ml-empty-rule" />
+                  <div className="ml-empty-title">暂无古典作品记录</div>
+                </div>
+              ) : null
             ) : (
               <>
                 <div className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 8 }}>

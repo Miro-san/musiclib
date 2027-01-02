@@ -18,10 +18,16 @@ import { mobileApi } from "../api";
 import { ERA_LABELS, ROLE_LABELS } from "../palettes";
 import {
   formatCreditRole,
-  formatPopArtistDetailSubtitle,
   resolveDisplayName,
   resolvePopArtistCoverUrl,
 } from "../artistFallback";
+import {
+  buildArtistDiscographyEntries,
+  buildArtistOwnedAlbumViews,
+  computeArtistHeroBadge,
+  pickLatestAcquiredWork,
+  sortAndFilterArtistWorks,
+} from "../artistDetail";
 import { formatCatalogueCode, stripMobileLrcTimestamps } from "../navigation";
 import { getAlbumHeaderOwnershipStatus, getCopyOwnershipBadge } from "../copyStatus";
 import { toCoverThumbUrl } from "../../lib/coverThumb";
@@ -37,9 +43,10 @@ interface DetailLayerProps {
   mode: DataSourceMode;
   galleryWritable: boolean;
   entry: NavEntry;
+  exiting?: boolean;
   stackDepth: number;
   popAlbums?: ApiPopAlbum[];
-  onPop: () => void;
+  onPop: (fromSwipe?: boolean) => void;
   onClearAll: () => void;
   onPush: (type: NavEntryType, id: string, currentScrollY?: number) => void;
   onSelectHall: (view: MobileViewId) => void;
@@ -125,6 +132,7 @@ export function DetailLayer({
   mode,
   galleryWritable,
   entry,
+  exiting = false,
   popAlbums,
   onPop,
   onClearAll,
@@ -225,7 +233,7 @@ export function DetailLayer({
         el.style.transform = `translateX(${w}px)`;
         popTimer = window.setTimeout(() => {
           el.style.transform = "";
-          onPopRef.current();
+          onPopRef.current(true);
         }, 140);
       } else {
         el.style.transform = "";
@@ -258,13 +266,13 @@ export function DetailLayer({
   };
 
   return (
-    <div ref={layerRef} className="ml-detail-overlay">
+    <div ref={layerRef} className={`ml-detail-overlay ${exiting ? "is-exiting" : ""}`}>
       {entry.type === "pop-album" && (
         <PopAlbumDetailView
           mode={mode}
           albumId={entry.id}
           scrollRef={scrollRef}
-          onPop={onPop}
+          onPop={() => onPop(false)}
           onClearAll={onClearAll}
           onPush={pushWithScroll}
           onToast={onToast}
@@ -277,7 +285,7 @@ export function DetailLayer({
           artistId={entry.id}
           albums={popAlbums}
           scrollRef={scrollRef}
-          onPop={onPop}
+          onPop={() => onPop(false)}
           onClearAll={onClearAll}
           onPush={pushWithScroll}
           onSelectHall={onSelectHall}
@@ -289,7 +297,7 @@ export function DetailLayer({
           mode={mode}
           workId={entry.id}
           scrollRef={scrollRef}
-          onPop={onPop}
+          onPop={() => onPop(false)}
           onClearAll={onClearAll}
           onPush={pushWithScroll}
           onToast={onToast}
@@ -300,7 +308,7 @@ export function DetailLayer({
           mode={mode}
           composerId={entry.id}
           scrollRef={scrollRef}
-          onPop={onPop}
+          onPop={() => onPop(false)}
           onClearAll={onClearAll}
           onPush={pushWithScroll}
           onSelectHall={onSelectHall}
@@ -311,7 +319,7 @@ export function DetailLayer({
           mode={mode}
           performerKey={entry.id}
           scrollRef={scrollRef}
-          onPop={onPop}
+          onPop={() => onPop(false)}
           onClearAll={onClearAll}
           onPush={pushWithScroll}
           onSelectHall={onSelectHall}
@@ -751,7 +759,7 @@ function PopAlbumDetailView({
   );
 }
 
-// ── 2) Pop Artist Detail (Frameless Header + 2-Col Works + Hairline Wishlist) ─
+// ── 2) Pop Artist Detail (V5.4 Portrait Hero + Micro Ring + Spotlight + Discog) ─
 
 function PopArtistDetailView({
   mode,
@@ -778,11 +786,23 @@ function PopArtistDetailView({
 }) {
   const [artist, setArtist] = useState<ApiPopArtist | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [stickyVisible, setStickyVisible] = useState(false);
+  const [bioExpanded, setBioExpanded] = useState(false);
+  const [sortBy, setSortBy] = useState<"year" | "acquired">("year");
+  const [onlyPending, setOnlyPending] = useState(false);
+  const [missingOpen, setMissingOpen] = useState(false);
+  const [manualWishOpen, setManualWishOpen] = useState(false);
   const [wishTitle, setWishTitle] = useState("");
   const [wishYear, setWishYear] = useState("");
   const [wishBusy, setWishBusy] = useState(false);
+  const [pendingWishKey, setPendingWishKey] = useState<string | null>(null);
+
   const artistReqSeqRef = useRef(0);
   const artistMountedRef = useRef(true);
+  const gapSectionRef = useRef<HTMLDivElement>(null);
+
+  const canWriteWishlist = mode === "live" && galleryWritable;
 
   useEffect(() => {
     artistMountedRef.current = true;
@@ -809,13 +829,99 @@ function PopArtistDetailView({
   useEffect(() => {
     setArtist(null);
     setError(null);
+    setHeroImgFailed(false);
+    setStickyVisible(false);
+    setBioExpanded(false);
+    setOnlyPending(false);
+    setMissingOpen(false);
+    setManualWishOpen(false);
     loadArtist();
   }, [mode, artistId]);
 
-  const handleAddWishlist = async () => {
-    if (!artist || !wishTitle.trim()) return;
-    if (!galleryWritable) {
-      onToast("当前服务器为只读模式（需 --gallery-state 启用愿望单写入）");
+  const ownedViews = useMemo(
+    () => (artist ? buildArtistOwnedAlbumViews(artist, albums) : []),
+    [artist, albums]
+  );
+
+  const latestWork = useMemo(() => pickLatestAcquiredWork(ownedViews), [ownedViews]);
+  const pendingCount = useMemo(
+    () => ownedViews.filter((w) => w.isPendingRip).length,
+    [ownedViews]
+  );
+  const losslessCount = useMemo(
+    () => ownedViews.filter((w) => w.isLosslessPlayable).length,
+    [ownedViews]
+  );
+  const gridWorks = useMemo(
+    () => sortAndFilterArtistWorks(ownedViews, sortBy, onlyPending),
+    [ownedViews, sortBy, onlyPending]
+  );
+
+  useEffect(() => {
+    if (onlyPending && pendingCount === 0) {
+      setOnlyPending(false);
+    }
+  }, [onlyPending, pendingCount]);
+
+  const discogSections = useMemo(
+    () =>
+      artist
+        ? buildArtistDiscographyEntries(artist)
+        : { studioGapItems: [], otherWishlist: [], wishedCount: 0 },
+    [artist]
+  );
+
+  const handleToggleMissingWish = async (item: {
+    key: string;
+    title: string;
+    first_release_year: number | null;
+    mbid: string;
+    wished: boolean;
+    wishlistId: string | null;
+  }) => {
+    if (!artist || !canWriteWishlist) return;
+    setPendingWishKey(item.key);
+    try {
+      if (item.wished && item.wishlistId) {
+        await mobileApi.deleteWishlist(mode, item.wishlistId);
+        onToast("已移出想收清单");
+      } else {
+        await mobileApi.upsertWishlist(mode, {
+          artist_id: artist.artist_id,
+          work_title: item.title,
+          release_year: item.first_release_year ?? null,
+          release_type: "studio",
+          external_mbid: item.mbid || undefined,
+        });
+        onToast(`已将《${item.title}》加入想收清单`);
+      }
+      loadArtist();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "操作失败");
+    } finally {
+      if (artistMountedRef.current) setPendingWishKey(null);
+    }
+  };
+
+  const handleDeleteWishlist = async (id: string) => {
+    if (!canWriteWishlist) return;
+    setPendingWishKey(`wl-${id}`);
+    try {
+      await mobileApi.deleteWishlist(mode, id);
+      onToast("已移出想收清单");
+      loadArtist();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      if (artistMountedRef.current) setPendingWishKey(null);
+    }
+  };
+
+  const handleSubmitManualWishlist = async () => {
+    if (!artist || !canWriteWishlist) return;
+    const trimmed = wishTitle.trim();
+    if (!trimmed) {
+      onToast("请先输入专辑名");
       return;
     }
     setWishBusy(true);
@@ -823,241 +929,533 @@ function PopArtistDetailView({
       const y = parseInt(wishYear, 10);
       await mobileApi.upsertWishlist(mode, {
         artist_id: artist.artist_id,
-        work_title: wishTitle.trim(),
+        work_title: trimmed,
         release_year: Number.isNaN(y) ? null : y,
         release_type: "studio",
       });
       setWishTitle("");
       setWishYear("");
-      onToast("已加入想收清单");
+      setManualWishOpen(false);
+      setMissingOpen(true);
+      onToast(`已将《${trimmed}》加入想收清单`);
       loadArtist();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "写入失败");
     } finally {
-      setWishBusy(false);
+      if (artistMountedRef.current) setWishBusy(false);
     }
   };
 
-  const handleDeleteWishlist = async (id: string) => {
-    if (!galleryWritable) {
-      onToast("当前服务器为只读模式");
-      return;
-    }
-    try {
-      await mobileApi.deleteWishlist(mode, id);
-      onToast("已移出想收清单");
-      loadArtist();
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : "删除失败");
-    }
-  };
+  const artistName = artist
+    ? resolveDisplayName(artist.display_name, artist.canonical_name)
+    : "";
+  const canonicalDistinct =
+    artist &&
+    artist.canonical_name.trim() &&
+    artist.canonical_name.trim() !== artistName
+      ? artist.canonical_name.trim()
+      : "";
+  const heroBadge = artist ? computeArtistHeroBadge(artist) : null;
+  const heroPortraitUrl =
+    artist && !heroImgFailed ? (artist.hero_image_url ?? "").trim() : "";
+  const fallbackCoverUrl = artist
+    ? resolvePopArtistCoverUrl({ ...artist, hero_image_url: "" }, albums)
+    : null;
+  const bioText = (artist?.bio_short ?? "").trim();
+  const hasGapSection = discogSections.studioGapItems.length > 0;
+  const ringCirc = 2 * Math.PI * 5.2;
+  const ringOffset = ringCirc * (1 - (heroBadge?.pct ?? 0) / 100);
 
   return (
     <>
+      {artist && heroBadge && (
+        <div
+          className={`ml-artist-sticky-bar ${stickyVisible ? "is-visible" : ""}`}
+          aria-hidden={!stickyVisible}
+        >
+          <span className="ml-sticky-name">{artistName}</span>
+          <span className="ml-sticky-meta">{heroBadge.label}</span>
+        </div>
+      )}
+
       <div
         ref={scrollRef}
-        className="ml-detail-scroll"
-        style={{
-          background: "transparent",
-          paddingTop: "calc(var(--safe-top) + 18px)",
+        className="ml-artist-scroll"
+        onScroll={(e) => {
+          setStickyVisible(e.currentTarget.scrollTop > 200);
         }}
       >
         {error && (
-          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 64 }}>
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 96 }}>
             <div className="ml-empty-rule" />
             <div className="ml-empty-title">加载失败</div>
             <div className="ml-empty-sub">{error}</div>
           </div>
         )}
         {!error && !artist && (
-          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 80 }}>
+          <div className="ml-empty-stage" style={{ height: "auto", paddingTop: 112 }}>
             <div className="ml-empty-rule" />
             <div className="ml-empty-sub">正在读取艺人档案…</div>
           </div>
         )}
 
-        {artist && (() => {
-          const artistName = resolveDisplayName(artist.display_name, artist.canonical_name);
-          const artistCoverUrl = resolvePopArtistCoverUrl(artist, albums);
-          const isStudioComplete =
-            (artist.badges?.studio_total ?? 0) > 0 && Boolean(artist.badges?.studio_complete);
-          return (
+        {artist && heroBadge && (
           <>
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 14,
-                paddingBottom: 18,
-                borderBottom: "1px solid var(--hairline)",
-              }}
-            >
-              <div
-                style={{
-                  width: 68,
-                  height: 68,
-                  borderRadius: "var(--r-cover)",
-                  overflow: "hidden",
-                  flexShrink: 0,
-                  boxShadow: "var(--shadow-glass)",
-                  background: "var(--hero-grad)",
-                }}
-              >
-                {artistCoverUrl ? (
+            <header className="ml-artist-hero">
+              <div className="ml-artist-hero-media">
+                {heroPortraitUrl ? (
                   <img
-                    src={toCoverThumbUrl(artistCoverUrl, 300) ?? undefined}
+                    src={heroPortraitUrl}
                     alt={artistName}
-                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    onError={() => setHeroImgFailed(true)}
                   />
                 ) : (
-                  <div className="ml-pop-cover-empty" style={{ padding: 6 }}>
-                    <span className="ml-serif" style={{ fontSize: 18, fontWeight: 700, opacity: 0.78 }}>
-                      {artistName.slice(0, 2)}
-                    </span>
+                  <div className="ml-artist-hero-fallback">
+                    {fallbackCoverUrl && (
+                      <div className="ml-hero-fallback-blur" aria-hidden="true">
+                        <img src={toCoverThumbUrl(fallbackCoverUrl, 300) ?? undefined} alt="" />
+                      </div>
+                    )}
+                    <div className="ml-hero-fallback-sleeve">
+                      {fallbackCoverUrl ? (
+                        <img
+                          src={toCoverThumbUrl(fallbackCoverUrl, 300) ?? undefined}
+                          alt={artistName}
+                        />
+                      ) : (
+                        <div className="ml-pop-cover-empty" style={{ padding: 10 }}>
+                          <span className="ml-serif" style={{ fontSize: 30, fontWeight: 720, opacity: 0.78 }}>
+                            {artistName.slice(0, 2)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
-              <div style={{ minWidth: 0 }}>
-                <div
-                  className="ml-today-title-2"
-                  style={{
-                    fontSize: 21,
-                    color: isStudioComplete ? "var(--gold)" : undefined,
+              <div className="ml-artist-hero-scrim" aria-hidden="true" />
+
+              {hasGapSection ? (
+                <button
+                  type="button"
+                  className={`ml-hero-progress-pill ${heroBadge.kind === "complete" ? "is-complete" : ""}`}
+                  onClick={() => {
+                    setMissingOpen(true);
+                    window.requestAnimationFrame(() => {
+                      gapSectionRef.current?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                    });
                   }}
                 >
-                  {artistName}
-                </div>
-                <div className="ml-mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 4 }}>
-                  {formatPopArtistDetailSubtitle(artist)}
-                </div>
-              </div>
-            </div>
-
-            {artist.bio_short && (
-              <div className="ml-detail-prose" style={{ marginTop: 14 }}>
-                {artist.bio_short}
-              </div>
-            )}
-
-            <div className="ml-pop-sec-head is-first" style={{ marginTop: 18 }}>
-              <span className="ml-pop-sec-title" style={{ fontFamily: "var(--font)" }}>
-                馆藏专辑
-              </span>
-              <span className="ml-pop-sec-count">{artist.works.length} 张</span>
-            </div>
-
-            <div className="ml-pop-grid-2">
-              {artist.works.map((w) => (
-                <button
-                  key={w.work_id}
-                  type="button"
-                  className="ml-pop-tile"
-                  onClick={() => onPush("pop-album", w.work_id)}
-                >
-                  <div className="ml-pop-tile-cover">
-                    {w.cover_url ? (
-                      <img
-                        src={toCoverThumbUrl(w.cover_url, 300) ?? undefined}
-                        alt={w.title}
-                        loading="lazy"
+                  {heroBadge.kind === "progress" && (
+                    <svg className="ml-hero-ring" viewBox="0 0 14 14" aria-hidden="true">
+                      <circle cx="7" cy="7" r="5.2" fill="none" stroke="rgba(255,255,255,0.26)" strokeWidth="1.6" />
+                      <circle
+                        cx="7"
+                        cy="7"
+                        r="5.2"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="1.6"
+                        strokeDasharray={ringCirc.toFixed(1)}
+                        strokeDashoffset={ringOffset.toFixed(1)}
+                        strokeLinecap="round"
                       />
-                    ) : (
-                      <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
-                        <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
-                          {w.title}
-                        </div>
-                      </div>
+                    </svg>
+                  )}
+                  <span>{heroBadge.label}</span>
+                </button>
+              ) : (
+                <div
+                  className={`ml-hero-progress-pill is-static ${heroBadge.kind === "complete" ? "is-complete" : ""}`}
+                >
+                  {heroBadge.kind === "progress" && (
+                    <svg className="ml-hero-ring" viewBox="0 0 14 14" aria-hidden="true">
+                      <circle cx="7" cy="7" r="5.2" fill="none" stroke="rgba(255,255,255,0.26)" strokeWidth="1.6" />
+                      <circle
+                        cx="7"
+                        cy="7"
+                        r="5.2"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="1.6"
+                        strokeDasharray={ringCirc.toFixed(1)}
+                        strokeDashoffset={ringOffset.toFixed(1)}
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                  )}
+                  <span>{heroBadge.label}</span>
+                </div>
+              )}
+
+              <div className="ml-artist-hero-content">
+                <h1 className={`ml-artist-name ${heroBadge.kind === "complete" ? "is-gold" : ""}`}>
+                  {artistName}
+                </h1>
+                {canonicalDistinct && (
+                  <div className="ml-artist-canon-sub">{canonicalDistinct}</div>
+                )}
+              </div>
+            </header>
+
+            <div className="ml-artist-body">
+              {bioText && (
+                <section className="ml-bio-block">
+                  <p className={`ml-bio-text ${bioExpanded ? "is-expanded" : ""}`}>
+                    {bioText}
+                  </p>
+                  {bioText.length > 48 && (
+                    <button
+                      type="button"
+                      className="ml-bio-toggle"
+                      onClick={() => setBioExpanded((v) => !v)}
+                    >
+                      {bioExpanded ? "收起" : "展开"}
+                    </button>
+                  )}
+                </section>
+              )}
+
+              {(losslessCount > 0 || pendingCount > 0 || discogSections.wishedCount > 0) && (
+                <div className="ml-whisper-meta">
+                  {losslessCount > 0 && (
+                    <span className="ml-whisper-item">
+                      <span className="ml-dot-mini ok" aria-hidden="true" />
+                      {losslessCount} 张无损可播
+                    </span>
+                  )}
+                  {pendingCount > 0 && (
+                    <span className="ml-whisper-item">
+                      <span className="ml-dot-mini wait" aria-hidden="true" />
+                      {pendingCount} 张实体待抓轨
+                    </span>
+                  )}
+                  {discogSections.wishedCount > 0 && (
+                    <span className="ml-whisper-item">
+                      想收 {discogSections.wishedCount} 张
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {latestWork && (
+                <>
+                  <div className="ml-artist-sec-head is-first">
+                    <span className="ml-artist-sec-title">最新入藏</span>
+                    {latestWork.acquiredYM && (
+                      <span className="ml-artist-sec-count">{latestWork.acquiredYM}</span>
                     )}
                   </div>
-                  <div className="ml-pop-tile-title">{w.title}</div>
-                  <div className="ml-pop-tile-meta">
-                    <span>
-                      {[w.first_release_year ? String(w.first_release_year) : "", w.has_vinyl_copy ? "Vinyl" : ""]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                    <AudioStatusDot
-                      status={w.lossless_verified ? "verified" : "none"}
-                      onToast={onToast}
-                    />
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            {(artist.wishlist.length > 0 || galleryWritable) && (
-              <>
-                <div className="ml-pop-sec-head">
-                  <span className="ml-pop-sec-title" style={{ fontFamily: "var(--font)" }}>
-                    待补齐 / 想收清单
-                  </span>
-                  <span className="ml-pop-sec-count">{artist.wishlist.length} 张</span>
-                </div>
-
-                <div>
-                  {artist.wishlist.map((w) => (
-                    <div key={w.id} className="ml-editorial-row">
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 14, color: "var(--text)" }}>{w.work_title}</div>
-                        <div className="ml-mono" style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
-                          {[w.release_year ? String(w.release_year) : "", w.note || "未收"]
+                  <button
+                    type="button"
+                    className="ml-spotlight-card"
+                    onClick={() => onPush("pop-album", latestWork.work_id)}
+                  >
+                    <div className="ml-spotlight-cover">
+                      {latestWork.coverUrl ? (
+                        <img
+                          src={toCoverThumbUrl(latestWork.coverUrl, 300) ?? undefined}
+                          alt={latestWork.title}
+                        />
+                      ) : (
+                        <div className="ml-pop-cover-empty" style={{ padding: 6 }}>
+                          <span className="ml-serif" style={{ fontSize: 12, fontWeight: 680 }}>
+                            {latestWork.title}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="ml-spotlight-info">
+                      <div className="ml-spotlight-tag">
+                        {[
+                          latestWork.first_release_year ? String(latestWork.first_release_year) : "",
+                          latestWork.acquiredYM ? `入藏 ${latestWork.acquiredYM}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "最新入藏"}
+                      </div>
+                      <div className="ml-spotlight-title">{latestWork.title}</div>
+                      {(latestWork.formatSummary || latestWork.primaryLabel) && (
+                        <div className="ml-spotlight-sub">
+                          {[latestWork.formatSummary, latestWork.primaryLabel]
                             .filter(Boolean)
                             .join(" · ")}
                         </div>
-                      </div>
-                      {galleryWritable && (
-                        <button
-                          type="button"
-                          className="ml-md-btn is-quiet"
-                          onClick={() => handleDeleteWishlist(w.id)}
-                        >
-                          移出
-                        </button>
                       )}
+                      <div className="ml-spotlight-foot">
+                        <span
+                          className={`ml-copy-status-pill ${
+                            latestWork.ownershipTone === "pending"
+                              ? "is-pending"
+                              : latestWork.ownershipTone === "mixed"
+                              ? "is-digital"
+                              : "is-playable"
+                          }`}
+                        >
+                          {latestWork.ownershipLabel}
+                        </span>
+                      </div>
                     </div>
-                  ))}
-                </div>
+                  </button>
+                </>
+              )}
 
-                {galleryWritable && (
-                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                    <input
-                      id="ml-wishlist-title"
-                      name="wish_title"
-                      type="text"
-                      className="ml-input"
-                      value={wishTitle}
-                      onChange={(e) => setWishTitle(e.target.value)}
-                      placeholder="想收的专辑名"
-                      aria-label="想收的专辑名"
-                      style={{ flex: 1 }}
-                    />
-                    <input
-                      id="ml-wishlist-year"
-                      name="wish_year"
-                      type="text"
-                      className="ml-input"
-                      value={wishYear}
-                      onChange={(e) => setWishYear(e.target.value)}
-                      placeholder="年份"
-                      aria-label="发行年份"
-                      style={{ width: 72 }}
-                    />
+              <div className={`ml-artist-sec-head ${latestWork ? "" : "is-first"}`}>
+                <span className="ml-artist-sec-title">
+                  馆藏唱片
+                  <span className="ml-artist-sec-count">{gridWorks.length} 张</span>
+                </span>
+                <div className="ml-inline-sort-group">
+                  <button
+                    type="button"
+                    className={`ml-inline-sort-btn ${sortBy === "year" ? "active" : ""}`}
+                    onClick={() => setSortBy("year")}
+                  >
+                    年份
+                  </button>
+                  <button
+                    type="button"
+                    className={`ml-inline-sort-btn ${sortBy === "acquired" ? "active" : ""}`}
+                    onClick={() => setSortBy("acquired")}
+                  >
+                    入藏
+                  </button>
+                  {pendingCount > 0 && (
                     <button
                       type="button"
-                      className="ml-md-btn is-active"
-                      disabled={wishBusy || !wishTitle.trim()}
-                      onClick={handleAddWishlist}
+                      className={`ml-inline-sort-btn ${onlyPending ? "active" : ""}`}
+                      aria-pressed={onlyPending}
+                      onClick={() => setOnlyPending((v) => !v)}
                     >
-                      + 想收
+                      待抓轨
                     </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="ml-pop-grid-2">
+                {gridWorks.map((w) => (
+                  <button
+                    key={w.work_id}
+                    type="button"
+                    className="ml-pop-tile"
+                    onClick={() => onPush("pop-album", w.work_id)}
+                  >
+                    <div className="ml-pop-tile-cover">
+                      {w.coverUrl ? (
+                        <img
+                          src={toCoverThumbUrl(w.coverUrl, 300) ?? undefined}
+                          alt={w.title}
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="ml-pop-cover-empty" style={{ padding: 12 }}>
+                          <div className="ml-serif" style={{ fontSize: 13.5, fontWeight: 680 }}>
+                            {w.title}
+                          </div>
+                        </div>
+                      )}
+                      {w.isPendingRip && <span className="ml-tile-badge">待抓轨</span>}
+                    </div>
+                    <div className="ml-pop-tile-title">{w.title}</div>
+                    <div className="ml-pop-tile-meta" style={{ justifyContent: "space-between" }}>
+                      <span>
+                        {[
+                          w.first_release_year ? String(w.first_release_year) : "",
+                          w.formatSummary.split(" / ")[0] || "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </span>
+                      {w.isLosslessPlayable ? (
+                        <AudioStatusDot status="verified" onToast={onToast} />
+                      ) : w.isPendingRip ? (
+                        <span
+                          className="ml-audio-dot pending"
+                          title="实体已登记 · 待抓轨"
+                          aria-label="实体已登记 · 待抓轨"
+                        />
+                      ) : null}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {hasGapSection && (
+                <div ref={gapSectionRef}>
+                  <button
+                    type="button"
+                    className="ml-discog-head-btn"
+                    aria-expanded={missingOpen}
+                    onClick={() => setMissingOpen((v) => !v)}
+                  >
+                    <span className="ml-artist-sec-title">
+                      未收录的录音室专辑
+                      <span className="ml-artist-sec-count">
+                        {discogSections.studioGapItems.length} 张
+                      </span>
+                    </span>
+                    <span className={`ml-discog-chevron ${missingOpen ? "is-open" : ""}`}>
+                      ›
+                    </span>
+                  </button>
+
+                  {missingOpen && (
+                    <div>
+                      {discogSections.studioGapItems.map((m) => (
+                        <div key={m.key} className="ml-missing-row">
+                          <div className="ml-missing-left">
+                            <div className="ml-ghost-sleeve">{m.first_release_year || "LP"}</div>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="ml-missing-title">{m.title}</div>
+                              <div className="ml-missing-meta">
+                                {[
+                                  m.first_release_year ? String(m.first_release_year) : "",
+                                  "录音室",
+                                  m.note,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </div>
+                            </div>
+                          </div>
+                          {canWriteWishlist ? (
+                            <button
+                              type="button"
+                              className={`ml-wish-toggle ${m.wished ? "is-wished" : ""}`}
+                              disabled={pendingWishKey === m.key}
+                              onClick={() => handleToggleMissingWish(m)}
+                            >
+                              {m.wished ? "✓ 已想收" : "+ 想收"}
+                            </button>
+                          ) : m.wished ? (
+                            <span className="ml-wish-static-tag">✓ 已想收</span>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!hasGapSection && heroBadge.kind === "complete" && (
+                <div
+                  style={{
+                    marginTop: 22,
+                    paddingTop: 16,
+                    borderTop: "1px solid var(--hairline)",
+                    textAlign: "center",
+                    fontSize: 12.5,
+                    color: "var(--gold)",
+                    fontWeight: 620,
+                  }}
+                >
+                  ◎ 录音室全集已齐
+                </div>
+              )}
+
+              {discogSections.otherWishlist.length > 0 && (
+                <div>
+                  <div className="ml-artist-sec-head">
+                    <span className="ml-artist-sec-title">
+                      其他想收
+                      <span className="ml-artist-sec-count">
+                        {discogSections.otherWishlist.length} 张
+                      </span>
+                    </span>
                   </div>
-                )}
-              </>
-            )}
+                  <div>
+                    {discogSections.otherWishlist.map((wl) => (
+                      <div key={wl.id} className="ml-missing-row">
+                        <div className="ml-missing-left">
+                          <div className="ml-ghost-sleeve">{wl.release_year || "EP"}</div>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="ml-missing-title">{wl.work_title}</div>
+                            <div className="ml-missing-meta">
+                              {[wl.release_year ? String(wl.release_year) : "", wl.release_type, wl.note]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          </div>
+                        </div>
+                        {canWriteWishlist && (
+                          <button
+                            type="button"
+                            className="ml-wish-toggle is-wished"
+                            disabled={pendingWishKey === `wl-${wl.id}`}
+                            onClick={() => handleDeleteWishlist(wl.id)}
+                          >
+                            ✓ 已想收
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {canWriteWishlist && (
+                <button
+                  type="button"
+                  className="ml-manual-wish-btn"
+                  onClick={() => setManualWishOpen(true)}
+                >
+                  + 手动补充
+                </button>
+              )}
+            </div>
           </>
-          );
-        })()}
+        )}
       </div>
+
+      <BottomSheet
+        open={manualWishOpen}
+        onClose={() => setManualWishOpen(false)}
+        ariaLabel="手动补充想收专辑"
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <strong style={{ fontSize: 15.5, color: "var(--text)" }}>手动补充想收专辑</strong>
+          <button
+            type="button"
+            className="ml-md-btn is-quiet"
+            onClick={() => setManualWishOpen(false)}
+          >
+            ✕
+          </button>
+        </div>
+        <input
+          id="ml-wishlist-title"
+          name="wish_title"
+          type="text"
+          className="ml-input"
+          value={wishTitle}
+          onChange={(e) => setWishTitle(e.target.value)}
+          placeholder="专辑名"
+          aria-label="想收的专辑名"
+        />
+        <input
+          id="ml-wishlist-year"
+          name="wish_year"
+          type="text"
+          className="ml-input"
+          value={wishYear}
+          onChange={(e) => setWishYear(e.target.value)}
+          placeholder="年份（可选）"
+          aria-label="发行年份"
+        />
+        <button
+          type="button"
+          className="ml-md-btn is-active"
+          style={{ width: "100%", height: 42, fontSize: 13.5 }}
+          disabled={wishBusy || !wishTitle.trim()}
+          onClick={handleSubmitManualWishlist}
+        >
+          加入想收清单
+        </button>
+      </BottomSheet>
 
       <DetailFloatingDock
         onPop={onPop}
@@ -1097,6 +1495,16 @@ function ClassicalWorkDetailView({
     rec: ClassicalRecording;
     rel: ClassicalRecordingRelease;
   } | null>(null);
+  const [renderedReleaseCtx, setRenderedReleaseCtx] = useState<{
+    rec: ClassicalRecording;
+    rel: ClassicalRecordingRelease;
+  } | null>(null);
+
+  useEffect(() => {
+    if (activeReleaseCtx) {
+      setRenderedReleaseCtx(activeReleaseCtx);
+    }
+  }, [activeReleaseCtx]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1402,8 +1810,13 @@ function ClassicalWorkDetailView({
       </div>
 
       {/* Dual-Select 4-Row Listening Guide Comparison Sheet */}
-      {compareOpen && data && data.recordings.length >= 2 && cmpRecA && cmpRecB && (
-        <BottomSheet onClose={() => setCompareOpen(false)} ariaLabel="听音指引对比">
+      <BottomSheet
+        open={Boolean(compareOpen && data && data.recordings.length >= 2 && cmpRecA && cmpRecB)}
+        onClose={() => setCompareOpen(false)}
+        ariaLabel="听音指引对比"
+      >
+        {data && cmpRecA && cmpRecB && (
+          <>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
             <div className="ml-serif" style={{ fontSize: 18, fontWeight: 680 }}>
               {resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家")} · {data.work.title}
@@ -1477,12 +1890,18 @@ function ClassicalWorkDetailView({
               {recDigitalInfo(cmpRecB).spec}
             </div>
           </div>
-        </BottomSheet>
-      )}
+          </>
+        )}
+      </BottomSheet>
 
       {/* Classical Release Detail Sheet (Cover + 3-Group KV + Tracklist with Movement Highlight) */}
-      {activeReleaseCtx && data && (() => {
-        const rel = activeReleaseCtx.rel;
+      <BottomSheet
+        open={Boolean(activeReleaseCtx && data)}
+        onClose={() => setActiveReleaseCtx(null)}
+        ariaLabel="馆藏版本详情"
+      >
+      {renderedReleaseCtx && data && (() => {
+        const rel = renderedReleaseCtx.rel;
         const sheetCover = rel.cover_url || firstCover;
         const fmtDur = (ms?: number | null) => {
           if (!ms || ms <= 0) return "";
@@ -1499,7 +1918,7 @@ function ClassicalWorkDetailView({
           return trackNum >= ts && trackNum <= te;
         };
         return (
-          <BottomSheet onClose={() => setActiveReleaseCtx(null)} ariaLabel="馆藏版本详情">
+          <>
             <div className="ml-rel-sheet-head">
               <div className="ml-rel-sheet-cover">
                 {sheetCover ? (
@@ -1513,7 +1932,7 @@ function ClassicalWorkDetailView({
                   {[
                     resolveDisplayName(data.work.composer_display_name, data.work.composer_canonical_name, "作曲家"),
                     cat,
-                    activeReleaseCtx.rec.recording_year_start,
+                    renderedReleaseCtx.rec.recording_year_start,
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -1631,9 +2050,10 @@ function ClassicalWorkDetailView({
                 </div>
               </div>
             )}
-          </BottomSheet>
+          </>
         );
       })()}
+      </BottomSheet>
 
       <DetailFloatingDock
         onPop={onPop}
