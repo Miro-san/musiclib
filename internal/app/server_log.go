@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -369,6 +368,3 @@ func resolveServerLogFile(explicitLogFile string, layout DataDirLayout, hasDataD
 	}
 	return ""
 }
-
-// formatDurationMS is kept as a helper reference for callers if needed.
-var _ = strconv.FormatInt

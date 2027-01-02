@@ -604,7 +604,7 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 		if gerr != nil {
 			code := "LOOKUP_FAILED"
 			if errors.Is(gerr, lookup.ErrOfflineOrUnavailable) {
-				code = "LOOKUP_UNAVAILABLE"
+				code = "LOOKUP_OFFLINE"
 			}
 			return writeCLIError(stderr, asJSON, code, gerr.Error(), "检查网络或缓存后重试；--offline 仅使用未过期本地缓存", ExitRuntime)
 		}
@@ -623,7 +623,7 @@ func runGalleryEnrich(args []string, stdout, stderr io.Writer, deps galleryCLIDe
 		if derr != nil {
 			code := "LOOKUP_FAILED"
 			if errors.Is(derr, lookup.ErrOfflineOrUnavailable) {
-				code = "LOOKUP_UNAVAILABLE"
+				code = "LOOKUP_OFFLINE"
 			}
 			return writeCLIError(stderr, asJSON, code, derr.Error(), "检查网络、Token 或缓存后重试；--offline 仅使用未过期本地缓存", ExitRuntime)
 		}

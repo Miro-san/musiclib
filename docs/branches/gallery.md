@@ -42,11 +42,11 @@
 ## 4. 代码位置
 
 - `internal/branches/gallery/`：展厅纯规则与模型（无 storage / SQL 依赖）。
-- `internal/storage/migrations/005_gallery_tables.sql`、`internal/storage/gallery.go`、`internal/storage/gallery_batch.go`：分支表迁移、批量查询与读写存储。
-- `internal/app/gallery_service.go`：展厅读模型与轻量写服务（读写双池隔离）。
-- `internal/app/cli_gallery.go`、`internal/app/cli_gallery_sync.go`：`musiclib gallery` 子命令。
+- `internal/storage/migrations/005_gallery_tables.sql` ～ `008_gallery_search_fts.sql`、`internal/storage/gallery.go`、`internal/storage/gallery_batch.go`、`internal/storage/gallery_search.go`、`internal/storage/classical_batch.go`：分支表迁移、批量查询、FTS5 搜索与读写存储。
+- `internal/app/gallery_service.go`、`internal/app/classical_service.go`、`internal/app/search_service.go`：展厅读模型、古典馆、全库搜索与轻量写服务（读写双池隔离）。
+- `internal/app/cli_gallery.go`、`internal/app/cli_gallery_sync.go`、`internal/app/cli_gallery_enrich_batch.go`：`musiclib gallery` 子命令。
 - `internal/app/serve.go`：HTTP API 服务（含静态资源 / Go `embed` 托管与封面路由）。
-- `web/`：React + TypeScript + Vite 前端（Mobile Pop Gallery V3.0 及既有 B3 视图）。
+- `web/`：React + TypeScript + Vite 前端（Mobile V5.3.2 双馆、PC V4.x 及既有 B3 视图）。
 
 ## 5. CLI 与服务用法
 
@@ -56,13 +56,15 @@ HTTP API 与前端托管（默认严格只读；加 `--gallery-state` 开启轻�
 musiclib serve --db <ledger.db> [--addr 127.0.0.1:8080] [--static-dir <dir>] [--cover-dir <dir>] [--gallery-state]
 ```
 
-展厅离线入库、批量同步与古典种子导入（不写内核表；`classical seed` 默认拒绝隐式改类，仅在显式传 `--confirm-reclassify` 时升级既有 `pop` 发行并清理旧流行 `album` 链）：
+展厅离线入库、在线批量补全、搜索索引与古典种子导入（不写内核表；`classical seed` 默认拒绝隐式改类，仅在显式传 `--confirm-reclassify` 时升级既有 `pop` 发行并清理旧流行 `album` 链）：
 
 ```zsh
 musiclib gallery cover-register --db <db> --cover-dir <dir> (--release <id> | --work <id>) --file <path> [--json]
 musiclib gallery lyrics-import --db <db> --release <id> (--dir <album-dir> | --file <path> --disc <n> --track <n>) [--json]
 musiclib gallery enrich --db <db> --release <id> [--mbid <release-mbid>] [--discogs-id <id>] [--discogs-token <tok>] [--repertoire pop|classical|other] [--link-work] [--cache-dir <dir>] [--offline] [--dry-run] [--json]
+musiclib gallery enrich-batch [--data-dir <dir>] [--db <db>] [--auto-match] [--with-lyrics] [--translate-lang zh-CN] [--include-classical] [--limit N] [--dry-run] [--json]
 musiclib gallery sync --db <db> --cover-dir <dir> --root <root_id=abs_path> [--root <root_id2=abs_path2>...] [--release <id>] [--link-works] [--dry-run] [--json]
+musiclib gallery search-reindex [--data-dir <dir>] [--db <db>] [--json]
 musiclib gallery status --db <db> [--json]
 musiclib classical seed [--data-dir <dir>] [--db <db>] --file <path> [--apply] [--confirm-reclassify] [--json]
 musiclib tidy plan --data-dir <dir> --dir <album-dir> --archive-root <lib> --repertoire classical --claim --kind digital
@@ -73,4 +75,4 @@ musiclib tidy plan --data-dir <dir> --dir <album-dir> --archive-root <lib> --rep
 - **Issue `#27` 撤销过滤与归零回归**：`internal/app/serve_test.go`（含 `TestServeMetaAndStatsAndIssue27RevocationGate`、`TestServeIssue27RevokeLastActiveItemZerosCountsAndPreservesCatalog`）。
 - **展厅 API、读写隔离与性能**：`internal/app/serve_gallery_test.go`、`internal/app/serve_gallery_perf_test.go`。
 - **CLI 与存储**：`internal/app/cli_gallery_test.go`、`internal/app/cli_gallery_sync_test.go`、`internal/storage/gallery_test.go`。
-- **前端测试与构建**：`npm --prefix web test`（28 项测试，含 `collection.test.mjs` 与 `popGalleryAdapter.test.mjs`）及 `npm --prefix web run build`。
+- **前端测试与构建**：`npm --prefix web test`（16 个测试文件 / 109+ 项测试全绿）及 `npm --prefix web run build`。

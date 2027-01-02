@@ -4,7 +4,7 @@
 
 ## 边界与不变量
 
-- **零 Schema 变更**：复用 Schema v7（Core `001`–`003` + Gallery `005`–`007`），不新增迁移、不修改内核表或内核包。
+- **零 Schema 变更**：复用 Schema v8（Core `001`–`003` + Gallery `005`–`008`），不新增迁移、不修改内核表或内核包；实体入库提交成功后自动尽力刷新 `008` 的 FTS5 全库搜索索引。
 - **纯分支逻辑**：`internal/branches/intake` 只含纯规则，不 import `database/sql`、`internal/storage`、`internal/app`、`net/http` 或 `os`。
 - **Core 写入唯一入口**：所有账本写入严格经由 `LedgerService`（`CreateArtist`、`CreateRelease`、`ConfirmRelease`、`AddItem`、`RecordEvidence`、`LinkExternalIdentity`）。
 - **展厅联动尽最大努力**：`gallery_*` 绑定、封面缓存与可选 B4 `enrich` 失败仅写入 `warnings`，不阻断或回滚已提交的 Core 事实。

@@ -45,6 +45,7 @@
 | 36 | 2027-01-02 | **Mac 本地优先 & Mobile `/m` 优先**：短期以本机 macOS 自用为主（NAS 延后）；PC 馆（`/pc`）暂未就绪，后续联调与实机验收聚焦 Mobile `/m` 直至双馆完全跑通。 |
 | 37 | 2027-01-02 | **Mobile V5.3.2 视觉与交互基线**：双缓冲 A/B 丝绸光效交叉淡化（兼容 CSV `R,G,B`、`#RRGGBB`、`rgb(...)`）、切馆淡入转场；各馆冷启动随机抽取一张馆藏作为首屏，同会话回大堂再进馆通过 `useLayoutEffect` 静默恢复原位（零飞屏），点击当前已高亮的顶部「专辑」/「作品」Tab 平滑滚回第 1 项。 |
 | 38 | 2027-01-02 | **古典归类与 `tidy` 裸轨自动嵌图**：`tidy plan --repertoire classical` 必须配 `--claim` 或 `--attach-item`（否则 `USAGE_ERROR`）；`classical seed --apply --confirm-reclassify` 单事务清理旧流行链并重建 FTS5，`ListPopArtists` 隔离纯古典作曲家；`tidy --embed-cover` 默认开启（支持 `--embed-cover=false`），仅对有外置 `cover.jpg` 且音轨零内嵌封面的裸轨写入规范化 Baseline JPEG（≤800px）并强制经过 `before.Verify` 音频流零损校验，绝不覆盖已有内嵌封面。 |
+| 39 | 2027-01-02 | **文档与代码基线对齐（取代 #17 中未引入 MCU 的旧表述）**：① 正式追认前端现有依赖 `@material/material-color-utilities`、`lucide-react` 与 `react-router-dom`；② 明确单人本机 / 家庭内网定位：`serve` 免账号鉴权（写接口配同源校验），强制 `idempotency_key` 限定于核心账本与实体入库写接口，追加式审计覆盖核心状态流转（`claim`/`confirm`/`revoke`/`amend`）；③ 确认保留 `internal/adapters/lookup/translate.go` 可选 OpenAI 兼容歌词批量翻译通道（仅显式 `gallery enrich-batch --translate-lang` 触发，本地缓存且绝不覆写人工译文）；④ `collection revoke` 后自动刷新 FTS5 搜索索引。 |
 
 ## 待决
 
@@ -52,5 +53,5 @@
 | --- | --- | --- |
 | 误合并身份的处理时机（原 Q7） | merge/split 只改映射 + 审计，不删证据 | 首次需要 merge 时 |
 | NAS 存储池物理独立性确认交互 | 当前已拒绝同路径、软链别名、硬链接，并区分 `same_filesystem_device` / `distinct_device_unconfirmed` / `unknown`；NAS 同存储池双共享名需人工确认并记录依据 | NAS 实机验收时 |
-| B3 视觉与信息架构演进 | Mobile Pop Gallery V3.0、`serve` 实时 API 与 `#27` 撤销过滤/归零门禁已合入 `main`（详见 [branches/gallery.md](branches/gallery.md)）；PC 展厅、案头/书脊统一与 `gallery enrich-batch` 待下一阶段推进 | 下一阶段开工时 |
+| B3 视觉与信息架构演进 | Mobile V5.3.2 双馆、`gallery enrich-batch` 与 FTS5 搜索均已合入 `main`；PC 馆（`/pc`）联调与旧 `/pop` 入口下线待 `/m` 完整收口后推进 | `/m` 收口后 |
 | 归档分支细节 D1～D12（配置文件、模板语法、多碟、写标签实现、歌词等） | 见 [branches/archive.md](branches/archive.md) | 对应功能开工前 |

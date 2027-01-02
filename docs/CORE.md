@@ -49,7 +49,7 @@
 
 内核对外只暴露命令与查询。CLI、未来的 HTTP API / PWA、各分支都调用同一套接口，不各写一套判断。
 
-**命令（写）**——全部要求幂等键（CLI 省略 `--idempotency-key` 时自动生成并视为新请求；未来的 HTTP API 写接口**必须**要求客户端显式提供幂等键，以保证重放语义），全部写审计：
+**命令（写）**——全部支持幂等键（CLI 省略 `--idempotency-key` 时自动生成并视为新请求；核心账本与实体入库 HTTP API 写接口**必须**要求客户端显式提供幂等键，以保证重放语义）；关键状态变更（收藏认领 `claim_collection`、版次确认 `confirm_release`、收藏撤销 `revoke_collection`、已确认版次修订 `amend_confirmed_release`）写入追加式 `ledger_decisions` 审计表：
 
 | 命令 | 说明 |
 | --- | --- |
@@ -84,10 +84,10 @@
 
 | 项 | 状态 |
 | --- | --- |
-| 内核表 | 【现状】内核表固定在 `001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（13 表 / 18 索引 / 23 触发器，内核 schema 稳定在 v3）；连同分支迁移（`004_asset_tables.sql` + `005_gallery_tables.sql`）当前全库为 schema v5（27 表 / 32 显式索引 / 25 触发器，内核表零引用分支表） |
+| 内核表 | 【现状】内核表固定在 `001_initial.sql` + `002_ledger_decisions.sql` + `003_core_k6.sql`（13 表 / 18 索引 / 23 触发器，内核 schema 稳定在 v3）；连同分支迁移（`004_asset_tables.sql` ～ `008_gallery_search_fts.sql`）当前全库为 schema v8（28 业务表 + FTS5 虚表 / 34 显式索引 / 25 触发器，内核表零引用分支表） |
 | 存储能力 | 【现状】迁移、备份/恢复、幂等事务 `RunIdempotent`、只读目录查询、`LedgerStore` |
-| 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（含纯函数单测） |
-| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `init` / `artist` / `release` / `collection` / `stats` / `backup` / `restore` CLI（K-1～K-6 已全部合入 `main`，含 `#33` 修复与 `#40` 恢复校验加固） |
+| 内核 Go 领域类型与不变量规则（K1–K8） | 【现状】`internal/core/id.go`、`ledger.go`（纯函数规则 + SQLite 触发器共同强制 K1–K8） |
+| 内核写命令与 CLI | 【现状】`internal/app/ledger_service.go` 及 `version` / `init` / `artist` / `release` / `collection` / `export-catalog` / `stats` / `backup` / `restore` CLI（K-1～K-6 已全部合入 `main`，含 `#33` 修复与 `#40` 恢复校验加固） |
 | `internal/core/proposal.go` | 【现状】已于 T1 迁至 `internal/branches/archive`；`internal/core` 仅留纯扫描（`scan.go`）、匹配（`match.go`）、ID（`id.go`）与账本规则（`ledger.go`） |
 | core 中的中文展示文案 | 【现状】已于 T1 移出，`internal/core` 非测试文件零中文/全角标点（由 `TestCoreNoChineseText` 强制） |
 | 收藏入库 / 版次确认 / 撤销 / 修订审计表 | 【现状】`002_ledger_decisions.sql` + `003_core_k6.sql`（与分支无关的追加式 `ledger_decisions` 表） |

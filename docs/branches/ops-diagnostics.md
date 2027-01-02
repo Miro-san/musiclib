@@ -1,6 +1,6 @@
 # 运维、数据隔离与诊断（Ops, Data Isolation & Diagnostics）
 
-> 状态：**已实现（路线 B，分支 `feat/m2-ops-data-isolation-diagnostics`，待合并；决策见 [DECISIONS.md](../DECISIONS.md) #35）**。
+> 状态：**已合入 `main`（`ba41f3a`，决策见 [DECISIONS.md](../DECISIONS.md) #35）**。
 > 边界：零新增第三方依赖（`go.mod` / `web/package.json` 零增量，`CGO_ENABLED=0`）、零改动 `internal/core` 与 SQLite schema，未配置 `--data-dir` / `MUSICLIB_DATA_DIR` 时所有已有 CLI 与 API 100% 向后兼容。
 
 ## 1. 统一独立数据目录（`--data-dir` / `MUSICLIB_DATA_DIR`）

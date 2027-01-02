@@ -1033,6 +1033,13 @@ func runCollectionRevoke(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return mapLedgerError(stderr, asJSON, err)
 	}
+	if !res.Replayed {
+		if ver, verr := storage.SchemaVersion(ctx, db); verr == nil && ver >= 8 {
+			if _, rerr := storage.NewGalleryStore(db).RebuildSearchIndex(ctx); rerr != nil {
+				fmt.Fprintf(stderr, "警告: 收藏已撤销，但自动刷新 FTS5 搜索索引失败（可手动运行 `musiclib gallery search-reindex`）: %v\n", rerr)
+			}
+		}
+	}
 	if asJSON {
 		_ = writeJSON(stdout, struct {
 			storage.RevokeItemResult

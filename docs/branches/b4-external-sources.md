@@ -4,7 +4,7 @@
 
 ## 输入与返回值
 
-代码在 `internal/adapters/lookup`。只发 GET，仅向独立文件缓存写入响应。无账本、音频、图片下载、命令行入口或后台任务。不会把唯一命中当成确认。
+代码在 `internal/adapters/lookup`。对外请求只写独立本地文件缓存，绝不直接写入 SQLite 账本或修改原始音频，也不会把唯一命中当成确认。除下述 MusicBrainz / Discogs 候选查询外，该适配层亦承接按需封面下载（`cover_fetch.go`，供 `intake` 使用）、LRCLIB 歌词查询（`lrclib.go`）与可选的 OpenAI 兼容歌词批量翻译（`translate.go`，仅在显式运行 `musiclib gallery enrich-batch --translate-lang` 且配置 `MUSICLIB_TRANSLATE_*` 环境变量时触发，支持 `--offline` 纯缓存读取且绝不覆写人工译文）。
 
 | 方法 | 结果与口径 |
 | --- | --- |
@@ -24,7 +24,7 @@
 
 - MusicBrainz 在进程内共用 1.1 秒最小间隔，涵盖 tidy、分页、重试与多个客户端。User-Agent 带应用版本和项目联系地址。多进程共用出口仍需调用方协调。
 - Discogs 在进程内共用 3 秒最小间隔。空 token 可查公开端点，搜索可能要求鉴权。令牌仅进入 HTTPS Authorization 头。自定义地址须可信。禁用自动重定向。401/403 直接失败。
-- 默认超时 8 秒，单响应上限 4 MiB。网络异常、429、5xx 默认最多重试两次，指数退避。429 支持 Retry-After 秒数或 HTTP 日期，同源请求共享冷却期。调用方用 context 控制总时长。
+- 默认超时 8 秒，单响应上限 4 MiB。网络异常、429、5xx 默认最多重试 2 次（MusicBrainz 客户端默认 3 次，退避 `2s → 4s → 8s`），指数退避。429 支持 Retry-After 秒数或 HTTP 日期，同源请求共享冷却期。调用方用 context 控制总时长。
 - 沿用 `MUSICLIB_LOOKUP_CACHE_DIR` 与原子文件缓存，按来源和请求 URL 隔离。默认 MusicBrainz 7 天，Discogs 最长 6 小时。校验来源、时间和摘要，过期不复用。缓存写失败不影响本次有效响应。缓存有效期只控制读取，过期文件不会自动清理。
 - `Options.Offline` 只读新鲜缓存。缺页、无网络、错误响应或重试耗尽返回可用 `errors.Is` 识别的 `ErrOfflineOrUnavailable`，由应用映射为 `LOOKUP_OFFLINE`。不会以部分全集或空候选冒充成功。参数错误单独返回。
 - tidy 既有 `AlbumProvider.LookupAlbum`、结果类型、缓存键不变。Apple 仅在 not_found 时回退 MusicBrainz，不引入 Discogs 自动调用。

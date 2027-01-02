@@ -48,7 +48,7 @@
 ## 3. 后端 API 契约（全部向后兼容 PC 端）
 
 ### 3.1 直接复用的现役接口（零改动）
-- 流行馆：`GET /api/v1/pop/today`、`GET /api/v1/pop/artists`、`GET /api/v1/pop/artists/{id}`、`GET /api/v1/pop/lyrics` + 4 个 `--gallery-state` 写接口（`POST /pop/views`、`PUT/DELETE /pop/wishlist`、`POST /pop/celebrations`）。
+- 流行馆：`GET /api/v1/pop/today`、`GET /api/v1/pop/artists`、`GET /api/v1/pop/artists/{id}`、`GET /api/v1/pop/lyrics` + 3 个 `--gallery-state` 写接口（`POST /pop/views`、`PUT/DELETE /pop/wishlist`；后端亦保留 `POST /pop/celebrations` 供旧版使用，Mobile V5.3 不使用庆祝动画）。
 - 古典馆：`GET /api/v1/classical/composers`、`GET /api/v1/classical/composers/{id}/works`、`GET /api/v1/classical/works/{work_id}`。
 - 媒体与统计：`GET /api/v1/meta`、`GET /api/v1/stats`、`GET /api/v1/gallery/covers/{id}`、`GET /api/v1/gallery/artists/{id}/hero`。
 - 实体入库（`--enable-intake`）：`POST /api/v1/intake/preview`、`POST /api/v1/intake/commit`、`GET /api/v1/intake/search`。

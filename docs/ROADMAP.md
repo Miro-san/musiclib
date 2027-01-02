@@ -30,7 +30,7 @@ flowchart LR
 | **实体唱片受控入库（Intake 分支）** | ✅ 后端与 CLI 已合入 `main`（详见 [branches/intake.md](branches/intake.md)）：`--enable-intake` 独立开关、`POST /api/v1/intake/preview` & `/commit`、`GET /api/v1/intake/search`、`musiclib intake import`，契约对齐 CrateScout `intake_item/v1` |
 | **只读收藏快照导出（`catalog_snapshot/v1`）** | ✅ 已合入 `#39`：`musiclib export-catalog`（K2 计数口径、`ImmutableSnapshot` 静止库只读、排他原子发布与隐私脱敏），供外部只读消费方（CrateScout）接入 |
 | **全库统一 FTS5 检索（`/api/v1/search`）** | ✅ 已合入 `main`（Schema v8）：SQLite FTS5 `trigram` + 1–2 字中文 `LIKE` 降级，返回 `works/albums/people/catalogs` 四分组与 `K./KV.` 等价展开 |
-| 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、关键三包 `-race`、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
+| 架构门禁与 CI：core / branches / adapters / hygiene / 零中文五组防线 + `.github/workflows/ci.yml` | ✅ `internal/architecture`、`make check`、5 包 `-race`（`tagger`/`rawmeta`/`tidy`/`storage`/`app`）、`make build-linux`（amd64/arm64，`CGO_ENABLED=0`）与 `web` CI 均已就绪 |
 | **Ops 运维、数据隔离与诊断（`--data-dir` / `logs/` / `reports/` / `ErrorBoundary`）** | ✅ 已合入 `main`（`ba41f3a`，规范见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)） |
 | **B3 PC Gallery V4.0（Stage 4）与 V4.1 详情覆层** | ⏸️ 主体已合入 `main`（设计文档见 [branches/pc-gallery-v4.0.md](branches/pc-gallery-v4.0.md)）；当前明确**移动端优先**，PC 暂缓联调直至 `/m` 完整跑通 |
 | **Classical Hall（Stage 5）与真实迁移闭环** | ✅ 已合入 `main`（`e645628` + `3c3f802`）：`classical seed --apply --confirm-reclassify` 单事务清理旧流行链、`ListPopArtists` 隔离纯古典作曲家、详情透出 `bio_short` / 继承封面 / 发行完整曲目表；真实卡拉扬贝五+肖十已迁入古典馆验收 |
@@ -42,7 +42,7 @@ flowchart LR
 
 | Milestone | MusicLib 后端 | Mobile V5.3.2（`web/src/mobile/`） | PC V4.x（`web/src/components/pc/`） | CrateScout（独立伴侣仓） |
 | --- | --- | --- | --- | --- |
-| **M1：Mobile V5.3 实仓闭环** | ✅ 已完成（`3e83684`）：补齐 4 项纯增量只读契约：`classical/works`、`classical/performers`、FTS5 拉丁变音符折叠、`pop/albums` 可选分页/摘要与单张详情 | ✅ 已完成（`3e83684`）：独立 `/m` 模块（双馆大堂 + 流行 4 Tab + 古典 3 Tab + 5 详情层统一底栏 + FTS5 上滑搜索 + 窗口化渲染 + `/api/v1/intake/*` 入库入口） | 零改动（后端完全向后兼容） | **保持封箱只读**（commit `e9e807b`），已支持读 `catalog_snapshot/v1` 与导出 `intake_item/v1` NDJSON |
+| **M1：Mobile V5.3 实仓闭环** | ✅ 已完成（`3e83684`）：补齐 4 项纯增量只读契约：`classical/works`、`classical/performers`、FTS5 拉丁变音符折叠、`pop/albums` 可选分页/摘要与单张详情 | ✅ 已完成（`3e83684`）：独立 `/m` 模块（双馆大堂 + 流行 4 Tab + 古典 4 Tab + 5 详情层统一底栏 + FTS5 上滑搜索 + 窗口化渲染 + `/api/v1/intake/*` 入库入口） | 零改动（后端完全向后兼容） | **保持封箱只读**（commit `e9e807b`），已支持读 `catalog_snapshot/v1` 与导出 `intake_item/v1` NDJSON |
 | **M2：Mobile 双馆实库闭环与体验抛光（当前）** | ✅ 已合入 `ba41f3a` / `4d24b6c` / `e645628` / `3c3f802`：Ops 数据隔离与诊断、`tidy --repertoire classical`、`classical seed --confirm-reclassify`、`tidy --embed-cover` 默认开启、古典详情 DTO 补全 | ✅ 已完成 Mac 本地 10 专辑 E2E + iPhone 真机联调：V5.3.2 视觉动效 1:1、真实主色双缓冲丝绸光效、随机首屏 + 静默回馆、古典 8 轨详情与搜索中文化；下一步：B5 整轨 CUE 分轨、专辑名规格尾巴清洗、LRCLIB 补歌词与实体盘快捷挂接 | ⏸️ 暂缓联调（待 `/m` 完整收口后再推进） | 保持只读，验证实库快照导出 |
 | **M3：CrateScout 解封联调** | 复用现有 `--enable-intake`（必要时补 CORS/局域网发现说明） | 详情/底栏「CrateScout」外链直达或同域跳转 | 按需展示入库来源证据 | 解封增加「AI 识碟 → 一键推送到局域网 MusicLib `/api/v1/intake/preview`」闭环 |
 
@@ -98,7 +98,7 @@ flowchart LR
 
 ## 5. 运维、数据隔离与诊断（Ops, Data Isolation & Diagnostics）
 
-> 规划状态：**✅ 已在分支 `feat/m2-ops-data-isolation-diagnostics` 实现（待合并）**（零新增第三方依赖、零改动 `internal/core` 与数据库 schema；完整契约见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)）。
+> 规划状态：**✅ 已合入 `main`（`ba41f3a`）**（零新增第三方依赖、零改动 `internal/core` 与数据库 schema；完整契约见 [branches/ops-diagnostics.md](branches/ops-diagnostics.md)）。
 
 1. **统一独立数据目录解析（`--data-dir` / `MUSICLIB_DATA_DIR`）**：
    - 固定约定布局：`<data-dir>/ledger.db`、`covers/`、`cache/`、`backups/`、`logs/`、`reports/`、`state/`（归档曲库 `library/` 与 `staging/` 保持独立参数，不强绑在 `data-dir` 内）。

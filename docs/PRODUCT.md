@@ -118,11 +118,11 @@ MusicLib 是一个**以个人收藏账本为中心的私人唱片馆**：把实�
 - 开发：macOS（Apple Silicon），见 [DEV-MACOS.md](DEV-MACOS.md)。运行：Linux NAS（amd64 / arm64）。**交叉编译成功 ≠ NAS 实机通过。**
 - 代码、SQLite、音频源、暂存、配置、备份分开存放。SQLite 放在 NAS 本地文件系统，不放未经验证的 SMB / NFS 共享。
 - 数据库内用"逻辑存储根 + 相对路径"，实际目录由配置映射。
-- 本地 HTTP API 默认仅本机/局域网可达，需鉴权；绝不公网暴露数据库、音乐目录或管理端点。
+- 本地 HTTP API 默认仅绑定本机回环（`127.0.0.1`），按单人自用 / 家庭内网定位免账号鉴权，写接口默认关闭并配同源校验防 CSRF；绝不公网暴露数据库、音乐目录或管理端点。
 
 ### 6.2 CLI / API 共同要求
 
 - `--json` 模式 stdout 只输出 JSON，诊断进 stderr。
 - 统一错误包含稳定的 `code`、`message`、`hint`；退出码稳定并有测试。
-- 稳定内部 ID；列表稳定排序并支持 cursor；写请求定义 `idempotency_key` 的作用域与冲突语义（CLI 省略时自动生成新键；**HTTP API 写端点必须要求客户端显式提供 `idempotency_key`**，以保证重放语义）。
+- 稳定内部 ID；列表稳定排序并支持 cursor；写请求定义 `idempotency_key` 的作用域与冲突语义（CLI 省略时自动生成新键；**核心账本与实体入库等会创建/修改权威记录的 HTTP API 写端点必须要求客户端显式提供 `idempotency_key`**，以保证重放语义；展厅浏览历史、心愿单等轻量 UI 状态端点可不强求幂等键）。
 - 提供版本、`schema_version`、`capabilities` 信息。
